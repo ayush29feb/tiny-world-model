@@ -4,7 +4,8 @@ Tiny pixel games whose frames are binary bitmaps, used to train generative video
 models of them. The current model is a flow-matching diffusion transformer that
 generates 32-frame dino clips from noise. Training data is generated on the fly by
 bots playing the games inside PyTorch DataLoader workers; nothing is recorded to
-disk. Training runs on Colab GPUs (`notebooks/train_dino_dit.ipynb`).
+disk. Training runs on Colab GPUs (`notebooks/train_dino_dit.ipynb`) or on Modal
+(`modal_app.py`).
 
 **Keep this file current.** When the game, the data format or the data mix changes,
 update the relevant section here: shapes, dtypes, measured numbers and gotchas.
@@ -29,6 +30,7 @@ tiny_world_model/  the model (all torch)
   notebook.py      LiveMonitor: live loss plot + generated clips in Colab/Jupyter
 notebooks/
   train_dino_dit.ipynb   Colab: clone, install, train with live display
+modal_app.py       submit a training run to a GPU on Modal (the other way to train)
 tests/             engine, data, model and training tests; no pygame needed
 ```
 
@@ -218,10 +220,10 @@ AdamW (fused on CUDA), peak lr 1e-3 after 500 linear warmup steps. Then `lr_deca
   (20% of the old run) but never trains cooled-down weights at a high rate again.
 - `"cosine"`: decays over all steps. Shaped by `steps`, so raising `steps` on resume
   jumps the lr back up; `train()` prints a warning when a resume changes the lr.
-- `"constant"`: what the first Colab run used (lr 6e-4). Checkpoints without
+- `"constant"`: what the first Colab run used (lr 3e-4). Checkpoints without
   `lr_decay` count as constant.
 
-The first Colab run (constant 6e-4, learned positions) flattened at a training loss of
+The first Colab run (constant 3e-4, batch 32, learned positions, uniform noise levels) flattened at a training loss of
 ~0.085 from step ~15k on; a decay at the end is meant to help there. **Not yet shown
 to help:** a toy comparison (width 64, 2 blocks, 4-frame clips, 2,000 steps, CPU, one
 seed) ended with EMA validation losses of 0.653 constant 6e-4, 0.656 constant 1e-3,
@@ -259,6 +261,7 @@ plotted on the speed panel.
 | Training, width 128 | Apple M-series GPU (MPS) | **~13 clips/s**, flat for batch 8–32, fp32/bf16/fp16 alike |
 | Training, width 128 | Colab T4, batch 32, fp16 | **~100 clips/s** (~3 steps/s; 20k steps ≈ 1.8 h) |
 | Training, width 128 | Colab T4, batch 64, fused AdamW, no per-step sync | not measured yet |
+| Training, width 128 | Modal, any GPU | not measured yet |
 
 Training is model-bound everywhere: 2 data workers make ~2,700 clips/s, 27× what the
 T4 trains on. The Mac is only good for checking that things run. Train on Colab.
@@ -296,11 +299,50 @@ T4 trains on. The Mac is only good for checking that things run. Train on Colab.
 
 ```bash
 source .venv/bin/activate
-uv pip install -e ".[play,train,notebook,dev]"
+uv pip install -e ".[play,train,modal,notebook,dev]"
 pytest -q
 ruff check .
 python -m games.dino.play
 ```
+
+## Modal
+
+The other way to train: submit a job to a GPU on Modal and close the laptop, instead
+of keeping a Colab tab alive. Needs the `modal` extra and `modal setup` once (it opens
+a browser; the token lands in `~/.modal.toml`).
+
+```bash
+modal run --detach modal_app.py --run dino-dit128-rope   # submit; prints a dashboard link
+modal app list                                           # running apps, with ids
+modal app logs ap-XXXX -f                                # follow a detached run
+modal app stop ap-XXXX                                   # kill it
+modal volume get tiny-world-model runs/dino-dit128-rope artifacts/
+```
+
+- **Everything lives on one Modal volume**, `tiny-world-model`, mounted at `/vol`, one
+  folder per run under `/vol/runs/<name>/`. `train()` resumes by itself, so re-running
+  the same command after a crash (or to extend `steps`) picks up the last checkpoint.
+  A run only resumes a checkpoint from the same model, so a new architecture needs a
+  new `--run`.
+- **`--detach` or it dies with the terminal.** Without it, Ctrl-C (or a dropped
+  connection) stops the container.
+- **`modal run modal_app.py --help` lists the flags.** They cover the knobs that get
+  tuned; the rest of `TrainConfig` goes through `--config` as JSON, merged over them:
+  `--config '{"schedule": {"shift": 1.0}, "val_every": 100}'`. A key that isn't a
+  `TrainConfig` field fails locally before the GPU starts (`test_modal_app.py`).
+- **The image is built from `uv_pip_install`, not from `pyproject.toml`**: torch, numpy
+  and Pillow, mirroring the `train` extra. The repo itself isn't installed; `games` and
+  `tiny_world_model` are copied in at container startup (`add_local_python_source`,
+  `copy=False`), so editing them doesn't rebuild the ~3 GB torch layer. Local code is
+  what runs — unlike Colab, nothing is cloned, so changes need no push.
+- **GPU: `--gpu` takes `T4`, `L4`, `A10`, `A100`, `H100`, …** (`A10` is the default).
+  A 2.49M-parameter model at width 128 won't fill a big GPU, so an H100 mostly buys
+  queue time. Not yet measured on any of them.
+- **Samples are GIFs in the run folder, not a live plot.** `GifMonitor` prints the same
+  lines as `PrintMonitor` and writes `samples_<step>.gif` next to the checkpoint, then
+  commits the volume so they show up in `modal volume ls` mid-run.
+- `--timeout-hours` defaults to 24, Modal's maximum. A longer run means re-submitting,
+  which resumes.
 
 ## Colab
 

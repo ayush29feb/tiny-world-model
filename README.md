@@ -119,6 +119,18 @@ Set **Runtime → Change runtime type → T4 GPU** and run the cells. The traini
 shows a live loss plot and, every 500 steps, clips generated from noise. Checkpoints
 and those GIFs are saved to Google Drive, and re-running the cell resumes.
 
+Or submit it to a GPU on Modal and close the laptop (`pip install -e ".[train,modal]"`,
+then `modal setup` once):
+
+```bash
+modal run --detach modal_app.py --run dit128 --gpu A10
+modal app logs ap-XXXX -f                                  # follow it
+modal volume get tiny-world-model runs/dit128 artifacts/    # checkpoint and sample GIFs
+```
+
+Checkpoints go to a Modal volume, so re-submitting the same `--run` resumes.
+`modal run modal_app.py --help` lists the flags.
+
 Or from Python:
 
 ```python
@@ -139,6 +151,7 @@ games/
     play.py        pygame window for playing it yourself
 tiny_world_model/  tokenizer, DiT, flow matching, training loop, live monitor
 notebooks/         Colab training notebook
+modal_app.py       submit a training run to a GPU on Modal
 tests/             engine, data, model and training tests; no pygame needed
 ```
 
