@@ -224,8 +224,63 @@ AdamW (fused on CUDA), peak lr 1e-3 after 500 linear warmup steps. Then `lr_deca
   `lr_decay` count as constant.
 
 The first Colab run (constant 3e-4, batch 32, learned positions, uniform noise levels) flattened at a training loss of
-~0.085 from step ~15k on; a decay at the end is meant to help there. **Not yet shown
-to help:** a toy comparison (width 64, 2 blocks, 4-frame clips, 2,000 steps, CPU, one
+~0.085 from step ~15k on; a decay at the end is meant to help there.
+
+**The peak is measured at width 256** (20M params, batch 64, compiled, 1,500 steps at
+constant lr, compared on validation loss): **1e-3 is clearly best** -- 0.0727, against
+0.1178 at 5e-4 and 0.1206 at 3e-4, falling monotonically with no spikes. Width-scaling
+arguments (lr proportional to 1/width, which wants ~5e-4 here) predicted the wrong
+answer by a wide margin: at this size, on a task with 4.8% of pixels on, they are not
+a useful guide, and adaLN-Zero plus grad clipping make the model tolerant of a hot
+rate. Measure it with `modal run modal_bench.py --lrs 3e-4,5e-4,1e-3 --steps 1500`
+(about $0.40) instead of reasoning about it. Note this ranks *early* progress; a hot
+rate leads early, so a close result means "any of these", not a winner.
+
+**The cooldown works at full scale.** In the 30k-step run at width 256 (batch 64,
+compiled, lr 1e-3, A100), block-mean validation loss had slowed to +2.4% per 2,500
+steps just before the cooldown began at step 24,000, then improved 17.1%, 20.8% and
+15.7% over the three blocks after it, finishing at **0.0147 from 0.0331** -- better
+than half the pre-cooldown value, from a run that looked close to flat. That is the
+first evidence the schedule earns its place; the toy comparison below could not see
+it because those runs were still improving when they ended.
+
+**One cooldown is all there is. A second one, from an already-cooled model, buys
+nothing.** The same run was continued from its cooled step-30,000 weights at a
+constant 1e-4 and then cooled a second time, 1e-4 -> 1e-5. Measured on EMA validation:
+
+| phase | steps | EMA val | change |
+|---|---|---|---|
+| cooldown 1, 1e-3 -> 1e-4 | 6,000 | 0.0258 -> 0.0146 | **-43.6%** |
+| flat at 1e-4 | 8,000 | 0.0146 -> 0.0136 | -6.7% |
+| cooldown 2, 1e-4 -> 1e-5 | 9,500 | 0.0136 -> 0.0135 | **-0.6%** |
+
+Compared at equal fractions of their length, cooldown 1 was already -31.7% at the 40%
+mark where cooldown 2 was -0.6%, so this is not a slow start but a different regime.
+The lesson is that **a cooldown's gain is recovering from the noise floor of the high
+rate, not a generic "lower lr is better" effect**: at 1e-3 the weights bounce around a
+wide basin and annealing settles them into it; at 1e-4 they are already settled.
+Corollary: **don't cut a still-productive flat phase short to reach a second cooldown.**
+That was done here and it was the wrong call -- the flat phase was still giving ~1.8%
+per 2,000 steps when it was stopped, and the 9,500-step anneal that replaced it gave
+0.6% in total.
+
+**Validation noise scales with the learning rate, so the bar for calling a run flat
+has to move with it.** Spread of single raw validation readings in the same run:
+
+| phase | mean val | sd | as % of mean |
+|---|---|---|---|
+| stable 1e-3 | 0.0289 | 0.0084 | **29%** |
+| cooldown 1 | 0.0203 | 0.0066 | 33% |
+| flat 1e-4 | 0.0146 | 0.0004 | **3%** |
+
+At 1e-3 a single reading wanders by a third of its own value, which is why two point
+readings 5,000 steps apart say nothing and 2,500-step block means are the minimum unit
+of evidence. At 1e-4 the same block mean is good to about 1%, so a 3%-per-block
+flattening threshold tuned for the 1e-3 phase fires on noise-free data that is still
+improving. It did, twice.
+
+**Not yet shown
+to help (at toy scale):** a toy comparison (width 64, 2 blocks, 4-frame clips, 2,000 steps, CPU, one
 seed) ended with EMA validation losses of 0.653 constant 6e-4, 0.656 constant 1e-3,
 0.659 cosine 1e-3 and 0.667 cosine 6e-4, all within the ~0.01 the val loss moves
 between checks; those runs were still improving, where a decay can't help. The 1e-3
@@ -261,10 +316,47 @@ plotted on the speed panel.
 | Training, width 128 | Apple M-series GPU (MPS) | **~13 clips/s**, flat for batch 8–32, fp32/bf16/fp16 alike |
 | Training, width 128 | Colab T4, batch 32, fp16 | **~100 clips/s** (~3 steps/s; 20k steps ≈ 1.8 h) |
 | Training, width 128 | Colab T4, batch 64, fused AdamW, no per-step sync | not measured yet |
-| Training, width 128 | Modal, any GPU | not measured yet |
+| Training, width 128 | Modal T4, batch 64, fp16 | **~115 clips/s**, 5.0 TFLOPS (7.7% of peak), 5.9 GB |
+| Training, width 128 | Modal A100-40GB, batch 64 | **~816 clips/s**, 35.8 TFLOPS (11%), 6.1 GB |
+| Training, width 512 x 12 | Modal A100, batch 64 | ~160 clips/s, 83.8 TFLOPS (27%), 34.9 GB |
+| Training, width 512 x 12 | Modal A100, batch 64, **compiled** | ~265 clips/s, **138 TFLOPS (44%)**, 27.1 GB |
+| Training, width 256 x 12 | Modal A100, batch 64, compiled | **~572 clips/s**, 99.8 TFLOPS (32%), 13.6 GB |
 
-Training is model-bound everywhere: 2 data workers make ~2,700 clips/s, 27× what the
-T4 trains on. The Mac is only good for checking that things run. Train on Colab.
+Training is model-bound everywhere: 2 data workers make ~2,700 clips/s, more than any
+of these consume. The Mac is only good for checking that things run.
+
+### What actually limits the step (measured, A100, 512 x 12, uncompiled)
+
+A kernel trace (`modal run modal_bench.py --trace`) puts **~63% of CUDA time in
+elementwise work and copies** -- `aten::mul` 16%, `aten::copy_` 13% over 10,540 calls,
+plus three elementwise kernels at 8.6/8.5/7.6% -- against 23% in the matmuls and 21%
+in attention. The model is memory-bound, not FLOPs-bound, which is why:
+
+- **`compile=True` is worth 1.65x** (160 -> 265 clips/s, 27% -> 44% MFU) **and 22% less
+  memory**, because Inductor fuses those chains and saves fewer intermediates.
+  `torch._dynamo.explain` reports zero graph breaks, so it gets the whole forward.
+- **Factorized attention did not pay off at width 256.** Compiled, it ran 372 clips/s
+  at 45.7 TFLOPS, against 303 clips/s at **52.9** TFLOPS for full attention *without*
+  compile. It cuts FLOPs 1.42x but drops efficiency: two transposes per block, and
+  96- and 16-token attentions are too small to use the card well. It also carries 38%
+  more parameters (20.1M vs 14.5M). Treat it as a width-128 idea; from 256 up, full
+  attention wins.
+- **Width raises utilization; batch does not.** Going 128 -> 512 wide took MFU from 11%
+  to 27%; going batch 64 -> 256 at width 128 moved it only 35.8 -> 39.3 TFLOPS, and
+  batch 512 runs out of memory on a 40 GB card. Once compiled, batch 32 and 64 are
+  within 2% of each other. There is no reason to train at a large batch here, which
+  also avoids having to re-tune the learning rate for it.
+- **Flash attention needs sm80+, so the T4 never had it** (the trace shows
+  `pytorch_flash::flash_fwd_kernel` on the A100). That is part of why the A100 is 7.1x
+  the T4 at the same config rather than the ~3x its specs suggest -- though that
+  measurement also changed head_dim from 32 to 64, so the split is not isolated.
+- Activation memory is close to `29 * batch * num_tokens * dim * 2 bytes * depth`
+  (about 40% more for factorized attention). That predicted every measured peak above
+  within 3%, so new shapes can be sized without renting a GPU to find out.
+
+At $2.10/h an A100 is both faster **and cheaper per run** than a $0.59/h T4: 20k steps
+of width 128 costs $0.92 there against $1.82 on the T4. Modal sometimes serves an
+A100-80GB for an `A100-40GB` request, which bills at the higher rate.
 
 ### Gotchas
 
@@ -272,6 +364,17 @@ T4 trains on. The Mac is only good for checking that things run. Train on Colab.
   model settings saved in the checkpoint with the config and stops with the
   differences if they differ (`check_same_model`); older checkpoints without
   `positions` count as `"learned"`. Use a new `checkpoint_dir` per architecture.
+- **Keep old checkpoints: a loss spike is only recoverable if one survives.** The 30k
+  run at width 256 spiked at step ~8,250 (train loss 0.027 -> 0.060 in one window,
+  validation 0.037 -> 0.128) with no NaN and no scaler trouble -- plain optimizer
+  instability at lr 1e-3, which a 1,500-step lr probe cannot see. The weights mostly
+  recovered but **the EMA did not**: 0.031 -> 0.236, still 0.205 some 750 steps later,
+  so every sample GIF after a spike looks far worse than the model really is.
+  `checkpoint.pt` is overwritten every `checkpoint_every` steps, so by the time a spike
+  shows up in the validation loss the checkpoint from before it is gone.
+  `keep_checkpoints` (default 5) keeps numbered copies; to rewind, copy one over
+  `checkpoint.pt` and start the run again, with `reset_ema=True` if the EMA was hit.
+  The cooldown keepsake is `checkpoint_cooled_step<N>.pt`, so pruning spares it.
 - **Compare runs by the validation loss, never the training loss.** The training loss
   averages over the schedule's noise levels, and noisier levels have a higher loss, so
   changing the schedule moves it with no change in the model. In a small test run the
@@ -335,9 +438,16 @@ modal volume get tiny-world-model runs/dino-dit128-rope artifacts/
   `tiny_world_model` are copied in at container startup (`add_local_python_source`,
   `copy=False`), so editing them doesn't rebuild the ~3 GB torch layer. Local code is
   what runs — unlike Colab, nothing is cloned, so changes need no push.
-- **GPU: `--gpu` takes `T4`, `L4`, `A10`, `A100`, `H100`, …** (`A10` is the default).
-  A 2.49M-parameter model at width 128 won't fill a big GPU, so an H100 mostly buys
-  queue time. Not yet measured on any of them.
+- **GPU: `--gpu` takes `T4`, `L4`, `A10`, `L40S`, `A100-40GB`, `A100-80GB`, `H100`, …**
+  `T4` is the default and the only one measured so far: 115 clips/s at batch 64, which
+  is what Colab's T4 does. It runs at **100% GPU busy and 5.9 GB**, so the model does
+  fill a T4 and a faster card should actually help — don't assume a 2.5M-parameter
+  model is too small to benefit. Nothing else is measured.
+- **The `gpu=` in the `@app.function` decorator is what Modal checks entitlement
+  against**, when the app is created and before `--gpu`/`with_options` applies. Asking
+  for a GPU the account can't use fails there with that GPU's name, whatever `--gpu`
+  says, so the decorator holds the least demanding GPU (`T4`). GPUs above the free
+  tier need a payment method on the Modal account.
 - **Samples are GIFs in the run folder, not a live plot.** `GifMonitor` prints the same
   lines as `PrintMonitor` and writes `samples_<step>.gif` next to the checkpoint, then
   commits the volume so they show up in `modal volume ls` mid-run.
