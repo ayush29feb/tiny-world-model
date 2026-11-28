@@ -66,13 +66,20 @@ def test_ema_weights_trail_the_trained_weights():
 
 
 def test_checkpoint_resume(tmp_path):
+    # Constant lr, so resuming is plain; the "wsd" rewind has its own tests below.
     first = Recorder()
-    train(tiny_config(steps=4, checkpoint_dir=str(tmp_path), checkpoint_every=2), monitor=first)
+    train(
+        tiny_config(steps=4, lr_decay="constant", checkpoint_dir=str(tmp_path), checkpoint_every=2),
+        monitor=first,
+    )
     assert (tmp_path / "checkpoint.pt").exists()
     assert torch.load(tmp_path / "checkpoint.pt", weights_only=False)["step"] == 4
 
     second = Recorder()
-    train(tiny_config(steps=6, checkpoint_dir=str(tmp_path), checkpoint_every=2), monitor=second)
+    train(
+        tiny_config(steps=6, lr_decay="constant", checkpoint_dir=str(tmp_path), checkpoint_every=2),
+        monitor=second,
+    )
     assert [s for s, _ in second.logs] == [6], "should resume at step 4, not start over"
     assert torch.load(tmp_path / "checkpoint.pt", weights_only=False)["step"] == 6
 
@@ -292,7 +299,7 @@ def test_checkpoints_from_before_rope_resume_as_learned(tmp_path):
 def test_cosine_decay_runs_from_peak_to_floor():
     from tiny_world_model.train import _lr_at
 
-    cfg = TrainConfig(steps=1000, warmup_steps=100, lr=1e-3, min_lr_ratio=0.1)
+    cfg = TrainConfig(steps=1000, warmup_steps=100, lr=1e-3, lr_decay="cosine")
     lrs = [_lr_at(s, cfg) for s in range(cfg.steps)]
     assert lrs[99] == pytest.approx(1e-3)  # end of warmup: the peak
     assert max(lrs) == pytest.approx(1e-3)
@@ -307,3 +314,69 @@ def test_constant_lr_stays_at_peak():
 
     cfg = TrainConfig(steps=1000, warmup_steps=100, lr=1e-3, lr_decay="constant")
     assert {_lr_at(s, cfg) for s in range(100, 1000)} == {1e-3}
+
+
+def test_wsd_is_flat_then_cools_down_over_the_last_fifth():
+    from tiny_world_model.train import _lr_at, cooldown_start
+
+    cfg = TrainConfig(steps=1000, warmup_steps=100, lr=1e-3, lr_decay="wsd")
+    assert cooldown_start(cfg) == 800
+    lrs = [_lr_at(s, cfg) for s in range(cfg.steps)]
+    assert set(lrs[99:800]) == {1e-3}
+    assert lrs[899] == pytest.approx(5.5e-4)  # halfway through the cooldown
+    assert lrs[-1] == pytest.approx(1e-4)
+
+
+def test_unknown_lr_decay_is_refused():
+    with pytest.raises(ValueError, match="lr_decay"):
+        train(tiny_config(lr_decay="linear"), monitor=Recorder())
+
+
+def test_extending_a_finished_wsd_run_rewinds_to_before_the_cooldown(tmp_path, capsys):
+    # 10 steps with a 20% cooldown: flat to step 8, cooling over steps 9-10.
+    first = tiny_config(steps=10, lr_decay="wsd", checkpoint_dir=str(tmp_path), checkpoint_every=5)
+    train(first, monitor=Recorder())
+    before = torch.load(tmp_path / "checkpoint_before_cooldown.pt", weights_only=False)
+    assert before["step"] == 8
+
+    rec = Recorder()
+    longer = tiny_config(
+        steps=20, lr_decay="wsd", checkpoint_dir=str(tmp_path), log_every=1, checkpoint_every=5
+    )
+    train(longer, monitor=rec)
+    assert "rewinding from step 10" in capsys.readouterr().out
+    assert (tmp_path / "checkpoint_step10.pt").exists()  # the cooled-down run is kept
+    steps = [s for s, _ in rec.logs]
+    assert steps[0] == 9  # resumed from step 8, not 10
+    lrs = dict((s, m["lr"]) for s, m in rec.logs)
+    assert lrs[9] == lrs[16] == pytest.approx(longer.lr)  # full rate again until step 16
+    assert lrs[20] == pytest.approx(longer.lr * longer.min_lr_ratio)
+    assert torch.load(tmp_path / "checkpoint_before_cooldown.pt", weights_only=False)["step"] == 16
+
+
+def test_extending_a_run_that_has_not_cooled_down_just_continues(tmp_path, capsys):
+    train(
+        tiny_config(
+            steps=4,
+            lr_decay="wsd",
+            checkpoint_dir=str(tmp_path),
+            checkpoint_every=2,
+            warmup_steps=1,
+        ),
+        monitor=Recorder(),
+    )
+    # Stopped by hand at step 4 of a planned 10 would look like this; here the plan
+    # was 4, so step 4 is the end. Make it look unfinished by editing the saved plan.
+    path = tmp_path / "checkpoint.pt"
+    state = torch.load(path, weights_only=False)
+    state["config"]["steps"] = 10
+    torch.save(state, path)
+    rec = Recorder()
+    train(
+        tiny_config(
+            steps=12, lr_decay="wsd", checkpoint_dir=str(tmp_path), log_every=1, warmup_steps=1
+        ),
+        monitor=rec,
+    )
+    assert "rewinding" not in capsys.readouterr().out
+    assert rec.logs[0][0] == 5

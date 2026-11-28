@@ -11,6 +11,11 @@ methods to receive them (see tiny_world_model.notebook.LiveMonitor for Colab).
 With `checkpoint_dir` set, it saves a checkpoint every `checkpoint_every` steps
 and resumes from it automatically, so a dropped Colab session only loses the
 steps since the last save.
+
+To train longer than planned, raise `steps` and call `train` again with the same
+`checkpoint_dir`. With the default "wsd" learning rate (flat, then a cooldown over
+the last 20% of steps) it goes back to the copy saved when the cooldown began,
+trains on at the full rate, and cools down again at the new end.
 """
 
 from __future__ import annotations
@@ -18,9 +23,10 @@ from __future__ import annotations
 import copy
 import itertools
 import math
+import shutil
 import subprocess
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import torch
@@ -39,11 +45,15 @@ class TrainConfig:
     batch_size: int = 64  # width-128 matmuls are small; bigger batches keep a GPU busier
     lr: float = 1e-3  # peak learning rate, reached at the end of warmup
     warmup_steps: int = 500
-    # After warmup: "cosine" decays from lr to lr * min_lr_ratio by the last step;
-    # "constant" stays at lr. Cosine is shaped by `steps`, so changing `steps` on a
-    # resumed run moves where on the curve it continues.
-    lr_decay: str = "cosine"
+    # After warmup:
+    #   "wsd"      (warmup-stable-decay) stays at lr, then in the last cooldown_frac of
+    #              the steps falls linearly to lr * min_lr_ratio. Extendable: a run that
+    #              finished can be continued by raising `steps` (see `train`).
+    #   "cosine"   decays from lr to lr * min_lr_ratio over all the steps after warmup.
+    #   "constant" stays at lr.
+    lr_decay: str = "wsd"
     min_lr_ratio: float = 0.1
+    cooldown_frac: float = 0.2
     weight_decay: float = 0.0
     grad_clip: float = 1.0
     ema_decay: float = 0.999  # samples come from an exponential moving average of weights
@@ -104,18 +114,46 @@ def default_device() -> str:
     return "cpu"
 
 
+LR_DECAYS = ("wsd", "cosine", "constant")
+
+
+def cooldown_start(cfg: TrainConfig) -> int:
+    """The step where a "wsd" schedule starts to cool down (cfg.steps for others)."""
+    if cfg.lr_decay != "wsd":
+        return cfg.steps
+    return max(cfg.steps - round(cfg.cooldown_frac * cfg.steps), cfg.warmup_steps)
+
+
 def _lr_at(step: int, cfg: TrainConfig) -> float:
-    """Linear warmup to cfg.lr, then constant or a cosine decay to lr * min_lr_ratio."""
+    """The learning rate for `step` (0-based): linear warmup to cfg.lr, then cfg.lr_decay."""
+    if cfg.lr_decay not in LR_DECAYS:
+        raise ValueError(f"lr_decay must be one of {LR_DECAYS}, got {cfg.lr_decay!r}")
     if step < cfg.warmup_steps:
         return cfg.lr * (step + 1) / cfg.warmup_steps
+    low = cfg.lr * cfg.min_lr_ratio
     if cfg.lr_decay == "constant":
         return cfg.lr
-    if cfg.lr_decay != "cosine":
-        raise ValueError(f"lr_decay must be 'cosine' or 'constant', got {cfg.lr_decay!r}")
+    if cfg.lr_decay == "wsd":
+        start = cooldown_start(cfg)
+        if step < start:
+            return cfg.lr
+        progress = min((step + 1 - start) / max(cfg.steps - start, 1), 1.0)
+        return cfg.lr + (low - cfg.lr) * progress
     decay_steps = max(cfg.steps - cfg.warmup_steps, 1)
     progress = min((step + 1 - cfg.warmup_steps) / decay_steps, 1.0)
-    low = cfg.lr * cfg.min_lr_ratio
     return low + (cfg.lr - low) * 0.5 * (1 + math.cos(math.pi * progress))
+
+
+# Learning-rate settings added after the first checkpoints, and what those used.
+_LEGACY_LR_SETTINGS = {"lr_decay": "constant", "min_lr_ratio": 0.1, "cooldown_frac": 0.2}
+_LR_KEYS = ("steps", "lr", "warmup_steps", "lr_decay", "min_lr_ratio", "cooldown_frac")
+
+
+def _saved_plan(saved_cfg: dict, cfg: TrainConfig) -> TrainConfig:
+    """The learning-rate plan a checkpoint was trained under."""
+    return replace(
+        cfg, **{k: saved_cfg.get(k, _LEGACY_LR_SETTINGS.get(k, getattr(cfg, k))) for k in _LR_KEYS}
+    )
 
 
 def ema_decay_at(updates: int, max_decay: float) -> float:
@@ -153,6 +191,48 @@ def gpu_stats(device: str) -> dict:
 
 def _checkpoint_path(cfg: TrainConfig) -> Path | None:
     return Path(cfg.checkpoint_dir) / "checkpoint.pt" if cfg.checkpoint_dir else None
+
+
+BEFORE_COOLDOWN = "checkpoint_before_cooldown.pt"
+
+
+def _pick_resume(ckpt: Path, cfg: TrainConfig, device) -> tuple[dict, Path]:
+    """Load the checkpoint to resume, rewinding to before the cooldown if the run grew.
+
+    A "wsd" run that has started (or finished) its cooldown has a low learning rate.
+    If `steps` is then raised, the new plan wants the full learning rate again at that
+    step. Instead of jumping back up from the cooled-down weights, resume from the copy
+    saved when the cooldown began, keep training at the full rate, and cool down again
+    at the new end. The cooled-down checkpoint is kept as checkpoint_step<N>.pt.
+    """
+    state = torch.load(ckpt, map_location=device, weights_only=False)
+    old = _saved_plan(state["config"], cfg)
+    step = state["step"]
+    grew = cfg.steps > old.steps
+    if old.lr_decay == "wsd" and step > cooldown_start(old) and grew:
+        before = ckpt.parent / BEFORE_COOLDOWN
+        if before.exists():
+            earlier = torch.load(before, map_location=device, weights_only=False)
+            if earlier["step"] <= cooldown_start(cfg):
+                kept = ckpt.parent / f"checkpoint_step{step}.pt"
+                # Copied, not moved: checkpoint.pt stays until the next save replaces it,
+                # so a crash before then just rewinds again.
+                shutil.copyfile(ckpt, kept)
+                print(
+                    f"steps raised {old.steps} -> {cfg.steps}: rewinding from step {step} "
+                    f"(cooling down) to step {earlier['step']} (before cooldown). "
+                    f"The cooled-down weights are kept in {kept.name}.",
+                    flush=True,
+                )
+                return earlier, before
+    was, now = _lr_at(step, old), _lr_at(step, cfg)
+    if step < cfg.steps and abs(now - was) > 0.1 * was:
+        print(
+            f"warning: the learning rate at step {step} changes from {was:.2e} to {now:.2e} "
+            "because the learning-rate settings changed since this checkpoint.",
+            flush=True,
+        )
+    return state, ckpt
 
 
 # Model settings added after the first checkpoints were saved, and what those older
@@ -222,8 +302,8 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
     start, ema_updates = 0, 0
     ckpt = _checkpoint_path(cfg)
     if ckpt is not None and ckpt.exists():
-        state = torch.load(ckpt, map_location=device, weights_only=False)
-        check_same_model(state["config"]["model"], cfg.model, ckpt)
+        state, loaded = _pick_resume(ckpt, cfg, device)
+        check_same_model(state["config"]["model"], cfg.model, loaded)
         model.load_state_dict(state["model"])
         opt.load_state_dict(state["opt"])
         scaler.load_state_dict(state["scaler"])
@@ -234,11 +314,11 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
         if cfg.reset_ema or "ema_updates" not in state:
             ema.load_state_dict(state["model"])
             why = "asked to" if cfg.reset_ema else "checkpoint predates EMA warmup"
-            print(f"resumed from {ckpt} at step {start}; EMA restarted ({why})", flush=True)
+            print(f"resumed from {loaded} at step {start}; EMA restarted ({why})", flush=True)
         else:
             ema.load_state_dict(state["ema"])
             ema_updates = state["ema_updates"]
-            print(f"resumed from {ckpt} at step {start}", flush=True)
+            print(f"resumed from {loaded} at step {start}", flush=True)
 
     # Clips have one more frame than actions; clip_len = frames - 1 gives the model's size.
     # Offsetting the seed by the resume step avoids replaying clips already trained on.
@@ -274,6 +354,9 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
         f"tokens/clip={cfg.model.num_tokens}  batch={cfg.batch_size}  compile={cfg.compile}",
         flush=True,
     )
+
+    _lr_at(0, cfg)  # fail now, not mid-run, on an unknown lr_decay
+    keep_before_cooldown = cfg.lr_decay == "wsd" and cooldown_start(cfg) < cfg.steps
 
     model.train()
     # The running loss stays on the device and is read only when logging, so the CPU
@@ -343,5 +426,9 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
 
         if ckpt is not None and (done % cfg.checkpoint_every == 0 or done == cfg.steps):
             save_checkpoint(ckpt, done, model, ema, opt, scaler, cfg, ema_updates)
+        if ckpt is not None and keep_before_cooldown and done == cooldown_start(cfg):
+            # What a longer run would continue from; see _pick_resume.
+            before = ckpt.parent / BEFORE_COOLDOWN
+            save_checkpoint(before, done, model, ema, opt, scaler, cfg, ema_updates)
 
     return ema

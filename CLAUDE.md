@@ -207,16 +207,31 @@ has not been run yet.
 
 ### Training (`train.py`)
 
-AdamW (fused on CUDA), peak lr 1e-3 after 500 linear warmup steps, then a **cosine
-decay to 10% of the peak (1e-4) at the last step** (`lr_decay="cosine"`, `min_lr_ratio`;
-`"constant"` keeps the old flat lr). The cosine is shaped by `steps`, so raising `steps`
-when resuming moves the run to a different point on the curve (the lr jumps up). The
-first Colab run (lr 6e-4, constant) flattened at a training loss of ~0.085 from step
-~15k on; the decay is meant to keep improving there. **Not yet shown to help:** a toy
-comparison (width 64, 2 blocks, 4-frame clips, 2,000 steps, CPU, one seed) ended with EMA
-validation losses of 0.653 constant 6e-4, 0.656 constant 1e-3, 0.659 cosine 1e-3 and
-0.667 cosine 6e-4, all within the ~0.01 the val loss moves between checks. The 1e-3
-peak was ahead early (0.717 vs 0.762 at step 333) and never spiked. Grad clip 1.0,
+AdamW (fused on CUDA), peak lr 1e-3 after 500 linear warmup steps. Then `lr_decay`:
+- **`"wsd"` (default, warmup-stable-decay):** flat at the peak, then a linear cooldown
+  to 10% of it (`min_lr_ratio`) over the last 20% of steps (`cooldown_frac`; steps
+  16k–20k of 20k). Chosen because a run can be **extended**: when the cooldown starts,
+  `train()` also saves `checkpoint_before_cooldown.pt`. Raising `steps` and calling
+  `train()` again on a run that is in or past its cooldown copies `checkpoint.pt` to
+  `checkpoint_step<N>.pt`, resumes from the pre-cooldown copy, trains on at the full
+  rate and cools down again at the new end. That throws away the cooldown steps
+  (20% of the old run) but never trains cooled-down weights at a high rate again.
+- `"cosine"`: decays over all steps. Shaped by `steps`, so raising `steps` on resume
+  jumps the lr back up; `train()` prints a warning when a resume changes the lr.
+- `"constant"`: what the first Colab run used (lr 6e-4). Checkpoints without
+  `lr_decay` count as constant.
+
+The first Colab run (constant 6e-4, learned positions) flattened at a training loss of
+~0.085 from step ~15k on; a decay at the end is meant to help there. **Not yet shown
+to help:** a toy comparison (width 64, 2 blocks, 4-frame clips, 2,000 steps, CPU, one
+seed) ended with EMA validation losses of 0.653 constant 6e-4, 0.656 constant 1e-3,
+0.659 cosine 1e-3 and 0.667 cosine 6e-4, all within the ~0.01 the val loss moves
+between checks; those runs were still improving, where a decay can't help. The 1e-3
+peak was ahead early (0.717 vs 0.762 at step 333) and never spiked. In the same runs the EMA
+beat the raw weights by 0.003–0.011 with a constant or wsd-like flat lr, and not at all
+by the end of cosine 6e-4 (0.667 both): a low learning rate already averages out the
+step-to-step noise the EMA removes, so expect the green and orange val lines to
+meet during the cooldown. Grad clip 1.0,
 batch 64. Every 250 steps it computes the validation loss for both the trained and the
 EMA weights; both are plotted with the training loss.
 **Samples always come from an EMA of the weights**, drawn from the same fixed noise each
