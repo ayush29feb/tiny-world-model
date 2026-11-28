@@ -49,6 +49,16 @@ class DiTConfig:
     # of its frequencies would barely turn, so a small base keeps every pair useful.
     rope_theta: float = 100.0
 
+    # "full": every token attends to every other, across space and time at once.
+    # "factorized": attention within each frame, then across time at each position.
+    #   The n^2 term is two thirds of a full block at width 128; splitting 1,536
+    #   tokens into 16 frames of 96 and 96 columns of 16 costs about 14x less there,
+    #   roughly halving the block. Cheaper but strictly less expressive per layer --
+    #   a token reaches any other in two hops, not one. Compare on validation loss,
+    #   never on speed alone. Note the saving shrinks as `dim` grows, because the
+    #   projections grow with d^2 while attention grows with d.
+    attention: str = "full"
+
     @property
     def grid(self) -> tuple[int, int, int]:
         return self.patching.grid(self.frames, self.height, self.width)
@@ -58,40 +68,72 @@ class DiTConfig:
         gt, gh, gw = self.grid
         return gt * gh * gw
 
+    def flops_per_clip(self, backward: bool = True) -> int:
+        """Matmul FLOPs for one clip, 2 per multiply-accumulate. Backward counts as 2x.
 
-def rope_axis_dims(head_dim: int) -> tuple[int, int, int]:
-    """How a head's dimensions are split between the (time, row, column) axes.
+        Only the matmuls: the token projections, attention, and the MLP. The
+        elementwise work around them (LayerNorm, GELU, RoPE, the adaLN modulation)
+        does no arithmetic worth counting -- but it is where much of the *time* goes,
+        which is why measured TFLOPS sit far below a card's peak. That gap is the
+        point of measuring this: it says how much speed is left on the table.
+        """
+        n, d = self.num_tokens, self.dim
+        gt, gh, gw = self.grid
+        hw = gh * gw
+        if self.attention == "factorized":
+            qkv_and_proj = 8  # qkv + out projection, once for space and once for time
+            attention = 4 * hw * hw * d * gt + 4 * gt * gt * d * hw
+            modulations = 9  # shift, scale and gate for space, time and the MLP
+        else:
+            qkv_and_proj = 4
+            attention = 4 * n * n * d  # QK^T and AV
+            modulations = 6
+        projections = 2 * n * d * d * (qkv_and_proj + 2 * self.mlp_ratio)
+        adaln = 2 * d * modulations * d  # once per clip, not per token
+        ends = 2 * 2 * n * self.patching.patch_dim * d  # embed in, project out
+        conditioning = 2 * TIME_FREQUENCIES * d + 2 * d * d + 2 * d * 2 * d
+        forward = self.depth * (projections + attention + adaln) + ends + conditioning
+        return forward * (3 if backward else 1)
+
+
+def rope_axis_dims(head_dim: int, axes: int = 3) -> tuple[int, ...]:
+    """How a head's dimensions are split between the position axes.
 
     Each axis needs an even number of dimensions, because RoPE rotates pairs. The
-    split is as equal as possible, with leftover pairs going to time, then columns.
-    For a 32-dim head: (12, 10, 10).
+    split is as equal as possible, with leftover pairs going to the first axis, then
+    the last. For a 32-dim head over (time, row, column): (12, 10, 10). Factorized
+    attention asks for fewer axes at a time: 2 for a frame, 1 for a column of time.
     """
-    if head_dim % 2 or head_dim < 6:
-        raise ValueError(f"RoPE needs an even head size of at least 6, got {head_dim}")
-    base = (head_dim // 3) // 2 * 2
-    dims = [base, base, base]
-    leftover = head_dim - 3 * base
-    for axis in (0, 2, 1):
+    if head_dim % 2 or head_dim < 2 * axes:
+        raise ValueError(f"RoPE over {axes} axes needs an even head size >= {2 * axes}")
+    base = (head_dim // axes) // 2 * 2
+    dims = [base] * axes
+    leftover = head_dim - axes * base
+    # First axis first, then from the last backwards: for 3 axes that is time, then
+    # columns, then rows, which is what the 3D tables have always done.
+    for axis in [0, *range(axes - 1, 0, -1)]:
         if leftover:
             dims[axis] += 2
             leftover -= 2
-    return dims[0], dims[1], dims[2]
+    return tuple(dims)
 
 
 def rope_tables(
-    grid: tuple[int, int, int], head_dim: int, theta: float
+    grid: tuple[int, ...], head_dim: int, theta: float
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """cos and sin of every token's rotation angles: each (num_tokens, head_dim / 2).
 
-    Tokens are in patchify order (time, then row, then column). Pair i of an axis
-    turns at frequency theta^(-2i / axis_dims) radians per grid step along that axis.
+    `grid` is the sizes of the position axes, and tokens are in that order: the full
+    (time, row, column) grid for one attention over everything, or (row, column) and
+    (time,) for the two halves of factorized attention. Pair i of an axis turns at
+    frequency theta^(-2i / axis_dims) radians per grid step along that axis.
     """
     coords = torch.stack(
         torch.meshgrid(*(torch.arange(n, dtype=torch.float64) for n in grid), indexing="ij"),
         dim=-1,
-    ).reshape(-1, 3)  # (num_tokens, 3): time, row, column of each token
+    ).reshape(-1, len(grid))  # (num_tokens, axes): each token's position on each axis
     angles = []
-    for axis, axis_dims in enumerate(rope_axis_dims(head_dim)):
+    for axis, axis_dims in enumerate(rope_axis_dims(head_dim, len(grid))):
         inv_freq = theta ** (-torch.arange(0, axis_dims, 2, dtype=torch.float64) / axis_dims)
         angles.append(coords[:, axis : axis + 1] * inv_freq[None])
     angles = torch.cat(angles, dim=-1)
@@ -109,19 +151,47 @@ def modulate(x: torch.Tensor, shift: torch.Tensor, scale: torch.Tensor) -> torch
     return x * (1 + scale[:, None]) + shift[:, None]
 
 
+TIME_FREQUENCIES = 256  # sinusoidal features the flow time is expanded into
+
+
 class TimeEmbedding(nn.Module):
     """Flow time t in [0, 1] -> a vector of size dim."""
 
-    def __init__(self, dim: int, frequencies: int = 256) -> None:
+    def __init__(self, dim: int, frequencies: int = TIME_FREQUENCIES) -> None:
         super().__init__()
         self.frequencies = frequencies
         self.mlp = nn.Sequential(nn.Linear(frequencies, dim), nn.SiLU(), nn.Linear(dim, dim))
+        # Fixed for the life of the model, so build it once rather than every step.
+        # Not persistent: it is derived from the config, not learned.
+        half = frequencies // 2
+        self.register_buffer(
+            "freqs", torch.exp(-math.log(10_000) * torch.arange(half) / half), persistent=False
+        )
 
     def forward(self, t: torch.Tensor) -> torch.Tensor:
-        half = self.frequencies // 2
-        freqs = torch.exp(-math.log(10_000) * torch.arange(half, device=t.device) / half)
-        angles = (t[:, None] * 1000) * freqs[None]
+        angles = (t[:, None] * 1000) * self.freqs[None]
         return self.mlp(torch.cat([angles.cos(), angles.sin()], dim=-1))
+
+
+def attend(
+    h: torch.Tensor,
+    qkv: nn.Linear,
+    proj: nn.Linear,
+    heads: int,
+    rope: tuple[torch.Tensor, torch.Tensor] | None,
+) -> torch.Tensor:
+    """Multi-head self-attention over h (B, N, dim), through the given projections."""
+    b, n, d = h.shape
+    parts = qkv(h).reshape(b, n, 3, heads, d // heads).permute(2, 0, 3, 1, 4)
+    if rope is None:
+        q, k, v = parts
+    else:
+        # One rotation over q and k stacked, not one each: apply_rope broadcasts over
+        # any leading dimensions, so this halves the kernels and temporaries.
+        qk = apply_rope(parts[:2], *rope)
+        q, k, v = qk[0], qk[1], parts[2]
+    out = F.scaled_dot_product_attention(q, k, v).transpose(1, 2).reshape(b, n, d)
+    return proj(out)
 
 
 class Block(nn.Module):
@@ -147,16 +217,65 @@ class Block(nn.Module):
     ) -> torch.Tensor:
         shift1, scale1, gate1, shift2, scale2, gate2 = self.modulation(c).chunk(6, dim=-1)
 
-        b, n, d = x.shape
         h = modulate(self.norm1(x), shift1, scale1)
-        q, k, v = self.qkv(h).reshape(b, n, 3, self.heads, d // self.heads).permute(2, 0, 3, 1, 4)
-        if rope is not None:
-            q, k = apply_rope(q, *rope), apply_rope(k, *rope)
-        h = F.scaled_dot_product_attention(q, k, v).transpose(1, 2).reshape(b, n, d)
-        x = x + gate1[:, None] * self.proj(h)
+        x = x + gate1[:, None] * attend(h, self.qkv, self.proj, self.heads, rope)
 
         h = modulate(self.norm2(x), shift2, scale2)
         return x + gate2[:, None] * self.mlp(h)
+
+
+class FactorizedBlock(nn.Module):
+    """Attend within each frame, then across time at each position, then the MLP.
+
+    The same three-part residual shape as `Block`, but with the single all-token
+    attention split in two. A token reaches every other token in two hops instead of
+    one, which is the expressiveness being traded away for the cheaper n^2 term.
+    """
+
+    def __init__(self, dim: int, heads: int, mlp_ratio: int, grid: tuple[int, int, int]) -> None:
+        super().__init__()
+        if dim % heads:
+            raise ValueError(f"dim={dim} must be divisible by heads={heads}")
+        self.heads = heads
+        self.grid = grid
+        self.norm_space = nn.LayerNorm(dim, elementwise_affine=False, eps=1e-6)
+        self.qkv_space = nn.Linear(dim, 3 * dim)
+        self.proj_space = nn.Linear(dim, dim)
+        self.norm_time = nn.LayerNorm(dim, elementwise_affine=False, eps=1e-6)
+        self.qkv_time = nn.Linear(dim, 3 * dim)
+        self.proj_time = nn.Linear(dim, dim)
+        self.norm_mlp = nn.LayerNorm(dim, elementwise_affine=False, eps=1e-6)
+        self.mlp = nn.Sequential(
+            nn.Linear(dim, mlp_ratio * dim),
+            nn.GELU(approximate="tanh"),
+            nn.Linear(mlp_ratio * dim, dim),
+        )
+        # Nine vectors: shift, scale and gate for each of the three sub-layers.
+        self.modulation = nn.Sequential(nn.SiLU(), nn.Linear(dim, 9 * dim))
+
+    def forward(self, x: torch.Tensor, c: torch.Tensor, rope) -> torch.Tensor:
+        rope_space, rope_time = rope if rope is not None else (None, None)
+        gt, gh, gw = self.grid
+        hw = gh * gw
+        b, n, d = x.shape
+        mods = self.modulation(c).chunk(9, dim=-1)
+        s_shift, s_scale, s_gate, t_shift, t_scale, t_gate, m_shift, m_scale, m_gate = mods
+
+        # Within each frame. Tokens are time-major, so the frames are already
+        # contiguous runs of hw tokens and this reshape is free.
+        h = modulate(self.norm_space(x), s_shift, s_scale).reshape(b * gt, hw, d)
+        h = attend(h, self.qkv_space, self.proj_space, self.heads, rope_space)
+        x = x + s_gate[:, None] * h.reshape(b, n, d)
+
+        # Across time at each position. This one does need a transpose, there and back.
+        h = modulate(self.norm_time(x), t_shift, t_scale)
+        h = h.reshape(b, gt, hw, d).transpose(1, 2).reshape(b * hw, gt, d)
+        h = attend(h, self.qkv_time, self.proj_time, self.heads, rope_time)
+        h = h.reshape(b, hw, gt, d).transpose(1, 2).reshape(b, n, d)
+        x = x + t_gate[:, None] * h
+
+        h = modulate(self.norm_mlp(x), m_shift, m_scale)
+        return x + m_gate[:, None] * self.mlp(h)
 
 
 class DiT(nn.Module):
@@ -168,6 +287,9 @@ class DiT(nn.Module):
 
         if c.positions not in ("rope", "learned", "both"):
             raise ValueError(f"positions must be 'rope', 'learned' or 'both', got {c.positions!r}")
+        if c.attention not in ("full", "factorized"):
+            raise ValueError(f"attention must be 'full' or 'factorized', got {c.attention!r}")
+        self.factorized = c.attention == "factorized"
         self.use_rope = c.positions in ("rope", "both")
         self.use_learned = c.positions in ("learned", "both")
 
@@ -178,13 +300,28 @@ class DiT(nn.Module):
             self.pos_h = nn.Parameter(torch.randn(gh, c.dim) * 0.02)
             self.pos_w = nn.Parameter(torch.randn(gw, c.dim) * 0.02)
         if self.use_rope:
-            cos, sin = rope_tables(c.grid, c.dim // c.heads, c.rope_theta)
-            # Not saved in checkpoints: they are rebuilt from the config.
-            self.register_buffer("rope_cos", cos, persistent=False)
-            self.register_buffer("rope_sin", sin, persistent=False)
+            head_dim = c.dim // c.heads
+            # Not saved in checkpoints: they are rebuilt from the config. Factorized
+            # attention needs two sets, because each half sees different axes: rows
+            # and columns within a frame, time alone down a column.
+            if self.factorized:
+                tables = {
+                    "rope_space": rope_tables((gh, gw), head_dim, c.rope_theta),
+                    "rope_time": rope_tables((gt,), head_dim, c.rope_theta),
+                }
+            else:
+                tables = {"rope": rope_tables(c.grid, head_dim, c.rope_theta)}
+            for name, (cos, sin) in tables.items():
+                self.register_buffer(f"{name}_cos", cos, persistent=False)
+                self.register_buffer(f"{name}_sin", sin, persistent=False)
         self.time = TimeEmbedding(c.dim)
 
-        self.blocks = nn.ModuleList(Block(c.dim, c.heads, c.mlp_ratio) for _ in range(c.depth))
+        self.blocks = nn.ModuleList(
+            FactorizedBlock(c.dim, c.heads, c.mlp_ratio, c.grid)
+            if self.factorized
+            else Block(c.dim, c.heads, c.mlp_ratio)
+            for _ in range(c.depth)
+        )
 
         self.final_norm = nn.LayerNorm(c.dim, elementwise_affine=False, eps=1e-6)
         self.final_modulation = nn.Sequential(nn.SiLU(), nn.Linear(c.dim, 2 * c.dim))
@@ -222,7 +359,16 @@ class DiT(nn.Module):
         x = self.embed(tokens)
         if self.use_learned:
             x = x + self.positions()
-        rope = (self.rope_cos, self.rope_sin) if self.use_rope else None
+        # Cast the tables once here: the blocks would otherwise each re-cast them from
+        # the fp32 buffers, once per layer, for no gain.
+        rope = None
+        if self.use_rope and self.factorized:
+            rope = (
+                (self.rope_space_cos.to(x.dtype), self.rope_space_sin.to(x.dtype)),
+                (self.rope_time_cos.to(x.dtype), self.rope_time_sin.to(x.dtype)),
+            )
+        elif self.use_rope:
+            rope = (self.rope_cos.to(x.dtype), self.rope_sin.to(x.dtype))
         c = self.time(t)
         for block in self.blocks:
             x = block(x, c, rope)

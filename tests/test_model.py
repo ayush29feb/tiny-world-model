@@ -294,3 +294,97 @@ def test_unknown_positions_are_rejected():
 def test_rope_is_the_default():
     assert DiTConfig().positions == "rope"
     assert not any(n.startswith("pos_") for n, _ in DiT().named_parameters())
+
+
+@pytest.mark.parametrize("attention", ["full", "factorized"])
+def test_flops_per_clip_matches_torchs_own_counter(attention):
+    """The analytic FLOPs count is what PyTorch measures for the same forward pass.
+
+    The TFLOPS in the training log is derived from this formula, so if it drifts the
+    speed numbers quietly become fiction -- and the two attention modes count
+    differently, so both need pinning.
+    """
+    from torch.utils.flop_counter import FlopCounterMode
+
+    config = DiTConfig(
+        frames=4, height=16, width=16, dim=64, depth=2, heads=4, attention=attention
+    )
+    model = DiT(config)
+    tokens = torch.randn(2, config.num_tokens, config.patching.patch_dim)
+    t = torch.rand(2)
+
+    with FlopCounterMode(display=False) as counted:
+        model(tokens, t)
+
+    predicted = 2 * config.flops_per_clip(backward=False)  # 2 clips in the batch
+    assert counted.get_total_flops() == pytest.approx(predicted, rel=0.02)
+
+
+def test_rope_rotates_a_stack_exactly_as_it_rotates_each_tensor():
+    """Blocks rotate q and k stacked, in one call; that must equal rotating each.
+
+    The saving is half the RoPE kernels per block. If apply_rope ever stopped
+    broadcasting over leading dimensions it would silently change every attention
+    score instead of failing, so pin it.
+    """
+    from tiny_world_model.dit import apply_rope, rope_tables
+
+    cos, sin = rope_tables((2, 2, 2), head_dim=8, theta=100.0)
+    q, k = torch.randn(3, 4, 8, 8), torch.randn(3, 4, 8, 8)
+
+    stacked = apply_rope(torch.stack((q, k)), cos, sin)
+
+    assert torch.equal(stacked[0], apply_rope(q, cos, sin))
+    assert torch.equal(stacked[1], apply_rope(k, cos, sin))
+
+
+def test_to_signed_still_matches_the_arithmetic_it_replaced():
+    """One torch.where instead of `frames.float() * 2 - 1`, to the bit."""
+    frames = real_clips(2, frames=4)
+    assert torch.equal(to_signed(frames), frames.float() * 2 - 1)
+
+
+
+@pytest.mark.parametrize("positions", ["rope", "learned", "both"])
+def test_factorized_attention_runs_with_every_position_scheme(positions):
+    """Factorized attention needs its own RoPE tables; the others must still work."""
+    config = DiTConfig(
+        frames=4, height=16, width=16, dim=64, depth=2, heads=4,
+        attention="factorized", positions=positions,
+    )
+    model = DiT(config)
+    tokens = torch.randn(2, config.num_tokens, config.patching.patch_dim)
+
+    out = model(tokens, torch.rand(2))
+
+    assert out.shape == tokens.shape
+    assert torch.isfinite(out).all()
+
+
+def test_factorized_attention_mixes_across_both_space_and_time():
+    """Every token must be able to influence every other, even in two hops.
+
+    Two blocks is the minimum for that: one to spread within a frame, one across
+    time. If either half were wired wrong this would still run, so check the reach.
+    """
+    config = DiTConfig(
+        frames=4, height=16, width=16, dim=64, depth=2, heads=4, attention="factorized"
+    )
+    model = DiT(config).eval()
+    tokens = torch.zeros(1, config.num_tokens, config.patching.patch_dim)
+    t = torch.rand(1)
+    # adaLN-Zero starts every block as the identity and the output layer at zero, so
+    # an untrained model returns zeros whatever it is given. Undo both, or this
+    # measures nothing.
+    torch.manual_seed(0)
+    for block in model.blocks:
+        torch.nn.init.normal_(block.modulation[-1].weight, std=0.02)
+    torch.nn.init.normal_(model.out.weight, std=0.02)
+
+    base = model(tokens, t)
+    poked = tokens.clone()
+    poked[0, 0] = 1.0  # the first token: frame 0, top-left
+    moved = (model(poked, t) - base).abs().sum(dim=-1)[0]
+
+    last_token_of_another_frame = config.num_tokens - 1
+    assert moved[last_token_of_another_frame] > 0

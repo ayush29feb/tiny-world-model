@@ -65,8 +65,12 @@ def unpatchify(
 
 
 def to_signed(frames: torch.Tensor) -> torch.Tensor:
-    """bool pixels -> float -1 (off) / +1 (on), the form flow matching works on."""
-    return frames.float() * 2 - 1
+    """bool pixels -> float -1 (off) / +1 (on), the form flow matching works on.
+
+    One kernel over the batch rather than the three that `frames.float() * 2 - 1`
+    costs; the clips are large enough (50 MB a batch as fp32) for that to matter.
+    """
+    return torch.where(frames, 1.0, -1.0)
 
 
 def to_bool(x: torch.Tensor) -> torch.Tensor:
