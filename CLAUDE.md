@@ -228,8 +228,8 @@ seed) ended with EMA validation losses of 0.653 constant 6e-4, 0.656 constant 1e
 0.659 cosine 1e-3 and 0.667 cosine 6e-4, all within the ~0.01 the val loss moves
 between checks; those runs were still improving, where a decay can't help. The 1e-3
 peak was ahead early (0.717 vs 0.762 at step 333) and never spiked. In the same runs the EMA
-beat the raw weights by 0.003–0.011 with a constant or wsd-like flat lr, and not at all
-by the end of cosine 6e-4 (0.667 both): a low learning rate already averages out the
+beat the raw weights at the end by 0.006–0.011 with a constant lr, by 0.003 with cosine
+1e-3, and not at all with cosine 6e-4 (0.667 both): a low learning rate already averages out the
 step-to-step noise the EMA removes, so expect the green and orange val lines to
 meet during the cooldown. Grad clip 1.0,
 batch 64. Every 250 steps it computes the validation loss for both the trained and the
