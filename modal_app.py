@@ -56,6 +56,7 @@ def build_overrides(
     heads: int = 4,
     positions: str = "rope",
     frames: int = 32,
+    attention: str = "full",  # or "factorized"; see DiTConfig
     compile: bool = False,  # noqa: A002 - named after TrainConfig.compile
     num_workers: int = 2,
     config: str = "{}",
@@ -74,6 +75,7 @@ def build_overrides(
             "heads": heads,
             "positions": positions,
             "frames": frames,
+            "attention": attention,
         },
     }
     for key, value in json.loads(config).items():
@@ -129,16 +131,24 @@ class GifMonitor:
         volume.commit()
 
 
-# gpu, cpu and timeout are defaults here: the entrypoint sets them per submission.
-@app.function(volumes={VOL: volume}, gpu="A10", cpu=4.0, timeout=24 * HOUR)
+# cpu and timeout here are defaults the entrypoint overrides per submission. `gpu` is
+# different: Modal checks the account's GPU entitlement against *this* value when the
+# app is created, before --gpu/with_options applies, so it has to be the least
+# demanding GPU we would ever ask for.
+@app.function(volumes={VOL: volume}, gpu="T4", cpu=4.0, timeout=24 * HOUR)
 def run_training(run: str, overrides: dict) -> dict:
     """Train into <volume>/runs/<run>, resuming whatever is already there."""
+    import torch
+
     from tiny_world_model.train import train
 
     cfg = build_config(run, overrides)
     run_dir = Path(cfg.checkpoint_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
-    print(f"run {run!r} -> {run_dir}", flush=True)
+    # Name the card: --gpu is applied with with_options, so this is the only way to
+    # confirm the job actually landed on what was asked for.
+    card = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "no CUDA"
+    print(f"run {run!r} on {card} -> {run_dir}", flush=True)
 
     train(cfg, monitor=GifMonitor(run_dir))
     volume.commit()
@@ -152,9 +162,10 @@ def run_training(run: str, overrides: dict) -> dict:
 @app.local_entrypoint()
 def main(
     run: str = "dino-dit128-rope",
-    # "T4" is the Colab GPU; "L4" is cheaper than "A10"; "H100" barely helps a 2.5M
-    # parameter model. `modal run` prints what it starts and the dashboard link.
-    gpu: str = "A10",
+    # "T4" is the cheapest and the only one measured: 115 clips/s at batch 64, but
+    # only ~8% of its peak FLOPS, so bigger cards scale badly until that improves.
+    # "A10" is the next step up; skip "L4", which has less bandwidth than a T4.
+    gpu: str = "T4",
     cpu: float = 4.0,  # 2 data workers make far more clips than the GPU can train on
     timeout_hours: float = 24.0,  # Modal's maximum; a killed run resumes on re-submit
     steps: int = 20_000,
@@ -166,6 +177,7 @@ def main(
     heads: int = 4,
     positions: str = "rope",
     frames: int = 32,
+    attention: str = "full",  # or "factorized": cheaper per layer, less expressive
     compile: bool = False,  # noqa: A002
     num_workers: int = 2,
     config: str = "{}",
@@ -181,6 +193,7 @@ def main(
         heads=heads,
         positions=positions,
         frames=frames,
+        attention=attention,
         compile=compile,
         num_workers=num_workers,
         config=config,

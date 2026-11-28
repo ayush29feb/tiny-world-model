@@ -41,3 +41,27 @@ def test_config_json_overrides_flags_and_keeps_its_siblings():
 def test_an_unknown_setting_fails_here_and_not_on_a_gpu():
     with pytest.raises(TypeError):
         modal_app.build_config("run3", modal_app.build_overrides(config='{"stepz": 10}'))
+
+
+def test_every_benchmark_variant_is_a_valid_training_config():
+    """The sweep's variants must survive build_config, or a GPU discovers it.
+
+    A model field at the top level instead of under "model" is accepted by the
+    local entrypoint and only fails inside the container, after the card is rented.
+    """
+    bench = pytest.importorskip("modal_bench", reason="needs the modal extra")
+
+    variants = bench.build_variants(
+        models="128x8,512x12", attention="factorized",
+        batch_sizes="16,32", compile=True, num_workers=2,
+        lrs="3e-4,1e-3", compare_compile=True,
+    )
+
+    assert len(variants) == 2 * 2 * 2 * 2  # models x batches x lrs x compile on/off
+    assert {v["lr"] for v in variants} == {3e-4, 1e-3}
+    for variant in variants:
+        settings = {k: v for k, v in variant.items() if k != "label"}
+        cfg = modal_app.build_config("bench", settings)
+        assert cfg.model.dim in (128, 512)
+        assert cfg.model.heads == cfg.model.dim // 64
+        assert cfg.model.attention == "factorized"

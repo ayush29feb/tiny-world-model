@@ -1,0 +1,265 @@
+"""Time the training step on one GPU, across batch sizes and torch.compile.
+
+    modal run modal_bench.py --gpu T4 --batch-sizes 64,128,192 --compile
+    modal run modal_bench.py --gpu A100-40GB --batch-sizes 128,512
+
+Every variant runs in the *same* container, so they are measured on the same card and
+the GPU is rented once. Nothing is checkpointed and validation is off: this times the
+training step and nothing else. It is a separate Modal app from modal_app.py, so
+benchmark runs don't clutter the training app's history.
+
+The number to watch is TFLOPS, not clips/s and not nvidia-smi's "GPU busy". Busy only
+means a kernel was resident; TFLOPS against the card's peak (T4 65, L4 121, A10 125,
+L40S 362, A100 312, H100 495, all fp16 dense) says whether it was doing arithmetic.
+"""
+
+from __future__ import annotations
+
+import json
+
+import modal
+
+from modal_app import HOUR, build_config, image
+
+# modal_app is imported above, so the container needs its source as well.
+bench_image = image.add_local_python_source("modal_app")
+bench_app = modal.App("tiny-world-model-bench", image=bench_image)
+
+
+class Collect:
+    """Keep every log line; the last one is the steady-state rate."""
+
+    def __init__(self) -> None:
+        self.logs: list[dict] = []
+
+    def on_log(self, step: int, metrics: dict) -> None:
+        self.logs.append(metrics)
+        val = ""
+        if "val_loss" in metrics:
+            val = f"  val {metrics['val_loss']:.4f} (EMA {metrics['val_loss_ema']:.4f})"
+        print(
+            f"    step {step:5d}  loss {metrics['loss']:.4f}  "
+            f"{metrics['clips_per_sec']:7.0f} clips/s  {metrics['tflops']:5.2f} TFLOPS{val}",
+            flush=True,
+        )
+
+    def on_samples(self, step: int, clips) -> None:
+        pass
+
+
+
+def model_overrides(shape: str, attention: str) -> dict:
+    """"384x12" -> the DiTConfig fields for it. Heads give a head_dim of 64."""
+    dim, depth = (int(part) for part in shape.lower().split("x"))
+    return {"dim": dim, "depth": depth, "heads": max(dim // 64, 1), "attention": attention}
+
+
+def build_variants(
+    models: str,
+    attention: str,
+    batch_sizes: str,
+    compile: bool,  # noqa: A002
+    num_workers: int,
+    lrs: str = "",
+    compare_compile: bool = False,
+) -> list[dict]:
+    """The cross product of model shapes, batch sizes, learning rates and compile, as
+    TrainConfig overrides. Model fields go under "model", which build_config expects."""
+    variants = []
+    for shape in models.split(","):
+        model = model_overrides(shape, attention)
+        for batch in [int(b) for b in batch_sizes.split(",")]:
+            for lr in [float(x) for x in lrs.split(",")] if lrs else [None]:
+                for compiled in [False, True] if compare_compile else [compile]:
+                    label = f"{shape} batch {batch}"
+                    if lr is not None:
+                        label += f" lr {lr:.0e}"
+                    variants.append(
+                        {
+                            "label": label + (" + compile" if compiled else ""),
+                            "batch_size": batch,
+                            "compile": compiled,
+                            "num_workers": num_workers,
+                            "model": model,
+                            **({"lr": lr} if lr is not None else {}),
+                        }
+                    )
+    return variants
+
+
+@bench_app.function(gpu="T4", cpu=8.0, timeout=2 * HOUR)
+def time_variants(variants: list[dict], steps: int, validate: bool = False) -> list[dict]:
+    """Time each variant (a dict of TrainConfig overrides) and return its rate.
+
+    With `validate`, also train with the validation loss on and report it. That turns
+    the harness into a short learning-rate probe: the lr is held constant after a
+    brief warmup, so each variant sits at its target value for most of the run and
+    the comparison is between peak rates, not between decay schedules.
+    """
+    import dataclasses
+
+    import torch
+
+    from tiny_world_model.train import train
+
+    card = torch.cuda.get_device_name(0)
+    print(f"benchmarking on {card}, {steps} steps per variant\n", flush=True)
+
+    results = []
+    for variant in variants:
+        variant = dict(variant)
+        label = variant.pop("label")
+        print(f"  {label}", flush=True)
+        try:
+            cfg = dataclasses.replace(
+                build_config("bench", variant),
+                steps=steps,
+                checkpoint_dir=None,  # nothing written: this is a stopwatch
+                val_every=max(steps // 4, 1) if validate else 0,
+                lr_decay="constant" if validate else "wsd",
+                warmup_steps=100 if validate else 1,
+                log_every=max(steps // 3, 1),  # the last window skips startup/compile
+                sample_every=steps,  # train() always samples on the last step
+                sample_clips=1,
+                sample_steps=1,
+            )
+            torch.cuda.reset_peak_memory_stats()
+            monitor = Collect()
+            train(cfg, monitor=monitor)
+            last = monitor.logs[-1]
+            validated = [m for m in monitor.logs if "val_loss" in m]
+            results.append(
+                {
+                    "label": label,
+                    "card": card,
+                    "clips_per_sec": last["clips_per_sec"],
+                    "tflops": last["tflops"],
+                    "gpu_mem_gb": last.get("gpu_mem_gb"),
+                    "loss": last["loss"],
+                    **(
+                        {
+                            "val_loss": validated[-1]["val_loss"],
+                            "val_loss_ema": validated[-1]["val_loss_ema"],
+                        }
+                        if validated
+                        else {}
+                    ),
+                }
+            )
+        except RuntimeError as err:
+            if "out of memory" not in str(err).lower():
+                raise
+            print("    out of memory", flush=True)
+            results.append({"label": label, "card": card, "error": "out of memory"})
+        finally:
+            torch.cuda.empty_cache()
+    return results
+
+
+@bench_app.function(gpu="T4", cpu=4.0, timeout=HOUR)
+def profile_step(overrides: dict, steps: int) -> str:
+    """Run the training step under torch.profiler and return the top CUDA kernels.
+
+    Random frames stand in for the dataset: this is about where GPU time goes inside
+    the step, and the loader (2,700 clips/s against the GPU's ~115) is not in it.
+    """
+    import torch
+    from torch.profiler import ProfilerActivity, profile
+
+    from tiny_world_model.dit import DiT
+    from tiny_world_model.flow import flow_matching_loss
+
+    cfg = build_config("profile", overrides)
+    card = torch.cuda.get_device_name(0)
+    model = DiT(cfg.model).cuda()
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-4, fused=True)
+    scaler = torch.amp.GradScaler("cuda")
+    shape = (cfg.batch_size, cfg.model.frames, cfg.model.height, cfg.model.width)
+    frames = torch.rand(shape, device="cuda") > 0.5
+
+    def one_step() -> None:
+        opt.zero_grad(set_to_none=True)
+        with torch.autocast("cuda", dtype=torch.float16):
+            loss = flow_matching_loss(model, frames, cfg.schedule)
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
+
+    for _ in range(5):  # warm up: allocator, cuDNN/cuBLAS autotuning, the first graph
+        one_step()
+    torch.cuda.synchronize()
+
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
+        for _ in range(steps):
+            one_step()
+        torch.cuda.synchronize()
+
+    table = prof.key_averages().table(sort_by="self_cuda_time_total", row_limit=25)
+    flops = cfg.model.flops_per_clip() * cfg.batch_size
+    return f"{card}, batch {cfg.batch_size}, {flops / 1e12:.2f} TFLOP per step\n\n{table}"
+
+
+@bench_app.local_entrypoint()
+def main(
+    gpu: str = "T4",
+    # "dim x depth" each, e.g. "128x8,384x12". Heads are set so head_dim is 64, which
+    # is the size flash attention is fastest at.
+    models: str = "128x8",
+    attention: str = "full",  # or "factorized"
+    batch_sizes: str = "64,128,192",
+    # Learning rates to compare, e.g. "3e-4,5e-4,1e-3". Setting this turns validation
+    # on and holds the lr constant, which makes the run a learning-rate probe rather
+    # than a stopwatch. Compare the variants on val loss, not on clips/s.
+    lrs: str = "",
+    compile: bool = False,  # noqa: A002 - compile the model
+    compare_compile: bool = False,  # run every variant both ways, to measure compile
+    steps: int = 150,
+    num_workers: int = 4,  # the loader must outrun the GPU, or this times the loader
+    cpu: float = 8.0,
+    # Named --trace, not --profile: `modal run` has its own --profile flag.
+    trace: bool = False,  # instead of timing, profile the kernels of the first batch
+) -> None:
+    """Time the training step across batch sizes on one GPU, and print a table."""
+    first = int(batch_sizes.split(",")[0])
+    if trace:
+        print(f"profiling batch {first} on {gpu}")
+        print(
+            profile_step.with_options(gpu=gpu, cpu=cpu).remote(
+                {
+                    "batch_size": first,
+                    "compile": compile,
+                    "model": model_overrides(models.split(",")[0], attention),
+                },
+                min(steps, 20),
+            )
+        )
+        return
+
+    variants = build_variants(
+        models, attention, batch_sizes, compile, num_workers, lrs, compare_compile
+    )
+
+    print(f"timing {len(variants)} variants on {gpu}, {steps} steps each")
+    results = time_variants.with_options(gpu=gpu, cpu=cpu).remote(
+        variants, steps, validate=bool(lrs)
+    )
+
+    extra = f" {'val':>8} {'val EMA':>8}" if lrs else ""
+    print(f"\n{'variant':<30} {'clips/s':>9} {'TFLOPS':>8} {'peak GB':>8}{extra}")
+    print("-" * (52 + len(extra)))
+    for r in results:
+        if "error" in r:
+            print(f"{r['label']:<30} {r['error']:>27}")
+            continue
+        line = (
+            f"{r['label']:<30} {r['clips_per_sec']:>9.0f} {r['tflops']:>8.2f} "
+            f"{r.get('gpu_mem_gb') or 0:>8.1f}"
+        )
+        if "val_loss" in r:
+            line += f" {r['val_loss']:>8.4f} {r['val_loss_ema']:>8.4f}"
+        print(line)
+    if lrs:
+        best = min((r for r in results if "val_loss" in r), key=lambda r: r["val_loss"])
+        print(f"\nlowest validation loss: {best['label']} at {best['val_loss']:.4f}")
+    print(f"\ncard: {results[0]['card']}")
+    print(json.dumps(results))
