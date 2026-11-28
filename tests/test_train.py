@@ -345,7 +345,8 @@ def test_extending_a_finished_wsd_run_rewinds_to_before_the_cooldown(tmp_path, c
     )
     train(longer, monitor=rec)
     assert "rewinding from step 10" in capsys.readouterr().out
-    assert (tmp_path / "checkpoint_step10.pt").exists()  # the cooled-down run is kept
+    # Kept under its own name, so keep_checkpoints pruning cannot remove it.
+    assert (tmp_path / "checkpoint_cooled_step10.pt").exists()
     steps = [s for s, _ in rec.logs]
     assert steps[0] == 9  # resumed from step 8, not 10
     lrs = dict((s, m["lr"]) for s, m in rec.logs)
@@ -380,3 +381,43 @@ def test_extending_a_run_that_has_not_cooled_down_just_continues(tmp_path, capsy
     )
     assert "rewinding" not in capsys.readouterr().out
     assert rec.logs[0][0] == 5
+
+
+def test_numbered_checkpoints_are_kept_and_pruned(tmp_path):
+    """A spike is only recoverable if a checkpoint from before it still exists.
+
+    checkpoint.pt is overwritten every save, so the run keeps the newest few saves
+    under numbered names as well, and prunes the rest.
+    """
+    from tiny_world_model.train import snapshots
+
+    cfg = TrainConfig(
+        model=DiTConfig(frames=4, dim=32, depth=1, heads=2),
+        steps=6, batch_size=2, num_workers=0, device="cpu",
+        val_every=0, sample_every=100, log_every=100,
+        checkpoint_dir=str(tmp_path), checkpoint_every=1, keep_checkpoints=3,
+    )
+    train(cfg)
+
+    kept = [p.name for p in snapshots(tmp_path)]
+    assert kept == ["checkpoint_step4.pt", "checkpoint_step5.pt", "checkpoint_step6.pt"]
+    # The resume pointer is untouched and still holds the final step.
+    assert (tmp_path / "checkpoint.pt").exists()
+    assert torch.load(tmp_path / "checkpoint.pt", weights_only=False)["step"] == 6
+    # Any snapshot can be resumed from by copying it over checkpoint.pt.
+    assert torch.load(tmp_path / "checkpoint_step4.pt", weights_only=False)["step"] == 4
+
+
+def test_keeping_no_checkpoints_leaves_only_the_resume_pointer(tmp_path):
+    cfg = TrainConfig(
+        model=DiTConfig(frames=4, dim=32, depth=1, heads=2),
+        steps=3, batch_size=2, num_workers=0, device="cpu",
+        val_every=0, sample_every=100, log_every=100,
+        checkpoint_dir=str(tmp_path), checkpoint_every=1, keep_checkpoints=0,
+    )
+    train(cfg)
+
+    from tiny_world_model.train import snapshots
+
+    assert snapshots(tmp_path) == []
+    assert (tmp_path / "checkpoint.pt").exists()

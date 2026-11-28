@@ -10,7 +10,8 @@ methods to receive them (see tiny_world_model.notebook.LiveMonitor for Colab).
 
 With `checkpoint_dir` set, it saves a checkpoint every `checkpoint_every` steps
 and resumes from it automatically, so a dropped Colab session only loses the
-steps since the last save.
+steps since the last save. The newest `keep_checkpoints` saves are also kept under
+numbered names, to rewind to when a run goes wrong.
 
 To train longer than planned, raise `steps` and call `train` again with the same
 `checkpoint_dir`. With the default "wsd" learning rate (flat, then a cooldown over
@@ -23,6 +24,7 @@ from __future__ import annotations
 import copy
 import itertools
 import math
+import re
 import shutil
 import subprocess
 import time
@@ -82,6 +84,11 @@ class TrainConfig:
 
     checkpoint_dir: str | None = None
     checkpoint_every: int = 1000
+    # Numbered copies kept beside checkpoint.pt, newest first; 0 keeps none.
+    # checkpoint.pt is overwritten every save, so without these a run that goes wrong
+    # has nothing to rewind to: by the time a loss spike shows up in the validation
+    # loss, the checkpoint from before it has already been overwritten.
+    keep_checkpoints: int = 5
     device: str | None = None
 
 
@@ -98,7 +105,8 @@ class PrintMonitor:
             gpu += f"  val {metrics['val_loss']:.4f} (EMA {metrics['val_loss_ema']:.4f})"
         print(
             f"step {step:6d}  loss {metrics['loss']:.4f}  "
-            f"{metrics['clips_per_sec']:.0f} clips/s  lr {metrics['lr']:.2e}{gpu}",
+            f"{metrics['clips_per_sec']:.0f} clips/s  {metrics['tflops']:.1f} TFLOPS  "
+            f"lr {metrics['lr']:.2e}{gpu}",
             flush=True,
         )
 
@@ -194,6 +202,33 @@ def _checkpoint_path(cfg: TrainConfig) -> Path | None:
 
 
 BEFORE_COOLDOWN = "checkpoint_before_cooldown.pt"
+SNAPSHOT = re.compile(r"^checkpoint_step(\d+)\.pt$")
+
+
+def snapshots(run_dir: Path) -> list[Path]:
+    """The numbered checkpoints in a run folder, oldest first."""
+    found = [
+        (int(m.group(1)), p)
+        for p in run_dir.glob("checkpoint_step*.pt")
+        if (m := SNAPSHOT.match(p.name))
+    ]
+    return [p for _, p in sorted(found)]
+
+
+def archive_checkpoint(ckpt: Path, step: int, keep: int) -> Path | None:
+    """Copy the checkpoint just saved to checkpoint_step<step>.pt, keeping `keep` newest.
+
+    Copied after the real save rather than renaming before it, so checkpoint.pt is
+    never briefly absent: a run killed mid-archive still resumes. To rewind a run,
+    copy one of these over checkpoint.pt and start it again.
+    """
+    if keep <= 0:
+        return None
+    kept = ckpt.parent / f"checkpoint_step{step}.pt"
+    shutil.copyfile(ckpt, kept)
+    for old in snapshots(ckpt.parent)[:-keep]:
+        old.unlink()
+    return kept
 
 
 def _pick_resume(ckpt: Path, cfg: TrainConfig, device) -> tuple[dict, Path]:
@@ -203,7 +238,8 @@ def _pick_resume(ckpt: Path, cfg: TrainConfig, device) -> tuple[dict, Path]:
     If `steps` is then raised, the new plan wants the full learning rate again at that
     step. Instead of jumping back up from the cooled-down weights, resume from the copy
     saved when the cooldown began, keep training at the full rate, and cool down again
-    at the new end. The cooled-down checkpoint is kept as checkpoint_step<N>.pt.
+    at the new end. The cooled-down checkpoint is kept as checkpoint_cooled_step<N>.pt
+    -- a name of its own, so `keep_checkpoints` pruning cannot delete it.
     """
     state = torch.load(ckpt, map_location=device, weights_only=False)
     old = _saved_plan(state["config"], cfg)
@@ -214,7 +250,7 @@ def _pick_resume(ckpt: Path, cfg: TrainConfig, device) -> tuple[dict, Path]:
         if before.exists():
             earlier = torch.load(before, map_location=device, weights_only=False)
             if earlier["step"] <= cooldown_start(cfg):
-                kept = ckpt.parent / f"checkpoint_step{step}.pt"
+                kept = ckpt.parent / f"checkpoint_cooled_step{step}.pt"
                 # Copied, not moved: checkpoint.pt stays until the next save replaces it,
                 # so a crash before then just rewinds again.
                 shutil.copyfile(ckpt, kept)
@@ -237,7 +273,7 @@ def _pick_resume(ckpt: Path, cfg: TrainConfig, device) -> tuple[dict, Path]:
 
 # Model settings added after the first checkpoints were saved, and what those older
 # checkpoints used. A checkpoint without a setting was trained with this value.
-_LEGACY_MODEL_SETTINGS = {"positions": "learned", "rope_theta": 100.0}
+_LEGACY_MODEL_SETTINGS = {"positions": "learned", "rope_theta": 100.0, "attention": "full"}
 
 
 def check_same_model(saved: dict, current: DiTConfig, path: Path) -> None:
@@ -355,6 +391,11 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
         flush=True,
     )
 
+    # Matmul FLOPs per clip, so each log can report the arithmetic actually achieved.
+    # nvidia-smi's "GPU busy" only says a kernel was resident; TFLOPS against the
+    # card's peak says whether it was doing anything.
+    flops_per_clip = cfg.model.flops_per_clip()
+
     _lr_at(0, cfg)  # fail now, not mid-run, on an unknown lr_decay
     keep_before_cooldown = cfg.lr_decay == "wsd" and cooldown_start(cfg) < cfg.steps
 
@@ -399,11 +440,13 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
         if done % cfg.log_every == 0 or done == cfg.steps or val:
             mean_loss = window_loss.item() / window_steps  # waits for queued GPU work
             elapsed = time.perf_counter() - window_start - paused  # training time only
+            clips_per_sec = window_clips / max(elapsed, 1e-9)
             monitor.on_log(
                 done,
                 {
                     "loss": mean_loss,
-                    "clips_per_sec": window_clips / max(elapsed, 1e-9),
+                    "clips_per_sec": clips_per_sec,
+                    "tflops": clips_per_sec * flops_per_clip / 1e12,
                     "lr": opt.param_groups[0]["lr"],
                     **gpu_stats(device),
                     **val,
@@ -426,6 +469,7 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
 
         if ckpt is not None and (done % cfg.checkpoint_every == 0 or done == cfg.steps):
             save_checkpoint(ckpt, done, model, ema, opt, scaler, cfg, ema_updates)
+            archive_checkpoint(ckpt, done, cfg.keep_checkpoints)
         if ckpt is not None and keep_before_cooldown and done == cooldown_start(cfg):
             # What a longer run would continue from; see _pick_resume.
             before = ckpt.parent / BEFORE_COOLDOWN
