@@ -3,7 +3,8 @@
     python -m games.explore.play               # you play
     python -m games.explore.play --bot explorer  # watch a bot (or --bot wanderer)
 
-Arrow keys walk (or WASD), N starts a new map, Esc or Q quits. Find gold and
+Arrow keys walk (or WASD), N starts a new map -- a new world, its own look, terrain
+mix and pace (--classic keeps the first look) -- Esc or Q quits. Find gold and
 diamonds: step on them to collect them. The panel on the right is the minimap: it
 fills in as you explore, and the tally under it counts what you've collected.
 """
@@ -46,10 +47,12 @@ def main() -> None:
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--seed", type=int, default=None, help="make the first map repeatable")
     parser.add_argument("--bot", choices=sorted(BOTS), help="watch a bot play instead")
+    parser.add_argument("--classic", action="store_true",
+                        help="the first look, not a new world each map")
     args = parser.parse_args()
     bot = BOTS[args.bot](np.random.default_rng(args.seed)) if args.bot else None
 
-    game = ExploreGame(seed=args.seed)
+    game = ExploreGame(seed=args.seed, theme="classic" if args.classic else "random")
     frame = game.render()
     pygame.init()
     height, width = frame.shape

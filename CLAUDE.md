@@ -34,6 +34,7 @@ games/
   theme.py         parametric art direction: colour roles, textures, skylines, sprites
   explore/
     tiles.py       colour tiles (grass, sand, water, trees, rocks) and the explorer
+    theme.py       each map's look, terrain mix and pace, drawn from its seed
     game.py        headless engine: ExploreGame, Action, ExploreConfig, terrain()
     bots.py        Explorer (seeks treasure and fog) and Wanderer (random held keys)
     rollout.py     clip_stream: a new map per clip, randomly pre-explored (numpy only)
@@ -147,6 +148,29 @@ Bots (`bots.py`), a clip stream (`rollout.py`, `dataset.py`) and a trained causa
 - **~27 us a frame,** with terrain and explored-ness kept as arrays over a 96 x 96-tile
   window around you, rebuilt when you are 16 tiles from its middle (computing every
   tile every frame was ~400 us; the explored set is the record, the array a cache).
+
+### Explorer themes (`games/explore/theme.py`)
+
+Like the run-and-gun, every map has its own look and pace with the same rules:
+`ExploreGame(seed, theme="random")` (the default) draws from the map's seed a tile
+for each Ground kind (liquid, shore, floor, floor with flowers, and two blocking
+obstacles drawn as mirrored blobs over the floor), the minimap's colours (each kind
+in its chosen colour, the fog, the marker for you), the explorer recoloured, the two
+treasures in colours clear of the ground (also on the minimap and tally), the
+terrain mix (water 15-38%, beach, forest threshold, rocks, flowers, feature sizes,
+treasure rates) and the pace (`step_frames` 2, 4 or 8: 4, 2 or 1 px a frame). One
+map in ten, and `theme="classic"`, is the first look.
+
+- **Readability rules, tested over 40 maps:** liquid, obstacles and rocks stand clear
+  of every colour in the floor tile (not just its base: a checker floor is half its
+  detail colour), texture detail shades avoid the floor's colours, each kind's
+  minimap colour is the colour chosen for it (not its tile's most common pixel), and
+  the fog is never a colour anything explored is drawn in.
+- **Trained models and their tools stay classic:** `explore_eval.prompt_state`,
+  `play.ExplorePrompts`/`GunnerPrompts` and the web export default to the classic
+  look (the scores assume 2 px a frame); `python -m tiny_world_model.play --theme
+  random` starts models in new worlds. Clip streams (`clip_stream`, `games.mixed`)
+  use random themes: ~136 clips/s per core for the explorer, ~93 mixed.
 
 ### Explorer clips (`ExploreClips`)
 

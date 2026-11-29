@@ -33,7 +33,7 @@ def open_direction(game):
 
 
 def test_a_frame_is_palette_indices():
-    frame = ExploreGame(seed=0).render()
+    frame = ExploreGame(seed=0, theme="classic").render()
     assert frame.shape == (64, 96) and frame.dtype == np.uint8
     assert frame.max() < len(PALETTE)
     assert to_rgb(frame).shape == (64, 96, 3)
@@ -41,7 +41,7 @@ def test_a_frame_is_palette_indices():
 
 def test_same_seed_and_keys_give_the_same_frames():
     keys = [Action.RIGHT] * 12 + [Action.DOWN] * 8 + [Action.NOOP] * 3 + [Action.LEFT] * 9
-    a, b = ExploreGame(seed=5), ExploreGame(seed=5)
+    a, b = ExploreGame(seed=5, theme="classic"), ExploreGame(seed=5, theme="classic")
     assert all(np.array_equal(a.step(k), b.step(k)) for k in keys)
 
 
@@ -61,7 +61,7 @@ def test_the_map_has_every_kind_of_ground():
 
 
 def test_a_step_takes_step_frames_and_moves_one_tile():
-    game = ExploreGame(seed=2)
+    game = ExploreGame(seed=2, theme="classic")
     a = open_direction(game)
     x, y = game.x, game.y
     for _ in range(C.step_frames - 1):
@@ -73,7 +73,7 @@ def test_a_step_takes_step_frames_and_moves_one_tile():
 
 
 def test_keys_pressed_mid_step_are_ignored():
-    game = ExploreGame(seed=2)
+    game = ExploreGame(seed=2, theme="classic")
     a = open_direction(game)
     game.step(a)
     turn = Action.UP if a in (Action.LEFT, Action.RIGHT) else Action.LEFT
@@ -85,7 +85,7 @@ def test_keys_pressed_mid_step_are_ignored():
 
 def test_walking_into_an_obstacle_turns_you_but_does_not_move_you():
     for seed in range(50):
-        game = ExploreGame(seed=seed)
+        game = ExploreGame(seed=seed, theme="classic")
         for a in (Action.RIGHT, Action.LEFT, Action.UP, Action.DOWN):
             dx, dy = STEP[a]
             if game.blocked(game.x + dx, game.y + dy):
@@ -102,7 +102,7 @@ def test_walking_into_an_obstacle_turns_you_but_does_not_move_you():
 def test_coming_back_shows_exactly_the_same_world():
     """The property a world model's memory is checked against: walk away and back
     and the view is identical to the pixel, though the explored count has grown."""
-    game = ExploreGame(seed=4)
+    game = ExploreGame(seed=4, theme="classic")
     a = open_direction(game)
     back = {Action.RIGHT: Action.LEFT, Action.LEFT: Action.RIGHT,
             Action.UP: Action.DOWN, Action.DOWN: Action.UP}[a]
@@ -113,11 +113,11 @@ def test_coming_back_shows_exactly_the_same_world():
     me = (C.view // 2) * C.tile               # faces the other way
     world[me : me + C.tile, me : me + C.tile] = False
     assert np.array_equal(start[:, :VIEW][world], end[:, :VIEW][world])
-    assert game.explored_count > ExploreGame(seed=4).explored_count
+    assert game.explored_count > ExploreGame(seed=4, theme="classic").explored_count
 
 
 def test_exploring_reveals_the_minimap():
-    game = ExploreGame(seed=6)
+    game = ExploreGame(seed=6, theme="classic")
     first = game.explored_count
     assert first == (2 * C.reveal + 1) ** 2
     fog_before = (game.render()[:, VIEW:] == Color.INK).sum()
@@ -129,7 +129,7 @@ def test_exploring_reveals_the_minimap():
 
 
 def test_you_are_the_white_plus_in_the_middle_of_the_minimap():
-    panel = ExploreGame(seed=6).render()[:, VIEW + 1 :]
+    panel = ExploreGame(seed=6, theme="classic").render()[:, VIEW + 1 :]
     rows, cols = np.nonzero(panel == Color.WHITE)
     assert len(rows) == 5  # a plus, one pixel a tile
     # The map is 31 tiles across and 57 down (odd, so there is a middle tile); the
@@ -139,13 +139,13 @@ def test_you_are_the_white_plus_in_the_middle_of_the_minimap():
 
 def test_every_game_starts_with_room_to_walk():
     for seed in range(20):
-        game = ExploreGame(seed=seed)
+        game = ExploreGame(seed=seed, theme="classic")
         assert not game.blocked(game.x, game.y)
         assert any(not game.blocked(game.x + dx, game.y + dy) for dx, dy in STEP.values())
 
 
 def test_reset_without_a_seed_replays_the_same_map():
-    game = ExploreGame(seed=8)
+    game = ExploreGame(seed=8, theme="classic")
     first = game.render()
     walk(game, open_direction(game), tiles=3)
     assert np.array_equal(game.reset(), first)
@@ -155,7 +155,7 @@ def test_reset_without_a_seed_replays_the_same_map():
 
 
 def play_bot(bot, seed, frames=600):
-    game = ExploreGame(seed=seed)
+    game = ExploreGame(seed=seed, theme="classic")
     actions = []
     for _ in range(frames):
         a = bot.act(game)
@@ -190,7 +190,7 @@ def test_the_explorer_keeps_walking():
     """It always has somewhere to go: a stuck explorer would make dull data."""
     from games.explore.bots import Explorer
 
-    game = ExploreGame(seed=9)
+    game = ExploreGame(seed=9, theme="classic")
     bot = Explorer(np.random.default_rng(9))
     walked = 0
     for _ in range(1200):
@@ -215,7 +215,7 @@ def test_treasure_lies_only_on_open_ground_and_diamonds_are_rare():
 def next_to_treasure():
     """A game standing next to treasure it can step onto, and the key that does it."""
     for seed in range(200):
-        game = ExploreGame(seed=seed)
+        game = ExploreGame(seed=seed, theme="classic")
         for a, (dx, dy) in STEP.items():
             tx, ty = game.x + dx, game.y + dy
             if int(treasure(game.seed, tx, ty)) != Loot.NONE:
@@ -246,7 +246,7 @@ def test_stepping_on_treasure_collects_it_for_good():
 def test_treasure_you_have_seen_is_on_the_minimap():
     """Not under the white plus that marks you: that covers the 4 tiles next to you."""
     for seed in range(300):
-        game = ExploreGame(seed=seed)
+        game = ExploreGame(seed=seed, theme="classic")
         for dx in range(-C.reveal, C.reveal + 1):
             for dy in range(-C.reveal, C.reveal + 1):
                 if abs(dx) + abs(dy) < 2:
@@ -282,3 +282,44 @@ def test_the_explorer_hunts_down_treasure_it_has_seen():
             game, _ = play_bot(bot, seed, frames=1200)
             found[name] += len(game.found)
     assert found["hunts"] > 2.5 * max(found["ignores"], found["wanders"]), found
+
+
+def test_every_map_has_its_own_look_and_pace_from_its_seed():
+    from games.explore.theme import explore_theme
+
+    assert np.array_equal(ExploreGame(seed=5).render(), ExploreGame(seed=5).render())
+    assert len({ExploreGame(seed=s).render().tobytes() for s in range(30)}) == 30
+    paces = {explore_theme(s).params.get("step_frames", 4) for s in range(60)}
+    assert paces == {2, 4, 8}
+
+
+def test_themes_keep_the_rules_and_a_readable_minimap():
+    from games.explore.game import BLOCKED, Ground
+    from games.theme import distinct
+
+    for s in range(40):
+        t = ExploreGame(seed=s).theme
+        if t.name == "classic":
+            continue
+        floor, liquid = int(t.map_color[Ground.GRASS]), int(t.map_color[Ground.WATER])
+        tree, rock = int(t.map_color[Ground.TREE]), int(t.map_color[Ground.ROCK])
+        for blocker in (liquid, tree, rock):  # what blocks you looks unlike the floor
+            assert distinct(blocker, floor, 50), s
+        for c in (floor, liquid, tree, rock, *t.loot_color[1:].tolist()):
+            assert c != t.fog, s  # nothing explored reads as fog
+        assert len(t.atlas) == len(Ground) and len(BLOCKED) == 3
+
+
+def test_a_themed_map_walks_at_its_own_pace():
+    for s in range(60):
+        g = ExploreGame(seed=s)
+        if g.config.step_frames == 8:
+            break
+    start = g.position
+    for key in (Action.RIGHT, Action.DOWN, Action.LEFT, Action.UP):
+        if not g.blocked(g.x + {Action.RIGHT: 1, Action.LEFT: -1}.get(key, 0),
+                         g.y + {Action.DOWN: 1, Action.UP: -1}.get(key, 0)):
+            break
+    g.step(key)
+    moved = abs(g.position[0] - start[0]) + abs(g.position[1] - start[1])
+    assert moved == 1  # 8 frames a tile: 1 px a frame

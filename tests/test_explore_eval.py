@@ -17,7 +17,7 @@ from tiny_world_model.explore_eval import evaluate, scroll  # noqa: E402
 def test_the_scroll_reader_matches_the_engine_on_real_frames():
     """Read off real frames, every shift has to be exactly the engine's own."""
     for seed in range(5):
-        game = ExploreGame(seed=seed)
+        game = ExploreGame(seed=seed, theme="classic")
         rng = np.random.default_rng(seed)
         frame = game.render()
         for _ in range(60):
@@ -30,7 +30,7 @@ def test_the_scroll_reader_matches_the_engine_on_real_frames():
 
 
 def test_walking_shifts_the_view_two_pixels_a_frame():
-    game = ExploreGame(seed=2)
+    game = ExploreGame(seed=2, theme="classic")
     for a in (Action.RIGHT, Action.LEFT, Action.UP, Action.DOWN):
         dx, dy = STEP[a]
         if not game.blocked(game.x + dx, game.y + dy):

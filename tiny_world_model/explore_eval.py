@@ -52,11 +52,13 @@ def scroll(a: np.ndarray, b: np.ndarray) -> tuple[int, int]:
     return best
 
 
-def prompt_state(rng: np.random.Generator, frames: int = 8):
+def prompt_state(rng: np.random.Generator, frames: int = 8, theme: str = "classic"):
     """A real start, made like the training clips: a new map, a random amount explored,
-    then `frames` frames of the Explorer. Returns the game (at the last prompt frame),
-    the prompt frames and the keys between them."""
-    game = ExploreGame(seed=int(rng.integers(2**31)))
+    then `frames` frames of the Explorer. Classic by default: the scores here (2 px of
+    scroll a frame, the explorer's own sprite) are for the classic look and pace.
+    Returns the game (at the last prompt frame), the prompt frames and the keys
+    between them."""
+    game = ExploreGame(seed=int(rng.integers(2**31)), theme=theme)
     walk(game, rng, int(rng.integers(0, 601)))
     player = Explorer(np.random.default_rng(int(rng.integers(2**31))))
     shown, keys = [game.render()], []

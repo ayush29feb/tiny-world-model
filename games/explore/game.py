@@ -185,8 +185,14 @@ MIN_OPEN_AREA = 150  # tiles you must be able to walk to from where you start
 
 
 class ExploreGame:
-    def __init__(self, seed: int | None = None, config: ExploreConfig | None = None) -> None:
-        self.config = config or ExploreConfig()
+    def __init__(self, seed: int | None = None, config: ExploreConfig | None = None,
+                 theme: str = "random") -> None:
+        """`theme`: "random" -- each map its own look, terrain mix and walking speed,
+        drawn from its seed (games/explore/theme.py) -- or "classic", the first look."""
+        if theme not in ("random", "classic"):
+            raise ValueError(f"theme must be 'random' or 'classic', got {theme!r}")
+        self.base_config = config or ExploreConfig()
+        self.theme_mode = theme
         self.reset(seed)
 
     def reset(self, seed: int | None = None) -> np.ndarray:
@@ -195,8 +201,15 @@ class ExploreGame:
         You start on open ground near the middle of the map; `rng` picks where, so
         two games on one map start in different places.
         """
+        from dataclasses import replace
+
+        from games.explore.theme import classic_theme, explore_theme
+
         if seed is not None or not hasattr(self, "seed"):
             self.seed = int(np.random.default_rng(seed).integers(2**31))
+            self.theme = (classic_theme() if self.theme_mode == "classic"
+                          else explore_theme(self.seed))
+        self.config = replace(self.base_config, **self.theme.params)
         self.rng = np.random.default_rng(self.seed)
         self._window: np.ndarray | None = None
         self.explored: set[tuple[int, int]] = set()
@@ -390,7 +403,7 @@ class ExploreGame:
 
     def render(self) -> np.ndarray:
         c = self.config
-        frame = np.full((c.height, c.width), Color.NAVY, dtype=np.uint8)
+        frame = np.full((c.height, c.width), self.theme.fog, dtype=np.uint8)
         frame[:, : c.view * c.tile] = self._view()
         self._panel(frame)
         return frame
@@ -404,17 +417,17 @@ class ExploreGame:
         n = c.view + 1  # one extra tile each way covers a part-scrolled edge
         xs, ys = np.meshgrid(np.arange(tx0, tx0 + n), np.arange(ty0, ty0 + n))
         ground = self._ground(xs, ys)
-        world = ATLAS[ground].transpose(0, 2, 1, 3).reshape(n * c.tile, n * c.tile)
+        world = self.theme.atlas[ground].transpose(0, 2, 1, 3).reshape(n * c.tile, n * c.tile)
         view = world[oy - ty0 * c.tile :, ox - tx0 * c.tile :][: c.view * c.tile, : c.view * c.tile]
         view = view.copy()
         self._ensure_window()
         loot = self._loot[ys - self._wy, xs - self._wx]
         loot = np.where(self._taken[ys - self._wy, xs - self._wx], Loot.NONE, loot)
         for i, j in zip(*np.nonzero(loot), strict=True):
-            stamp(view, LOOT_SPRITE[Loot(int(loot[i, j]))],
+            stamp(view, self.theme.loot[int(loot[i, j])],
                   (tx0 + j) * c.tile - ox, (ty0 + i) * c.tile - oy)
         at = (c.view // 2) * c.tile
-        stamp(view, tiles.EXPLORER[FACING[self.facing]], at, at)
+        stamp(view, self.theme.explorer[FACING[self.facing]], at, at)
         return view
 
     def _panel(self, frame: np.ndarray) -> None:
@@ -423,7 +436,8 @@ class ExploreGame:
         sizes, so you are exactly in the middle."""
         c = self.config
         left = c.view * c.tile
-        frame[:, left:] = Color.INK  # the panel's edge, and fog wherever the map isn't
+        fog = np.uint8(self.theme.fog)
+        frame[:, left:] = fog  # the panel's edge, and fog wherever the map isn't
         s = c.map_scale
         nw, nh = (c.panel - 1) // s, (c.height - c.tally_rows - 1) // s
         nw, nh = nw - (nw + 1) % 2, nh - (nh + 1) % 2
@@ -432,17 +446,18 @@ class ExploreGame:
         area = (slice(y0, y0 + nh), slice(x0, x0 + nw))
         seen = self._seen[area]
         loot = np.where(self._taken[area], Loot.NONE, self._loot[area])
-        colours = np.where(loot != Loot.NONE, LOOT_COLOR[loot], MAP_COLOR[self._window[area]])
-        cells = np.where(seen, colours, np.uint8(Color.INK))
+        th = self.theme
+        colours = np.where(loot != Loot.NONE, th.loot_color[loot], th.map_color[self._window[area]])
+        cells = np.where(seen, colours, fog)
         minimap = np.repeat(np.repeat(cells, s, axis=0), s, axis=1)
         mx = left + 1
         frame[: nh * s, mx : mx + nw * s] = minimap
-        # You: a white plus at the centre.
+        # You: a plus at the centre (white in the classic look).
         cx, cy = mx + (nw // 2) * s, (nh // 2) * s
-        frame[cy : cy + s, cx - s : cx + 2 * s] = Color.WHITE
-        frame[cy - s : cy + 2 * s, cx : cx + s] = Color.WHITE
+        frame[cy : cy + s, cx - s : cx + 2 * s] = th.marker
+        frame[cy - s : cy + 2 * s, cx : cx + s] = th.marker
         # The tally: one pixel per treasure collected, in its colour, filling the rows
         # under the minimap left to right (the first nw * tally_rows of them).
         top = c.height - c.tally_rows
         for i, item in enumerate(self.found[: nw * c.tally_rows]):
-            frame[top + i // nw, mx + i % nw] = LOOT_COLOR[item]
+            frame[top + i // nw, mx + i % nw] = th.loot_color[item]

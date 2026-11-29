@@ -127,17 +127,18 @@ class Prompts:
 
 class ExplorePrompts:
     """Real starting points for the explorer, made like its training clips: a new map,
-    a random amount already explored, then 8 frames of the Explorer bot walking."""
+    a random amount already explored, then 8 frames of the Explorer bot walking.
+    `theme`: "classic" (what every model so far trained on) or "random" new worlds."""
 
-    def __init__(self, rng: np.random.Generator) -> None:
-        self.rng = rng
+    def __init__(self, rng: np.random.Generator, theme: str = "classic") -> None:
+        self.rng, self.theme = rng, theme
 
     def next(self, clear: int = 0) -> tuple[np.ndarray, np.ndarray]:
         from games.explore.bots import Explorer
         from games.explore.game import ExploreGame
         from games.explore.rollout import walk
 
-        game = ExploreGame(seed=int(self.rng.integers(2**31)))
+        game = ExploreGame(seed=int(self.rng.integers(2**31)), theme=self.theme)
         walk(game, self.rng, int(self.rng.integers(0, 601)))
         player = Explorer(np.random.default_rng(int(self.rng.integers(2**31))))
         frames, keys = [game.render()], []
@@ -209,10 +210,11 @@ DINO = GameSpec(
 )
 class GunnerPrompts:
     """Real starting points for the run-and-gun, made like its training clips: a new
-    level, the bot playing a random way in, then 8 frames of it playing on."""
+    level, the bot playing a random way in, then 8 frames of it playing on.
+    `theme`: "classic" or "random" new worlds."""
 
-    def __init__(self, rng: np.random.Generator) -> None:
-        self.rng = rng
+    def __init__(self, rng: np.random.Generator, theme: str = "classic") -> None:
+        self.rng, self.theme = rng, theme
 
     def next(self, clear: int = 0) -> tuple[np.ndarray, np.ndarray]:
         from games.gunner.bots import Gunner
@@ -220,7 +222,7 @@ class GunnerPrompts:
         from games.gunner.rollout import skip
 
         while True:
-            game = GunnerGame(seed=int(self.rng.integers(2**31)))
+            game = GunnerGame(seed=int(self.rng.integers(2**31)), theme=self.theme)
             player = Gunner(np.random.default_rng(int(self.rng.integers(2**31))))
             skip(game, player, int(self.rng.integers(0, 301)))
             if game.done or game.dying:
@@ -386,7 +388,7 @@ def _pad_colours():
     return tuple(out)
 
 
-def controller_spec(game: str) -> GameSpec:
+def controller_spec(game: str, theme: str = "classic") -> GameSpec:
     """A model of several games (games.mixed) reads the shared controller: the same
     keyboard keys in every game. `game` picks the real frames it starts from."""
     from games import controller as C
@@ -396,7 +398,7 @@ def controller_spec(game: str) -> GameSpec:
 
     class Prompts:
         def __init__(self, rng: np.random.Generator) -> None:
-            self.inner = source.prompts(rng)
+            self.inner = source.prompts(rng, theme)
 
         def next(self, clear: int = 0) -> tuple[np.ndarray, np.ndarray]:
             frames, keys = self.inner.next(clear)
@@ -409,7 +411,7 @@ def controller_spec(game: str) -> GameSpec:
     )
 
 
-def game_for(model: DiT, choice: str | None = None) -> GameSpec:
+def game_for(model: DiT, choice: str | None = None, theme: str = "classic") -> GameSpec:
     """Which game a model plays, from its frame shape and how many keys it has. A
     model of several games (20 controller keys) starts on `choice`, the explorer by
     default."""
@@ -417,11 +419,15 @@ def game_for(model: DiT, choice: str | None = None) -> GameSpec:
 
     c = model.config
     if c.channels == 4 and c.actions == NUM_KEYS:
-        return controller_spec(choice or "explore")
+        return controller_spec(choice or "explore", theme)
     if choice is not None:
         raise SystemExit("--game is for a model trained on several games")
     if c.channels == 4:
-        return GUNNER if c.actions == len(GUNNER.keys) else EXPLORE
+        spec = GUNNER if c.actions == len(GUNNER.keys) else EXPLORE
+        if theme != "classic":
+            prompts = spec.prompts
+            spec = dataclasses.replace(spec, prompts=lambda rng: prompts(rng, theme))
+        return spec
     return DINO
 
 
@@ -830,6 +836,9 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--game", choices=("explore", "gunner"),
                         help="which game to play, for a model trained on both")
+    parser.add_argument("--theme", choices=("classic", "random"), default="classic",
+                        help="start in the classic look (what models so far trained on) or "
+                             "in new random worlds")
     parser.add_argument("--prompts", choices=("explore", "gunner"),
                         help="start from another game's real frames (keys translated): "
                              "e.g. an explorer model on the run-and-gun")
@@ -842,7 +851,7 @@ def main() -> None:
                              "python -m tiny_world_model.explore_eval")
         record(model, args.record, args.frames, args.steps, args.seed, args.keys, args.scale)
     else:
-        spec = game_for(model, args.game)
+        spec = game_for(model, args.game, args.theme)
         if args.prompts and args.prompts != spec.name:
             source = {"explore": EXPLORE, "gunner": GUNNER}[args.prompts]
             if (source.name, spec.name) not in KEY_TRANSLATIONS:
