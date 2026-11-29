@@ -43,12 +43,14 @@ class Wanderer:
 
 
 class Explorer:
-    """Walks to the nearest unexplored open tile by breadth-first search over open
-    ground, re-planning when it gets there. With probability `revisit` a plan goes
-    instead to a random tile it explored before, `back` to `2 * back` steps away."""
+    """Goes for treasure it has seen within `reach` steps; otherwise walks to the
+    nearest unexplored open tile. Paths are breadth-first over open ground, re-planned
+    on arrival. With probability `revisit` a plan goes instead to a random tile it
+    explored before, `back` to `2 * back` steps away."""
 
-    def __init__(self, rng: np.random.Generator, revisit: float = 0.15, back: int = 8):
-        self.rng, self.revisit, self.back = rng, revisit, back
+    def __init__(self, rng: np.random.Generator, revisit: float = 0.15, back: int = 8,
+                 reach: int = 12):
+        self.rng, self.revisit, self.back, self.reach = rng, revisit, back, reach
         self.path: list[Action] = []
 
     def act(self, game: ExploreGame) -> Action:
@@ -66,14 +68,14 @@ class Explorer:
         return key
 
     def _plan(self, game: ExploreGame) -> list[Action]:
-        open_, seen, _, x0, y0 = game.surroundings()
+        open_, seen, loot, x0, y0 = game.surroundings()
         start = (game.y - y0, game.x - x0)
         revisiting = self.rng.random() < self.revisit
         order = [DIRECTIONS[i] for i in self.rng.permutation(4)]  # break ties at random
         came: dict[tuple[int, int], tuple[tuple[int, int], Action] | None] = {start: None}
         dist = {start: 0}
         queue = deque([start])
-        candidates = []
+        candidates, frontier = [], None
         while queue:
             cell = queue.popleft()
             d = dist[cell]
@@ -82,8 +84,13 @@ class Explorer:
                     candidates.append(cell)
                 if d > 2 * self.back:
                     break
-            elif not seen[cell]:
-                return self._route(came, cell)
+            else:
+                if seen[cell] and loot[cell] and d <= self.reach:
+                    return self._route(came, cell)  # the nearest treasure in reach
+                if frontier is None and not seen[cell]:
+                    frontier = cell
+                if frontier is not None and d > self.reach:
+                    break  # no treasure within reach: go explore
             for key in order:
                 dx, dy = STEP[key]
                 nxt = (cell[0] + dy, cell[1] + dx)
@@ -94,6 +101,8 @@ class Explorer:
                     queue.append(nxt)
         if candidates:
             return self._route(came, candidates[int(self.rng.integers(len(candidates)))])
+        if frontier is not None:
+            return self._route(came, frontier)
         return []
 
     @staticmethod

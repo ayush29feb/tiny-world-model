@@ -269,3 +269,16 @@ def test_collected_treasure_is_not_drawn_where_it_was():
     me, (dx, dy), t = (C.view // 2) * C.tile, STEP[a], C.tile
     tile = frame[me + dy * t : me + (dy + 1) * t, me + dx * t : me + (dx + 1) * t]
     assert np.array_equal(tile, ATLAS[int(terrain(game.seed, tx, ty))]), "only ground is left"
+
+
+def test_the_explorer_hunts_down_treasure_it_has_seen():
+    from games.explore.bots import Explorer, Wanderer
+
+    found = {"hunts": 0, "ignores": 0, "wanders": 0}
+    for seed in range(3):
+        for name, bot in (("hunts", Explorer(np.random.default_rng(seed))),
+                          ("ignores", Explorer(np.random.default_rng(seed), reach=-1)),
+                          ("wanders", Wanderer(np.random.default_rng(seed)))):
+            game, _ = play_bot(bot, seed, frames=1200)
+            found[name] += len(game.found)
+    assert found["hunts"] > 2.5 * max(found["ignores"], found["wanders"]), found

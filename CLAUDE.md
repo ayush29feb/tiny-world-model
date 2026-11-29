@@ -94,8 +94,9 @@ Bots exist (`bots.py`); no data pipeline or model yet.
   treasure is yellow (gold) or light blue (diamond) on the minimap; a 5-row tally
   under the minimap gets one pixel per item collected, in its colour. No digits.
   The white plus that marks you covers the 4 tiles next to you on the minimap.
-- **Bots:** `Explorer` walks to the nearest unexplored open tile by BFS (now and
-  then back to somewhere explored, for returns); `Wanderer` holds random directions
+- **Bots:** `Explorer` goes for treasure it has seen within 12 steps, else walks to
+  the nearest unexplored open tile, by BFS (now and then back to somewhere explored,
+  for returns): 28 gold and 5.5 diamonds a minute, against 6 and 1 ignoring treasure; `Wanderer` holds random directions
   and never looks at the screen. 40 s on 6 maps: 1,785 tiles explored vs 881 (a
   random key every frame: 446). The Explorer's keys follow the screen, so it alone
   would teach the bot confound; the Wanderer's are the random keys.
