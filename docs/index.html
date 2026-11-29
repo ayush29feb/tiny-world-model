@@ -129,6 +129,9 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
 .game .links a { font-size: 0.88rem; }
 .tag { font-family: var(--font-pixel); font-size: 0.62rem; letter-spacing: 0.06em; border: 1px solid var(--rule); border-radius: 3px; padding: 0 0.3rem; margin-right: 0.45rem; color: var(--muted); vertical-align: 2px; }
 .notes { grid-template-columns: 1fr; }
+.gamestrip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; background: var(--screen); border: 1px solid var(--rule); border-radius: 6px; padding: 8px; }
+.gamestrip img { width: 100%; height: 100%; object-fit: cover; aspect-ratio: 3 / 2; image-rendering: pixelated; display: block; border-radius: 3px; }
+.gamestrip img.whole { object-fit: contain; background: #f7f7f7; }
 @media (min-width: 720px) { .notes { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>
 </head>
@@ -142,10 +145,11 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       </span>
       <h1>tiny-world-model</h1>
     </div>
-    <p class="tagline">Tiny pixel games, and diffusion models that learn to play them. There are two so far: a black-and-white dino runner and a 16-colour world to explore. Both run in your browser, with every frame generated on your own GPU as you press the keys.</p>
+    <p class="tagline">Tiny pixel games, and diffusion models that learn to play them. There are nine games so far. Two have models you can play in your browser, a black-and-white dino runner and a 16-colour world to explore, with every frame generated on your own GPU as you press the keys.</p>
     <div class="links">
       <a class="primary" href="play/">Play dino</a>
       <a class="primary" href="explore/">Play the explorer</a>
+      <a href="games/">All games and benchmarks</a>
       <a href="#notes">Notes</a>
       <a href="code/">How the code works</a>
       <a href="https://github.com/ayush29feb/tiny-world-model">Code on GitHub</a>
@@ -180,6 +184,24 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
     </div>
   </section>
 
+  <section id="games">
+    <span class="eyebrow">Games and benchmarks</span>
+    <h2>Nine games, and a test for every mechanic</h2>
+    <p>Seven more games share the explorer's 64 × 96 frame, its 16 colours and one 20-key controller, so one model can learn them all: a run-and-gun, Sky Raid, Glide, Crossing, Ascent, Cavern and Dungeon. Every world draws its own look and physics from its seed. Benchmarks score a model one mechanic at a time against the real game: did the hero jump when you pressed A, did the tally count the gold? The first two, for the explorer and the run-and-gun, found things no GIF had shown.</p>
+    <a class="gamestrip" href="games/" aria-label="All nine games and their benchmarks">
+      <img class="whole" src="games/img/dino.gif" width="256" height="96" alt="Dino">
+      <img src="games/img/explore.gif" width="288" height="192" alt="Explorer">
+      <img src="games/img/gunner.gif" width="288" height="192" alt="Run-and-gun">
+      <img src="games/img/skyraid.gif" width="288" height="192" alt="Sky Raid">
+      <img src="games/img/glide.gif" width="288" height="192" alt="Glide">
+      <img src="games/img/crossing.gif" width="288" height="192" alt="Crossing">
+      <img src="games/img/ascent.gif" width="288" height="192" alt="Ascent">
+      <img src="games/img/cavern.gif" width="288" height="192" alt="Cavern">
+      <img src="games/img/dungeon.gif" width="288" height="192" alt="Dungeon">
+    </a>
+    <div class="links"><a class="primary" href="games/">The games and their benchmarks</a></div>
+  </section>
+
   <section id="log">
     <span class="eyebrow">Progress log</span>
     <h2>How it got here</h2>
@@ -191,7 +213,21 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       <li>
         <time datetime="2026-11-29">29 Nov 2026</time>
         <div>
-          <h3><span class="tag">EXPLORER</span>Where the model looks: attention maps<span class="latest">LATEST</span></h3>
+          <h3><span class="tag">BENCHMARKS</span>A test for every mechanic<span class="latest">LATEST</span></h3>
+          <p>Benchmarks for the explorer (12 mechanics) and the run-and-gun (10), each scenario a real start with a key plan and a control, played by the real game and by the model and read off the pixels. The explorer model scores 111/176: it walks, bumps and carries a tapped step well, but it has never once added a pixel to the treasure tally. A two-game model runs but doesn't jump, shoot or die on command (31/160). <a href="games/#how">How they work</a> · <a href="games/#found">What they found</a></p>
+        </div>
+      </li>
+      <li>
+        <time datetime="2026-11-29">29 Nov 2026</time>
+        <div>
+          <h3><span class="tag">GAMES</span>Seven more games and one controller</h3>
+          <p>A run-and-gun, Sky Raid, Glide, Crossing, Ascent, Cavern and Dungeon, all 64 × 96 in 16 colours and played with one 20-key controller (d-pad, A, B), so one model can learn them all. Every world draws its own look and physics from its seed. A first model of the explorer and the run-and-gun together trained for 12,000 steps. <a href="games/">All the games</a></p>
+        </div>
+      </li>
+      <li>
+        <time datetime="2026-11-29">29 Nov 2026</time>
+        <div>
+          <h3><span class="tag">EXPLORER</span>Where the model looks: attention maps</h3>
           <p>A viewer for every layer and head at every pass of a rollout, recomputed exactly against the KV cache. Some heads copy the explorer's sprite from the block before. Two heads follow the scroll to where content was two blocks back. Layer 1 reads the minimap. And walking back over ground seen 8+ blocks earlier, the model barely looks at those blocks, which is why returning ground comes back only 76% right. <a href="explore-notes/#attention">Notes</a> · <a href="attention/">Open the viewer</a></p>
         </div>
       </li>
@@ -270,6 +306,12 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
         <span class="desc">A 16-colour world designed for a model to learn, why the first model drew static over everything, the one-line fix, and how well the result follows its keys against the real game.</span>
         <span class="go">Read the notes →</span>
       </a>
+      <a class="card" href="games/">
+        <span class="meta">29 Nov 2026 · 9 games, 2 benchmarks</span>
+        <span class="title">The Games and Their Benchmarks</span>
+        <span class="desc">Every game, what its training clips actually contain, and benchmarks that score a model mechanic by mechanic against the real game, with what they found.</span>
+        <span class="go">See the games →</span>
+      </a>
       <a class="card" href="code/">
         <span class="meta">Code walkthrough · 11 chapters</span>
         <span class="title">How the Code Works</span>
@@ -305,10 +347,11 @@ python -m tiny_world_model.play CKPT</pre>
     <span class="eyebrow">What's next</span>
     <h2>Open threads</h2>
     <ul class="next">
-      <li><b>Coming back.</b> Walk away from a spot in the explorer and return: does the model redraw the same ground, and does a collected diamond stay gone? The game was built to test this, and the test hasn't been run.</li>
+      <li><b>One-pixel events.</b> Shots and the treasure tally are never learned, though they are common in the data. Next to try: weighting the loss toward the pixels that change.</li>
+      <li><b>A run-and-gun model of its own.</b> Trained alone and scored on its benchmark, to separate what a mix of games costs from what the game itself asks.</li>
       <li><b>Self forcing.</b> Train on the model's own rollouts so it learns to recover from its own mistakes over long play. That could help both games: dino's score, and the explorer's slow drift into a world of its own.</li>
       <li><b>The hundreds carry.</b> In dino, about 1 in 6 to 1 in 20 crossings of a hundred go wrong, with any sampler.</li>
-      <li><b>A side-scroller.</b> A Mario-like game on an infinite procedurally generated map, with gravity and enemies, recorded with random keys from the start.</li>
+      <li><b>Benchmarks for the other six games</b>, and a collected diamond staying gone when you come back (the explorer benchmark tests the view, not yet the diamond).</li>
     </ul>
   </section>
 

@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>The games and their benchmarks · tiny-world-model</title>
+<meta name="description" content="Nine tiny pixel games, what the training data shows of each, and benchmarks that score a world model mechanic by mechanic against the real game.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Silkscreen&display=swap">
+<style>
+/* The landing page's identity: one reading column, pixel eyebrows, game frames in a
+   "screen". Games are cards in a grid; benchmarks are tables with the score in mono. */
+:root {
+  --bg: #f4f4f1; --surface: #ffffff; --ink: #262624; --ink-2: #57564f; --muted: #84827a;
+  --rule: #dcdbd3; --accent: #237447; --accent-mark: #2e9455; --accent-soft: rgba(46, 148, 85, 0.12);
+  --bad: #b3462a; --bad-soft: rgba(179, 70, 42, 0.10); --screen: #f7f7f7;
+  --font-pixel: "Silkscreen", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+    --rule: #32322e; --accent: #5cc98d; --accent-mark: #4cbb7e; --accent-soft: rgba(76, 187, 126, 0.14);
+    --bad: #e58a55; --bad-soft: rgba(229, 138, 85, 0.12); color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+  --rule: #32322e; --accent: #5cc98d; --accent-mark: #4cbb7e; --accent-soft: rgba(76, 187, 126, 0.14);
+  --bad: #e58a55; --bad-soft: rgba(229, 138, 85, 0.12); color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-body);
+  font-size: 1rem; line-height: 1.62;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: calc(env(safe-area-inset-top, 0px) + 2.5rem) calc(env(safe-area-inset-bottom, 0px) + 4rem);
+}
+img { max-width: 100%; }
+a { color: var(--accent); text-underline-offset: 3px; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--accent-soft); padding: 0.05em 0.35em; border-radius: 3px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.2; margin: 0; }
+p { margin: 0; max-width: 68ch; }
+.wrap { max-width: 900px; margin: 0 auto; display: flex; flex-direction: column; gap: 4rem; }
+section { display: flex; flex-direction: column; gap: 1rem; }
+.eyebrow { font-family: var(--font-pixel); font-size: 0.8rem; letter-spacing: 0.08em; color: var(--accent); text-transform: uppercase; }
+h1 { font-size: clamp(1.9rem, 5vw, 2.6rem); font-weight: 600; letter-spacing: -0.015em; }
+h2 { font-size: 1.6rem; font-weight: 600; letter-spacing: -0.01em; }
+h3 { font-size: 1.15rem; font-weight: 600; }
+.lede { font-size: 1.15rem; color: var(--ink-2); line-height: 1.55; }
+.back { font-size: 0.92rem; }
+header { display: flex; flex-direction: column; gap: 1rem; }
+nav.toc { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+nav.toc a { text-decoration: none; border: 1px solid var(--rule); background: var(--surface); color: var(--ink); padding: 0.3rem 0.7rem; border-radius: 6px; font-size: 0.88rem; }
+
+.screen { background: var(--screen); border: 1px solid var(--rule); border-radius: 6px; padding: 8px; }
+.screen img { display: block; margin: 0 auto; image-rendering: pixelated; width: 100%; height: auto; }
+figure { margin: 0; display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+figcaption { font-size: 0.86rem; color: var(--ink-2); max-width: 68ch; }
+
+.shared { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.75rem; }
+.fact { border-top: 2px solid var(--ink); padding-top: 0.45rem; display: flex; flex-direction: column; gap: 0.15rem; }
+.fact b { font-weight: 600; }
+.fact span { font-size: 0.88rem; color: var(--ink-2); line-height: 1.45; }
+
+.games { display: grid; grid-template-columns: 1fr; gap: 1.25rem; }
+@media (min-width: 760px) { .games { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.game { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 1rem; display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; scroll-margin-top: 1rem; }
+.game header { flex-direction: row; justify-content: space-between; align-items: baseline; gap: 0.6rem; flex-wrap: wrap; }
+.game p { color: var(--ink-2); font-size: 0.94rem; }
+.game .keys { font-family: var(--font-mono); font-size: 0.8rem; color: var(--muted); }
+.game .worlds img { image-rendering: pixelated; width: 100%; height: auto; display: block; border-radius: 4px; }
+.game dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.3rem 0.8rem; font-size: 0.88rem; }
+.game dt { color: var(--muted); font-family: var(--font-pixel); font-size: 0.62rem; letter-spacing: 0.06em; text-transform: uppercase; padding-top: 0.2rem; }
+.game dd { margin: 0; color: var(--ink-2); }
+.status { font-family: var(--font-pixel); font-size: 0.62rem; letter-spacing: 0.06em; border-radius: 3px; padding: 0.05rem 0.35rem; white-space: nowrap; }
+.status.model { background: var(--accent-soft); color: var(--accent); }
+.status.none { border: 1px solid var(--rule); color: var(--muted); }
+.wide { grid-column: 1 / -1; }
+
+.flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr; gap: 0.6rem; counter-reset: step; }
+@media (min-width: 760px) { .flow { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.flow li { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 0.8rem 0.9rem; font-size: 0.9rem; color: var(--ink-2); counter-increment: step; display: flex; flex-direction: column; gap: 0.3rem; }
+.flow li::before { content: counter(step); font-family: var(--font-pixel); color: var(--accent); font-size: 0.85rem; }
+.flow b { color: var(--ink); font-weight: 600; }
+.examples { display: grid; grid-template-columns: 1fr; gap: 1.25rem; }
+@media (min-width: 760px) { .examples { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.examples .screen { background: #fff; }
+
+.table-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+th { font-weight: 600; font-size: 0.82rem; color: var(--ink-2); background: var(--bg); }
+td.n { font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+th.n { text-align: right; }
+td.n.zero { color: var(--bad); }
+tr.total td { font-weight: 600; background: var(--bg); }
+td .q { color: var(--ink-2); }
+ul.found { margin: 0; padding-left: 1.2rem; display: flex; flex-direction: column; gap: 0.55rem; }
+ul.found li { max-width: 72ch; }
+pre { margin: 0; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 0.9rem 1rem; overflow-x: auto; font-family: var(--font-mono); font-size: 0.86rem; line-height: 1.55; }
+pre .c { color: var(--muted); }
+footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--rule); padding-top: 1rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <a class="back" href="../">← tiny-world-model</a>
+    <span class="eyebrow">Games and benchmarks · 29 Nov 2026</span>
+    <h1>Nine games, and how we check that a model plays them</h1>
+    <p class="lede">The world models here learn from tiny games that bots play while the model trains. This page shows every game, what its training clips actually contain, and the benchmarks that score a model one mechanic at a time against the real game. The question is "did the jump happen when you pressed A?", not "are the pixels close?".</p>
+    <nav class="toc" aria-label="On this page">
+      <a href="#games">The games</a>
+      <a href="#how">How a benchmark works</a>
+      <a href="#gunner-bench">Run-and-gun benchmark</a>
+      <a href="#explore-bench">Explorer benchmark</a>
+      <a href="#found">What they found</a>
+      <a href="#run">Run them</a>
+    </nav>
+  </header>
+
+  <section id="games">
+    <span class="eyebrow">The games</span>
+    <h2>What they share</h2>
+    <div class="shared">
+      <div class="fact"><b>A frame is an array</b><span>Each game is a headless numpy engine. <code>step(key)</code> returns the next frame, with everything visible drawn into it, the score included.</span></div>
+      <div class="fact"><b>One frame size, one palette</b><span>The eight colour games draw 64 × 96 frames in 16 colours, the same shape for all of them, so one model can learn them all.</span></div>
+      <div class="fact"><b>One controller</b><span>A d-pad plus buttons A and B: 20 keys that mean the same token in every game. What a key does is the game's business.</span></div>
+      <div class="fact"><b>Endless, from a seed</b><span>Levels are pure functions of the seed and position. Every world also draws its own look and physics from its seed, and one in ten uses the hand-made classic look.</span></div>
+    </div>
+    <p>Bots play the games inside the data loader, so nothing is recorded to disk. Each training clip is 32 frames of a fresh world, entered at a random point. Half are played by the game's bot and half with random keys held for a few frames, so that keys can't be guessed from the screen. The coverage numbers below are the share of training clips that contain each event, measured with <code>python -m games.coverage</code> on 2,000 clips per game.</p>
+
+    <div class="games">
+      <article class="game" id="dino">
+        <header><h3>Dino</h3><span class="status model">Model · playable</span></header>
+        <div class="screen"><img src="img/dino.gif" width="256" height="96" alt="The real dino game: the dino runs and jumps over rocks while the score counts up."></div>
+        <p>A 48 × 128 black-and-white runner, and the first game. Jump the rocks and duck the high birds; speed rises from 2 to 4 pixels a frame. It is the only binary game and stays out of the colour mix.</p>
+        <p class="keys">Up or A jumps · Down ducks</p>
+        <dl>
+          <dt>Tested</dt><dd>Before the benchmarks existed, by hand: jumps start on the exact frame in 24 of 24 tests, and holding nothing into a rock draws the crash in 10 of 12.</dd>
+        </dl>
+        <div class="links"><a href="../play/">Play the model</a> · <a href="../session-notes/">Notes</a></div>
+      </article>
+
+      <article class="game" id="explore">
+        <header><h3>Explorer</h3><span class="status model">Model · benchmark</span></header>
+        <div class="screen"><img src="img/explore.gif" width="288" height="192" alt="The real explorer game: the explorer walks between trees and collects gold while the minimap fills in."></div>
+        <p>A top-down world, endless in every direction, with gold and diamonds to collect. Walking goes one tile at a time, and keys are ignored mid-step. The minimap on the right keeps what you've seen on screen, and the tally under it gets one pixel per treasure.</p>
+        <p class="keys">D-pad walks · A, B do nothing</p>
+        <div class="worlds"><img src="img/explore-worlds.png" width="786" height="128" alt="Four random explorer worlds with different terrain colours and minimaps."></div>
+        <dl>
+          <dt>In clips</dt><dd>Gold collected in 32% of clips and a diamond in 6.7%, almost all by the bot. Random keys collect almost nothing.</dd>
+          <dt>Benchmark</dt><dd><a href="#explore-bench">12 mechanics</a>. The explorer model scores 111/176, and it never counts treasure.</dd>
+        </dl>
+      </article>
+
+      <article class="game" id="gunner">
+        <header><h3>Run-and-gun</h3><span class="status model">Benchmark</span></header>
+        <div class="screen"><img src="img/gunner.gif" width="288" height="192" alt="The real run-and-gun: the hero runs right, jumps and shoots at a soldier."></div>
+        <p>A side-scroller. Run, jump and shoot. Soldiers charge and bunkers fire along the ground, and pits hold water. You have three lives and a kill tally, then GAME OVER.</p>
+        <p class="keys">Left/right run · Up or A jumps · B shoots</p>
+        <div class="worlds"><img src="img/gunner-worlds.png" width="786" height="128" alt="Four random run-and-gun worlds: different skies, ground and heroes."></div>
+        <dl>
+          <dt>In clips</dt><dd>You fire in 72% of clips (1.8 shots each), a kill in 21%, a death in 10%, GAME OVER in 3.9%.</dd>
+          <dt>Benchmark</dt><dd><a href="#gunner-bench">10 mechanics</a>. It has no model of its own yet; the two-game model scores 31/160.</dd>
+        </dl>
+      </article>
+
+      <article class="game" id="skyraid">
+        <header><h3>Sky Raid</h3><span class="status none">No model yet</span></header>
+        <div class="screen"><img src="img/skyraid.gif" width="288" height="192" alt="The real Sky Raid: a ship flies over scrolling land and sea, firing at enemy planes."></div>
+        <p>A vertical shooter over endless land and sea. Waves of drifters, divers and gunners come from the top, and turrets on the ground aim at you and stay wrecked once shot.</p>
+        <p class="keys">D-pad flies · B fires · A fires a spread</p>
+        <div class="worlds"><img src="img/skyraid-worlds.png" width="786" height="128" alt="Four random Sky Raid worlds."></div>
+        <dl><dt>In clips</dt><dd>You fire in 86% of clips, a wave arrives in 91%, an explosion in 74%, a death in 19%, GAME OVER in 7.8% (the most of any game).</dd></dl>
+      </article>
+
+      <article class="game" id="glide">
+        <header><h3>Glide</h3><span class="status none">No model yet</span></header>
+        <div class="screen"><img src="img/glide.gif" width="288" height="192" alt="The real Glide: a bird flaps through gaps between pillars."></div>
+        <p>Flap through the gaps in an endless row of pillars. Gravity pulls you down, a flap gives a fixed kick, and every gap you pass adds a pixel to the tally.</p>
+        <p class="keys">A or up flaps · Down dives</p>
+        <div class="worlds"><img src="img/glide-worlds.png" width="786" height="128" alt="Four random Glide worlds."></div>
+        <dl><dt>In clips</dt><dd>A flap in 90% of clips, a pillar passed in 75%. A death in 42%, and every one of them comes from random keys: the bot never dies.</dd></dl>
+      </article>
+
+      <article class="game" id="crossing">
+        <header><h3>Crossing</h3><span class="status none">No model yet</span></header>
+        <div class="screen"><img src="img/crossing.gif" width="288" height="192" alt="The real Crossing: a frog hops across roads with traffic and rivers with logs."></div>
+        <p>Hop up an endless stack of lanes. Roads carry traffic, and rivers carry logs you ride. The view only moves up, and every new lane reached adds a pixel to the tally.</p>
+        <p class="keys">D-pad hops · A, B do nothing</p>
+        <div class="worlds"><img src="img/crossing-worlds.png" width="786" height="128" alt="Four random Crossing worlds."></div>
+        <dl><dt>In clips</dt><dd>A hop forward in 82% of clips, a death in 33% (again only from random keys). A sideways hop in only 3.6%, because the bot never makes one.</dd></dl>
+      </article>
+
+      <article class="game" id="ascent">
+        <header><h3>Ascent</h3><span class="status none">No model yet</span></header>
+        <div class="screen"><img src="img/ascent.gif" width="288" height="192" alt="The real Ascent: the hero jumps up from platform to platform."></div>
+        <p>Climb from platform to platform. Platforms are one-way and some slide back and forth. Creatures pace the platforms, and gems sit on them. The view never comes back down, so falling off its bottom costs a life.</p>
+        <p class="keys">Left/right run · A or up jumps</p>
+        <div class="worlds"><img src="img/ascent-worlds.png" width="786" height="128" alt="Four random Ascent worlds."></div>
+        <dl><dt>In clips</dt><dd>A gem in 19% of clips, a death in 12%, GAME OVER in 3.7%.</dd></dl>
+      </article>
+
+      <article class="game" id="cavern">
+        <header><h3>Cavern</h3><span class="status none">No model yet</span></header>
+        <div class="screen"><img src="img/cavern.gif" width="288" height="192" alt="The real Cavern: a thrust ship flies through a winding cave."></div>
+        <p>Fly a thrust ship through an endless winding cave. It turns in eight directions and keeps its momentum against gravity. Crystals float along the way, and turrets shoot from the rock.</p>
+        <p class="keys">Left/right turn · A or up thrusts · B fires</p>
+        <div class="worlds"><img src="img/cavern-worlds.png" width="786" height="128" alt="Four random Cavern worlds."></div>
+        <dl><dt>In clips</dt><dd>You fire in 69% of clips, an item is taken or destroyed in 40%, a death in 42%, GAME OVER in 3.2%.</dd></dl>
+      </article>
+
+      <article class="game" id="dungeon">
+        <header><h3>Dungeon</h3><span class="status none">No model yet</span></header>
+        <div class="screen"><img src="img/dungeon.gif" width="288" height="192" alt="The real Dungeon: the hero walks a room and shoots a monster."></div>
+        <p>Walk an endless grid of rooms. Walking through a doorway slides the next room in. Monsters wake up and come for you, and killed monsters and taken gems stay gone when you come back.</p>
+        <p class="keys">D-pad walks · B shoots · A holds your facing</p>
+        <div class="worlds"><img src="img/dungeon-worlds.png" width="786" height="128" alt="Four random Dungeon worlds."></div>
+        <dl><dt>In clips</dt><dd>You fire in 69% of clips, a kill in 22%, a new room in 16%. Dying is almost unseen: a death in 1.7% of clips and GAME OVER in 0.1%.</dd></dl>
+      </article>
+    </div>
+  </section>
+
+  <section id="how">
+    <span class="eyebrow">Benchmarks</span>
+    <h2>How a benchmark works</h2>
+    <p>Validation loss says how close a model's pixels are to the data. It doesn't say whether the hero jumped when you pressed A, and the earlier GIFs that "looked right" turned out to hide whole mechanics the models never learned. A benchmark asks one question per mechanic and answers it from the frames.</p>
+    <ol class="flow">
+      <li><b>A real start</b>8 frames of a real game with its bot playing, taken from thousands of starts.</li>
+      <li><b>A plan and a control</b>Two key sequences from the same start: tap A or do nothing, walk onto gold or stand still.</li>
+      <li><b>Both played twice</b>Once by the real game and once by the model, from the same 8 frames. A scenario is kept only if the real game shows the event with the plan and not with the control.</li>
+      <li><b>Read off the pixels</b>Readers turn any frame, real or generated, into what a player sees: the hero's height, a shot leaving the gun, lives, the tally, the scroll. Each mechanic's verdict compares the two timelines.</li>
+    </ol>
+    <p>A scenario passes only if the model matches the real game on <b>both</b> runs. A model that ignores the keys fails the plan, and a model that shows the event whatever you press fails the control. Timing has to be right too: a jump must start within a frame of the real one, and a kill must land within three.</p>
+    <p><b>Checking the checker.</b> Before a set scores anything, the real game must pass all of it, and a fake model that plays the control both times must fail every mechanic a key drives. The readers are also checked against the engine's own state: in the classic look they agree on the hero's height, lives, kills and the explorer's facing on 100% of frames. That check found two reader bugs. It also found a theme bug: some random worlds draw the lives icon in the sky's own colour, so no player could see it either.</p>
+    <div class="examples">
+      <figure>
+        <div class="screen"><img src="img/bench-gunner-jump.gif" width="600" height="448" alt="Two-by-two grid. Top row: after a tap of A the real game's hero jumps; the model's hero stays on the ground. Bottom row: with no key, neither jumps."></div>
+        <figcaption><b>Fail.</b> Run-and-gun, "jump". Tap A (top row): the real game's hero leaves the ground on the next frame, but the model's stays down. The control (bottom row) is right. When this model does jump, it jumps on the bot's schedule, not the key's.</figcaption>
+      </figure>
+      <figure>
+        <div class="screen"><img src="img/bench-gunner-run.gif" width="600" height="448" alt="Two-by-two grid: holding right, real game and model both scroll the level; with no key, both stand still."></div>
+        <figcaption><b>Pass.</b> Run-and-gun, "run right". Hold right and the ground scrolls by as much as the real game's, 48 px in 24 frames. With no key, it stays still.</figcaption>
+      </figure>
+      <figure>
+        <div class="screen"><img src="img/bench-explore-bump.gif" width="600" height="448" alt="Two-by-two grid: pressing toward a tree, the explorer turns to face it in both the real game and the model, without moving."></div>
+        <figcaption><b>Pass.</b> Explorer, "bump: turn only". Press toward a tree and the explorer turns to face it without moving, in the real game and in the model.</figcaption>
+      </figure>
+      <figure>
+        <div class="screen"><img src="img/bench-explore-gold.gif" width="600" height="448" alt="Two-by-two grid: walking onto gold, the real game's tally under the minimap gains a yellow pixel; the model's does not."></div>
+        <figcaption><b>Fail.</b> Explorer, "gold". Walk onto gold and the real game's tally, the yellow row under the minimap, gains a pixel. The model's tally never grows, in any of the 32 treasure scenarios.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section id="gunner-bench">
+    <span class="eyebrow">Run-and-gun · 10 mechanics × 16 scenarios</span>
+    <h2>The run-and-gun benchmark</h2>
+    <p>It comes in two sets: <code>benchmarks/gunner-classic</code> and <code>gunner-random</code>, the latter in themed worlds. There is no run-and-gun model of its own yet. The only model to score so far is the two-game model (explorer + run-and-gun, 12,000 steps), which only ever saw the classic look.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Mechanic</th><th>Passes when the model…</th><th class="n">Two-game model</th></tr></thead>
+        <tbody>
+          <tr><td>run right</td><td class="q">scrolls as far as the real game while right is held, and stays still without it</td><td class="n">15/16</td></tr>
+          <tr><td>run left</td><td class="q">the same, the other way</td><td class="n">15/16</td></tr>
+          <tr><td>wall stops you</td><td class="q">doesn't scroll when you run into a step too high to climb</td><td class="n zero">0/16</td></tr>
+          <tr><td>jump</td><td class="q">leaves the ground within a frame of the real game after a tap of A, peak within 4 px</td><td class="n zero">0/16</td></tr>
+          <tr><td>shoot</td><td class="q">draws one shot leaving the gun within a frame of a tap of B</td><td class="n zero">0/16</td></tr>
+          <tr><td>hold fire</td><td class="q">draws as many shots as the real game (±1) with B held</td><td class="n zero">0/16</td></tr>
+          <tr><td>kill</td><td class="q">adds to the kill tally within 3 frames of the real game</td><td class="n zero">0/16</td></tr>
+          <tr><td>death</td><td class="q">takes a life within 3 frames of the real game, and not in the control</td><td class="n zero">0/16</td></tr>
+          <tr><td>GAME OVER</td><td class="q">shows the banner within 3 frames when the last life goes</td><td class="n zero">0/16</td></tr>
+          <tr><td>enemy fires</td><td class="q">draws an enemy shot within 3 frames of the real one (no key involved)</td><td class="n">1/16</td></tr>
+          <tr class="total"><td>all</td><td></td><td class="n">31/160</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="explore-bench">
+    <span class="eyebrow">Explorer · 12 mechanics × 16 scenarios</span>
+    <h2>The explorer benchmark</h2>
+    <p>It comes in two sets: <code>benchmarks/explore-classic</code> and <code>explore-random</code>. Two models have been scored on the classic set: the explorer model (30,000 steps, the one you can <a href="../explore/">play</a>) and the two-game model. The A/B test only applies to models of several games.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Mechanic</th><th>Passes when the model…</th><th class="n">Explorer model</th><th class="n">Two-game model</th></tr></thead>
+        <tbody>
+          <tr><td>walk up / down / left / right</td><td class="q">scrolls within 25% of the real game while the key is held, facing that way; still without it</td><td class="n">47/64</td><td class="n">29/64</td></tr>
+          <tr><td>bump: turn only</td><td class="q">turns to face water, a tree or rock without moving</td><td class="n">13/16</td><td class="n">1/16</td></tr>
+          <tr><td>tap: a whole tile</td><td class="q">carries a 2-frame tap through a whole tile (8 px), however long the step takes</td><td class="n">15/16</td><td class="n">5/16</td></tr>
+          <tr><td>keys ignored mid-step</td><td class="q">ignores a second direction pressed during a step</td><td class="n">13/16</td><td class="n">7/16</td></tr>
+          <tr><td>gold</td><td class="q">adds a gold pixel to the tally within 2 frames of the real game</td><td class="n zero">0/16</td><td class="n zero">0/16</td></tr>
+          <tr><td>diamond</td><td class="q">the same for a diamond</td><td class="n zero">0/16</td><td class="n zero">0/16</td></tr>
+          <tr><td>fog lifts</td><td class="q">shrinks the minimap's fog as much as the real game (±35%) walking into new ground</td><td class="n">10/16</td><td class="n">2/16</td></tr>
+          <tr><td>come back: same world</td><td class="q">shows a view 90%+ the same as the real game after walking 2–4 tiles away and back</td><td class="n">13/16</td><td class="n">11/16</td></tr>
+          <tr><td>A/B do nothing</td><td class="q">neither moves nor turns when A or B is pressed</td><td class="n">—</td><td class="n">12/16</td></tr>
+          <tr class="total"><td>all</td><td></td><td class="n">111/176</td><td class="n">67/192</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="found">
+    <span class="eyebrow">What they found</span>
+    <h2>What the benchmarks showed that GIFs didn't</h2>
+    <ul class="found">
+      <li><b>One-pixel events are never learned.</b> The run-and-gun's 3-pixel shot and the explorer's one-pixel tally mark failed in every scenario. They weren't rare: you fire in 72% of run-and-gun clips. A missing shot is about 0.08% of a clip's pixels, so the average training loss barely notices it.</li>
+      <li><b>The bot confound came back.</b> The two-game model jumps late (frames 2–19 where the real game jumps at frame 0) or not at all, and sometimes jumps with no key pressed. It learned when the bot jumps, not what A does. Dino had the same problem before its training data got random keys.</li>
+      <li><b>Hidden state works.</b> The explorer model carries a tapped step through a whole tile and ignores keys mid-step, even though the step in progress is never drawn.</li>
+      <li><b>Walls leak.</b> In 11 of the explorer model's 14 failed walks, it kept walking where the real game stopped at water or a tree coming into view. The two-game model runs straight through run-and-gun walls in all 16 scenarios, scrolling the full 48 px where the real game stops.</li>
+      <li><b>One model of two games, trained 12,000 steps, is worse at everything</b> than the explorer model at 30,000. It also draws treasure that was never collected in 33 of its controls. The next experiment is a run-and-gun model trained alone and scored on this benchmark, to separate what the mix costs from what the game itself asks.</li>
+    </ul>
+  </section>
+
+  <section id="run">
+    <span class="eyebrow">Run them</span>
+    <h2>Score a model, or build a set</h2>
+<pre><span class="c"># score a checkpoint (the game comes from the set; ~90 s on an M-series Mac)</span>
+python -m tiny_world_model.bench CKPT --set gunner-classic --gif failures.gif
+python -m tiny_world_model.bench CKPT --set explore-random
+
+<span class="c"># rebuild a set and run its checks: readers vs the engine, engine vs itself, a key-blind model</span>
+python -m games.gunner.bench build --look random
+python -m games.explore.bench check --look classic
+
+<span class="c"># what the training clips contain, every game</span>
+python -m games.coverage --clips 2000</pre>
+    <p>The shared part is <code>games/bench.py</code>: scenarios, plan against control, saving, scoring and the checks. Each game adds its mechanics, its readers and how to find starts (<code>games/gunner/bench.py</code>, <code>games/explore/bench.py</code>). Sky Raid, Glide, Crossing, Ascent, Cavern and Dungeon don't have benchmarks yet.</p>
+  </section>
+
+  <footer>Updated 29 Nov 2026. Game clips are the real engines in the classic look, played by their bots. Benchmark examples are real scenarios from the sets above. All images are made by <code>docs/games/make.py</code>. <a href="../">Back to tiny-world-model</a></footer>
+</div>
+</body>
+</html>

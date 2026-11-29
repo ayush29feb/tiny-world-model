@@ -94,6 +94,7 @@ docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-worl
   assets/          losses.js (every run's losses) and lossplot.js (the charts)
   play/            the dino model in the browser (index.html) and its ONNX files (model/)
   explore/         the explorer model in the browser, the same way
+  games/           every game and its benchmarks; images made by make.py
 modal_app.py       submit a training run to a GPU on Modal (the other way to train)
 benchmarks/        frozen mechanics benchmarks: <game>-<look> (gunner, explore x classic, random)
 tests/             engine, data, model and training tests; no pygame needed
