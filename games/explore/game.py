@@ -275,6 +275,15 @@ class ExploreGame:
     def explored_count(self) -> int:
         return len(self.explored)
 
+    def surroundings(self) -> tuple[np.ndarray, np.ndarray, int, int]:
+        """What a player who could see the whole area would know: (open, seen, x0, y0),
+        two WINDOW x WINDOW bool arrays over the tiles around you -- which are walkable,
+        which you have explored -- and the tile coordinates of their top-left corner.
+        Copies, for bots to plan on."""
+        self._ensure_window()
+        open_ = ~np.isin(self._window, BLOCKED)
+        return open_, self._seen.copy(), self._wx, self._wy
+
     # -- drawing --
 
     def render(self) -> np.ndarray:

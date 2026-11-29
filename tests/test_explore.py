@@ -142,3 +142,47 @@ def test_reset_without_a_seed_replays_the_same_map():
     first = game.render()
     walk(game, open_direction(game), tiles=3)
     assert np.array_equal(game.reset(), first)
+
+
+# --- bots --------------------------------------------------------------------------
+
+
+def play_bot(bot, seed, frames=600):
+    game = ExploreGame(seed=seed)
+    actions = []
+    for _ in range(frames):
+        a = bot.act(game)
+        actions.append(a)
+        game.step(a)
+    return game, actions
+
+
+def test_the_explorer_explores_far_more_than_a_wanderer():
+    from games.explore.bots import Explorer, Wanderer
+
+    for seed in range(3):
+        explorer, _ = play_bot(Explorer(np.random.default_rng(seed)), seed)
+        wanderer, _ = play_bot(Wanderer(np.random.default_rng(seed)), seed)
+        assert explorer.explored_count > 1.4 * wanderer.explored_count, seed
+
+
+def test_bots_are_deterministic_from_their_rng():
+    from games.explore.bots import Explorer, Wanderer
+
+    for make in (Explorer, Wanderer):
+        _, a = play_bot(make(np.random.default_rng(3)), 3, frames=300)
+        _, b = play_bot(make(np.random.default_rng(3)), 3, frames=300)
+        assert a == b
+
+
+def test_the_explorer_keeps_walking():
+    """It always has somewhere to go: a stuck explorer would make dull data."""
+    from games.explore.bots import Explorer
+
+    game = ExploreGame(seed=9)
+    bot = Explorer(np.random.default_rng(9))
+    walked = 0
+    for _ in range(1200):
+        game.step(bot.act(game))
+        walked += game.moving is not None
+    assert walked / 1200 > 0.6
