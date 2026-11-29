@@ -53,6 +53,7 @@ def test_a_model_runs_through_it(scenarios):
     torch.manual_seed(0)
     model = DiT(DiTConfig(frames=8, height=64, width=96, channels=4, dim=32, depth=1,
                           heads=2, causal=True, actions=20)).eval()
-    results, frames = bench.run(model, scenarios[:3], steps=1, batch=4, log=lambda *_: None)
+    results, frames = bench.run(model, scenarios[:3], B, steps=1, batch=4,
+                                log=lambda *_: None)
     assert len(results) == 3
     assert all(f.shape[1:] == (64, 96) for f in frames.values())

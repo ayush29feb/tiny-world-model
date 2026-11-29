@@ -469,3 +469,42 @@ commit(s).
 - **Lesson:** "it plays the game" from a GIF was badly optimistic. Scored per event,
   the model ran and did almost nothing else on command. Next: train the run-and-gun
   alone and score it on this, so a mix is never blamed for what one game can't learn.
+
+### 33. The explorer's benchmark, and a shared core for every game's (2026-11-29)
+- **What we did:** split the run-and-gun benchmark into a shared core (`games/bench.py`:
+  scenarios, plan vs control, the visibility filter, save/load, judge, report, the
+  engine and key-blind checks) and per-game parts (mechanics, readers, how to find
+  starts). The explorer's (`games/explore/bench.py`) has 12 mechanics x 16 scenarios in
+  `benchmarks/explore-classic` and `-random`: walking each way, bumping (turn only), a
+  2-frame tap carrying a whole tile, a key mid-step ignored, gold, diamond, fog
+  lifting, coming back to the same view, A/B doing nothing (20-key models only).
+- **Checks:** engine 192/192 in both looks; a key-blind model 32/192 (the two
+  "nothing should happen" mechanics); readers against the engine's state 100% on
+  facing, scroll, both tallies (classic), 99.5% scroll in random looks.
+- **Scores on explore-classic:**
+
+  | | explorer model (`-causal-x`, 30k) | mixed model (12k) |
+  |---|---|---|
+  | walk up / down / left / right | 10 / 12 / 13 / 12 of 16 | 6 / 4 / 11 / 8 |
+  | bump: turn only | 13 | 1 (walks through) |
+  | tap: a whole tile | 15 | 5 (moves on its own in controls) |
+  | keys ignored mid-step | 13 | 7 |
+  | gold / diamond | **0 / 0** | 0 / 0 |
+  | fog lifts | 10 | 2 |
+  | come back: same world | 13 | 11 |
+  | A/B do nothing | -- | 12 |
+  | **all** | **111/176 (63%)** | **67/192 (35%)**, 33 phantom treasures |
+
+- **What surprised us:** the explorer model walks, turns, bumps and carries a tapped
+  step through well -- hidden state it was never told about -- yet **never adds a
+  pixel to the treasure tally**, in 32 scenarios. Its frames show the tally intact
+  (that's what "minimap 98%" measured), just never growing. One pixel per treasure is
+  the same kind of event as the run-and-gun's 3-pixel shot (entry 25): the loss barely
+  sees it. Its failed walks are nearly all one thing: in 11 of the 14 where the walk
+  itself was wrong it went *farther* than the engine (48 px vs 32, 24 vs 16) -- the
+  engine stopped at water or a tree coming into view, the model walked on, as if it
+  drew open ground there or walked through it. The mixed model, 12k steps on two
+  games, is worse at everything the explorer model can do.
+- **Lesson:** the benchmark found a whole mechanic the earlier per-pixel evaluation
+  scored as fine. Small events need their own tests. With the shared core, a new
+  game's benchmark is only its mechanics, readers and starts.

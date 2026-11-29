@@ -46,6 +46,7 @@ games/
     rollout.py     clip_stream: a new map per clip, randomly pre-explored (numpy only)
     dataset.py     ExploreClips, a PyTorch IterableDataset
     play.py        pygame window: arrows or WASD walk, N new map, --bot to watch
+    bench.py       mechanics benchmark: walking, bumping, taps, treasure, fog, coming back
   gunner/          a side-scrolling run-and-gun in 16 colours (same layout as explore/)
     sprites.py     letter-art sprites and the classic four biomes' tiles
     bench.py       mechanics benchmark: scenarios, frame readers, verdicts (numpy)
@@ -68,6 +69,7 @@ games/
   launcher.py      one pygame window to play and tune any game
   mixed.py         clips of any mix of colour games in controller keys (mixed_dataset.py)
   coverage.py      what the clips show: % of clips with each event, per game
+  bench.py         shared core of the mechanics benchmarks: scenarios, plan vs control
 tiny_world_model/  the model (all torch)
   tokenizer.py     patchify / unpatchify clips into 2x8x8 tubelet tokens (lossless)
   dit.py           DiT: the diffusion transformer, DiTConfig
@@ -93,7 +95,7 @@ docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-worl
   play/            the dino model in the browser (index.html) and its ONNX files (model/)
   explore/         the explorer model in the browser, the same way
 modal_app.py       submit a training run to a GPU on Modal (the other way to train)
-benchmarks/        frozen mechanics benchmarks (gunner-classic, gunner-random)
+benchmarks/        frozen mechanics benchmarks: <game>-<look> (gunner, explore x classic, random)
 tests/             engine, data, model and training tests; no pygame needed
 ```
 
@@ -289,6 +291,33 @@ plausible terrain where it can't know.
 - The window: `python -m tiny_world_model.play CKPT` picks the game from the
   checkpoint. `--record` is dino-only; use `explore_eval` for the explorer.
 
+### Mechanics benchmark (`games/explore/bench.py`, `benchmarks/explore-<look>/`)
+
+The run-and-gun's benchmark (below) for the explorer, on the shared core
+`games/bench.py`: 12 mechanics x 16 scenarios -- walk up/down/left/right (scroll within
+25% of the engine's, facing that way), bump into water/tree/rock (turn only), a 2-frame
+tap carrying a whole tile (the step in progress is hidden state), a key mid-step
+ignored, gold, diamond (tally pixel within 2 frames), fog lifting (minimap fog shrinks
+within 35%), coming back after 2-4 tiles (view 90%+ the engine's), and A/B doing nothing
+(20-key models only). Readers: facing from the four explorer sprites on the middle
+tile, scroll from the best-aligning shift (up to 4 px, for every theme's pace), the
+tally rows, the minimap's fog. Engine 192/192, key-blind 32/192, readers 100% against
+the engine's state. `python -m tiny_world_model.bench CKPT --set explore-classic`.
+
+| on explore-classic | explorer model (`-causal-x`) | mixed model (12k) |
+|---|---|---|
+| walk (4 ways) | 47/64 | 29/64 |
+| bump: turn only | 13/16 | 1/16 |
+| tap: a whole tile | 15/16 | 5/16 |
+| keys ignored mid-step | 13/16 | 7/16 |
+| gold / diamond | **0/16 / 0/16** | 0/16 / 0/16 |
+| fog lifts | 10/16 | 2/16 |
+| come back: same world | 13/16 | 11/16 |
+| all | **111/176** | 67/192 (33 phantom treasures) |
+
+Neither model ever adds a pixel to the treasure tally: it is one pixel, like the
+run-and-gun's shots.
+
 ### Attention maps (`python -m tiny_world_model.attention CKPT`)
 
 Rolls the model from a real prompt (`--keys there-and-back`: 4 tiles right, back;
@@ -453,8 +482,8 @@ lives, then GAME OVER and the frame freezes. No model yet.
   --random-keys 0.5 --context-prob 0.5 --causal ...` (`--game gunner` sets 64 x 96,
   4 planes, `predict="data"`). A local smoke run (width 64 x 2, batch 4, 200 steps,
   MPS) trains, validates, samples and checkpoints: loss 1.85 -> 0.33, ~73 clips/s.
-- **Mechanics benchmark (`games/gunner/bench.py`, `benchmarks/gunner-<look>/`):** did
-  the event happen as planned? 10 mechanics x 16 scenarios: run right, run left, wall
+- **Mechanics benchmark (`games/gunner/bench.py` on the shared `games/bench.py`,
+  `benchmarks/gunner-<look>/`):** did the event happen as planned? 10 mechanics x 16 scenarios: run right, run left, wall
   stops you, jump (A tapped), shoot (B tapped), hold fire, kill, death, GAME OVER, enemy
   fires. A scenario is 8 real frames, a key plan (24 or 32 frames) and a control plan
   from the same start; `build` keeps one only if the engine shows the mechanic with

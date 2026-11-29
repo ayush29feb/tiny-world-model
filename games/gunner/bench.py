@@ -28,28 +28,22 @@ Pure numpy; the model side is `tiny_world_model.bench`.
 
 from __future__ import annotations
 
-import argparse
-import json
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import numpy as np
 
+from games import bench as core
 from games import controller as C
+from games.bench import PROMPT, Mechanic, Scenario, first, keys
 from games.gunner.bots import Gunner
 from games.gunner.game import GunnerConfig, GunnerGame, shows_game_over
 from games.gunner.rollout import random_hud, skip
 from games.palette import TRANSPARENT
 
-PROMPT = 8  # real frames before the plan
 SCREEN_X = GunnerConfig().screen_x  # the camera keeps the hero's left edge here
-ROOT = Path(__file__).resolve().parents[2] / "benchmarks"
-VERSION = 1
-
-
-def keys(*parts: tuple[str, int]) -> list[int]:
-    """("A", 2), ("NONE", 22) -> 24 controller keys."""
-    return [C.KEY_NAMES.index(name) for name, n in parts for _ in range(n)]
+NAME = "gunner"
+OWN_ACTIONS = 12  # games.gunner.action: every move x jump x shoot
+to_own = C.to_gunner  # controller key -> this game's action
 
 
 # --- what the engine did: its own state, frame by frame -------------------------------
@@ -85,24 +79,6 @@ def state(game: GunnerGame) -> dict:
 
 
 # --- the mechanics ------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Mechanic:
-    name: str
-    question: str  # what a pass means, in words
-    pairs: tuple[tuple[list[int], list[int]], ...]  # (plan, control) to try
-    accept: object  # (start state, plan truth, control truth) -> bool
-    verdict: object  # (model plan, engine plan, model control, engine control) -> (ok, ok, note)
-    length: int = 24
-    one_sided: bool = False  # the control is the plan (a world event, no key)
-
-
-def _first(xs, start: int = 0):
-    for i in range(start, len(xs)):
-        if xs[i]:
-            return i
-    return None
 
 
 def _no_death(*ts) -> bool:
@@ -142,24 +118,24 @@ def _acc_hold(s, p, c):
 
 
 def _acc_kill(s, p, c):
-    t = _first([k > s["kills"] for k in p["kills"]])
+    t = first([k > s["kills"] for k in p["kills"]])
     return (t is not None and t <= 18 and _no_death(p) and c["kills"][-1] == s["kills"]
             and not any(c["fired"]))
 
 
 def _acc_death(s, p, c):
-    t = _first([lv < s["lives"] for lv in p["lives"]])
+    t = first([lv < s["lives"] for lv in p["lives"]])
     return (s["lives"] > 1 and t is not None and 2 <= t <= 18 and c["lives"][-1] == s["lives"]
             and _same_tally(s, p, c))
 
 
 def _acc_over(s, p, c):
-    return (s["lives"] == 1 and any(p["done"]) and _first(p["done"]) <= 28
+    return (s["lives"] == 1 and any(p["done"]) and first(p["done"]) <= 28
             and not any(c["done"]) and c["lives"][-1] == 1)
 
 
 def _acc_enemy(s, p, c):
-    t = _first(p["enemy_fired"])
+    t = first(p["enemy_fired"])
     return t is not None and t <= 18 and _no_death(p)
 
 
@@ -434,12 +410,12 @@ class Timeline:
         t.scroll_total = int(sum(t.scroll))
         if t.ref_hero is not None:
             rises = [t.ref_hero[0] - h[0] if h else None for h in t.hero]
-            t.jump_onset = _first([r is not None and r >= 4 for r in rises])
+            t.jump_onset = first([r is not None and r >= 4 for r in rises])
             t.peak_rise = max([r for r in rises if r is not None], default=0)
 
         def lasting(cond):  # true here and next frame (or at the last frame)
             n = len(cond)
-            return _first([cond[i] and (i == n - 1 or cond[i + 1]) for i in range(n)])
+            return first([cond[i] and (i == n - 1 or cond[i + 1]) for i in range(n)])
 
         t.kill_onset = lasting([k > t.ref_kills for k in t.kills])
         t.death_onset = lasting([lv < t.ref_lives for lv in t.lives])
@@ -448,20 +424,6 @@ class Timeline:
 
 
 # --- the set: find, save, load ------------------------------------------------------
-
-
-@dataclass
-class Scenario:
-    mechanic: str
-    pair: int  # which (plan, control) of the mechanic's
-    prompt: np.ndarray  # (8, H, W)
-    prompt_keys: list
-    plan_keys: list
-    control_keys: list
-    plan: np.ndarray  # (L, H, W) the engine's frames
-    control: np.ndarray
-    look: Look
-    truth: dict  # {"start": ..., "plan": ..., "control": ...} the engine's state
 
 
 def _prompt(game: GunnerGame, bot: Gunner) -> tuple[np.ndarray, list[int]] | None:
@@ -521,91 +483,57 @@ def _try(m: Mechanic, game: GunnerGame, start: dict):
         c = play(game.clone(), control[:m.length])
         if not m.accept(start, p[1], c[1]):
             continue
-        # Keep it only if the event can be seen: the readers, on the engine's own
-        # frames, must give the engine a pass. (A shot that hits a soldier point-blank
-        # is never drawn; a kill past 48 has no room left on the tally.)
-        last, look = game.render(), Look.of(game)
-        ep, ec = Timeline.read(last, p[0], look), Timeline.read(last, c[0], look)
-        ok_p, ok_c, _ = m.verdict(ep, ep, ec, ec)
-        if ok_p and ok_c:
+        # Kept only if it can be seen: a shot that hits a soldier point-blank is never
+        # drawn; a kill past 48 has no room left on the tally.
+        if core.visible(m, game.render(), Look.of(game), read, p[0], c[0]):
             return i, p, c
     return None
-
-
-def save(scenarios: list[Scenario], out: Path) -> None:
-    out.mkdir(parents=True, exist_ok=True)
-    L = max(len(s.plan) for s in scenarios)
-
-    def pad(x):
-        return np.concatenate([x, np.repeat(x[-1:], L - len(x), 0)]) if len(x) < L else x
-
-    np.savez_compressed(
-        out / "frames.npz",
-        prompt=np.stack([s.prompt for s in scenarios]),
-        plan=np.stack([pad(s.plan) for s in scenarios]),
-        control=np.stack([pad(s.control) for s in scenarios]))
-    meta = {"version": VERSION, "game": "gunner", "prompt": PROMPT,
-            "mechanics": {m.name: m.question for m in MECHANICS},
-            "scenarios": [{"mechanic": s.mechanic, "pair": s.pair, "length": len(s.plan),
-                           "prompt_keys": s.prompt_keys, "plan_keys": s.plan_keys[:len(s.plan)],
-                           "control_keys": s.control_keys[:len(s.plan)],
-                           "look": s.look.to_json(), "truth": s.truth} for s in scenarios]}
-    (out / "scenarios.json").write_text(json.dumps(meta))
-
-
-def load(path: Path) -> list[Scenario]:
-    meta = json.loads((path / "scenarios.json").read_text())
-    z = np.load(path / "frames.npz")
-    out = []
-    for i, s in enumerate(meta["scenarios"]):
-        L = s["length"]
-        out.append(Scenario(s["mechanic"], s["pair"], z["prompt"][i], s["prompt_keys"],
-                            s["plan_keys"], s["control_keys"], z["plan"][i][:L],
-                            z["control"][i][:L], Look.from_json(s["look"]), s["truth"]))
-    return out
 
 
 # --- scoring ------------------------------------------------------------------------
 
 
-def judge(s: Scenario, plan: np.ndarray, control: np.ndarray) -> dict:
-    """A model's frames for a scenario's plan and control, against the engine's."""
-    m = BY_NAME[s.mechanic]
-    last = s.prompt[-1]
-    mp, ep = Timeline.read(last, plan, s.look), Timeline.read(last, s.plan, s.look)
-    mc, ec = Timeline.read(last, control, s.look), Timeline.read(last, s.control, s.look)
-    ok_p, ok_c, note = m.verdict(mp, ep, mc, ec)
+def read(last_prompt: np.ndarray, frames: np.ndarray, look: Look) -> Timeline:
+    return Timeline.read(last_prompt, frames, look)
+
+
+def diagnostics(mp, ep, mc, ec) -> dict:
+    """Counted over a whole set: the hero drawn where the engine has it, and events in
+    the controls that the engine never showed."""
     seen = [h is not None for h in mp.hero]
     meant = [h is not None for h in ep.hero]
-    return {"mechanic": s.mechanic, "plan": bool(ok_p), "control": bool(ok_c),
-            "pass": bool(ok_p and ok_c), "note": note,
-            "hero_kept": sum(a and b for a, b in zip(seen, meant, strict=True)),
+    return {"hero_kept": sum(a and b for a, b in zip(seen, meant, strict=True)),
             "hero_meant": sum(meant),
             "phantom": sum(x is not None and y is None for x, y in (
                 (mc.kill_onset, ec.kill_onset), (mc.death_onset, ec.death_onset),
                 (mc.over_onset, ec.over_onset)))}
 
 
+def summary(t: dict) -> str:
+    return (f"Hero sprite drawn (80%+ of its pixels right) where the engine has it: "
+            f"{t.get('hero_kept', 0) / max(t.get('hero_meant', 0), 1):.1%} of frames. Phantom "
+            f"kills, deaths or GAME OVERs in controls: {t.get('phantom', 0):.0f}.")
+
+
+def load(path=None) -> list[Scenario]:
+    return core.load(path)
+
+
+def judge(s: Scenario, plan: np.ndarray, control: np.ndarray) -> dict:
+    return core.judge(_self(), s, plan, control)
+
+
 def report(results: list[dict], title: str = "") -> str:
-    lines = [f"### {title}" if title else "", "",
-             "| mechanic | pass | plan right | control right | example |",
-             "|---|---|---|---|---|"]
-    for m in MECHANICS:
-        rs = [r for r in results if r["mechanic"] == m.name]
-        if not rs:
-            continue
-        n = len(rs)
-        lines.append(f"| {m.name} | **{sum(r['pass'] for r in rs)}/{n}** | "
-                     f"{sum(r['plan'] for r in rs)}/{n} | {sum(r['control'] for r in rs)}/{n} "
-                     f"| {rs[0]['note']} |")
-    kept = sum(r["hero_kept"] for r in results)
-    meant = sum(r["hero_meant"] for r in results)
-    total = sum(r["pass"] for r in results)
-    phantom = sum(r["phantom"] for r in results)
-    lines += ["", f"All: **{total}/{len(results)}** scenarios pass. Hero sprite drawn (80%+ "
-              f"of its pixels right) where the engine has it: {kept / max(meant, 1):.1%} of "
-              f"frames. Phantom kills, deaths or GAME OVERs in controls: {phantom}."]
-    return "\n".join(lines)
+    return core.report(_self(), results, title)
+
+
+def save(scenarios: list[Scenario], out) -> None:
+    core.save(scenarios, out, _self())
+
+
+def _self():
+    import sys
+    return sys.modules[__name__]
 
 
 def self_test(scenarios: list[Scenario]) -> str:
@@ -637,25 +565,7 @@ def self_test(scenarios: list[Scenario]) -> str:
     return "\n".join(f"{k}: {a}/{b} ({a / max(b, 1):.1%})" for k, (a, b) in rows.items())
 
 
-def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("command", choices=("build", "check"))
-    p.add_argument("--look", default="classic", choices=("classic", "random"))
-    p.add_argument("--per", type=int, default=16, help="scenarios per mechanic")
-    p.add_argument("--seed", type=int, default=0)
-    a = p.parse_args()
-    path = ROOT / f"gunner-{a.look}"
-    if a.command == "build":
-        scenarios = build(a.look, a.per, a.seed)
-        save(scenarios, path)
-        print(f"{len(scenarios)} scenarios -> {path}")
-    scenarios = load(path)
-    print(self_test(scenarios))
-    engine = [judge(s, s.plan, s.control) for s in scenarios]
-    print(report(engine, "the engine against itself (must be all pass)"))
-    blind = [judge(s, s.control, s.control) for s in scenarios]
-    print(report(blind, "a model that ignores the keys (plays the control both times)"))
-
+ROOT = core.ROOT
 
 if __name__ == "__main__":
-    main()
+    core.main(_self())
