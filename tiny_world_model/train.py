@@ -42,6 +42,10 @@ from tiny_world_model.flow import Schedule, flow_matching_loss, sample, validati
 class TrainConfig:
     model: DiTConfig = field(default_factory=DiTConfig)
     steps: int = 20_000
+    # End this call at this step and leave the schedule alone: the lr still follows
+    # `steps`, so a later call without it carries on exactly where this one stopped.
+    # For runs of several sizes on one schedule, compared at the same step.
+    stop_at: int | None = None
     batch_size: int = 64  # width-128 matmuls are small; bigger batches keep a GPU busier
     lr: float = 1e-3  # peak learning rate, reached at the end of warmup
     warmup_steps: int = 500
@@ -607,7 +611,8 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
     window_loss = torch.zeros((), device=device)
     window_steps, window_clips = 0, 0
     window_start, paused = time.perf_counter(), 0.0
-    for step in range(start, cfg.steps):
+    end = cfg.steps if cfg.stop_at is None else min(cfg.stop_at, cfg.steps)
+    for step in range(start, end):
         batch = next(batches)
         # Async copies only from pinned memory on CUDA. On MPS a non_blocking copy of an
         # unpinned batch hung the next .cpu() (a checkpoint save) for good.
@@ -637,7 +642,7 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
         done = step + 1
 
         val = {}
-        if cfg.val_every > 0 and (done % cfg.val_every == 0 or done == cfg.steps):
+        if cfg.val_every > 0 and (done % cfg.val_every == 0 or done == end):
             val_start = time.perf_counter()
             with torch.autocast("cuda", dtype=torch.float16, enabled=use_amp):
                 model.eval()
@@ -647,7 +652,7 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
                 val["val_loss_ema"] = validation_loss(ema, val_frames, val_noise, val_actions)
             paused += time.perf_counter() - val_start
 
-        if done % cfg.log_every == 0 or done == cfg.steps or val:
+        if done % cfg.log_every == 0 or done == end or val:
             mean_loss = window_loss.item() / window_steps  # waits for queued GPU work
             elapsed = time.perf_counter() - window_start - paused  # training time only
             clips_per_sec = window_clips / max(elapsed, 1e-9)
@@ -669,7 +674,7 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
             window_steps, window_clips = 0, 0
             window_start, paused = time.perf_counter(), 0.0
 
-        if done % cfg.sample_every == 0 or done == cfg.steps:
+        if done % cfg.sample_every == 0 or done == end:
             sampling_start = time.perf_counter()
             ema.eval()
             gen = torch.Generator(device=device).manual_seed(cfg.sample_seed)
@@ -686,7 +691,7 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
             monitor.on_samples(done, clips.cpu())
             paused += time.perf_counter() - sampling_start
 
-        if ckpt is not None and (done % cfg.checkpoint_every == 0 or done == cfg.steps):
+        if ckpt is not None and (done % cfg.checkpoint_every == 0 or done == end):
             save_checkpoint(ckpt, done, model, ema, opt, scaler, cfg, ema_updates, fresh)
             archive_checkpoint(ckpt, done, cfg.keep_checkpoints)
         if ckpt is not None and keep_before_cooldown and done == cooldown_start(cfg):

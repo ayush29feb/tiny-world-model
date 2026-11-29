@@ -87,6 +87,24 @@ def test_checkpoint_resume(tmp_path):
     assert torch.load(tmp_path / "checkpoint.pt", weights_only=False)["step"] == 6
 
 
+def test_stop_at_pauses_a_run_without_changing_its_schedule(tmp_path):
+    """Stopped at step 4 of 8 and resumed, a run logs, saves and sets the lr exactly as
+    one that ran straight through: `stop_at` ends the call, not the schedule."""
+    straight = Recorder()
+    train(tiny_config(steps=8, log_every=1, lr_decay="wsd"), monitor=straight)
+    first, second = Recorder(), Recorder()
+    cfg = dict(steps=8, log_every=1, lr_decay="wsd", checkpoint_dir=str(tmp_path),
+               checkpoint_every=100)
+    train(tiny_config(stop_at=4, **cfg), monitor=first)
+    assert [s for s, _ in first.logs] == [1, 2, 3, 4]
+    assert [s for s, _ in first.samples] == [3, 4]  # the stop gets a sample too
+    assert torch.load(tmp_path / "checkpoint.pt", weights_only=False)["step"] == 4
+    train(tiny_config(**cfg), monitor=second)
+    assert [s for s, _ in second.logs] == [5, 6, 7, 8]
+    lrs = [m["lr"] for _, m in first.logs + second.logs]
+    assert lrs == pytest.approx([m["lr"] for _, m in straight.logs])
+
+
 def test_gif_has_one_frame_per_clip_frame():
     from PIL import Image
 
