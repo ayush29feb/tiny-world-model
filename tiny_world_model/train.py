@@ -94,6 +94,12 @@ class TrainConfig:
     # learn is what the actions mean, rather than how to draw the game again.
     # Ignored once `checkpoint_dir` holds a checkpoint of this run's own.
     init_from: str | None = None
+    # Parameters `init_from` did not fill are training from scratch beside weights
+    # that are already converged, and sharing their rate is not neutral: measured on
+    # the action embedding, at 1x it *shrank* (weight decay beating the gradient) and
+    # action sensitivity stalled at 0.4%, while at 10x with no decay it grew 2.5x and
+    # sensitivity reached 1.6% in fewer steps. Set to 1.0 for one rate throughout.
+    fresh_param_lr_mult: float = 10.0
 
     checkpoint_dir: str | None = None
     checkpoint_every: int = 1000
@@ -317,7 +323,15 @@ def check_same_model(saved: dict, current: DiTConfig, path: Path) -> None:
 
 
 def save_checkpoint(
-    path: Path, step: int, model, ema, opt, scaler, cfg: TrainConfig, ema_updates: int
+    path: Path,
+    step: int,
+    model,
+    ema,
+    opt,
+    scaler,
+    cfg: TrainConfig,
+    ema_updates: int,
+    fresh: list[str] | None = None,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -328,6 +342,7 @@ def save_checkpoint(
             "model": model.state_dict(),
             "ema": ema.state_dict(),
             "ema_updates": ema_updates,
+            "fresh_params": fresh or [],
             "opt": opt.state_dict(),
             "scaler": scaler.state_dict(),
             "config": asdict(cfg),
@@ -356,6 +371,23 @@ def seed_from_checkpoint(model: DiT, ema: DiT, path: Path) -> list[str]:
     return sorted(missing)
 
 
+def param_groups(model: DiT, fresh: list[str], cfg: TrainConfig) -> list[dict]:
+    """One group, or two when some parameters are training from scratch.
+
+    The fresh ones get `fresh_param_lr_mult` times the rate and no weight decay. The
+    group order is fixed -- fresh first -- so a resumed optimizer state lines up.
+    """
+    named = dict(model.named_parameters())
+    chosen = [named[name] for name in fresh if name in named]
+    if not chosen or cfg.fresh_param_lr_mult == 1.0:
+        return [{"params": list(model.parameters()), "lr_mult": 1.0}]
+    rest = [p for n, p in named.items() if n not in set(fresh)]
+    return [
+        {"params": chosen, "lr_mult": cfg.fresh_param_lr_mult, "weight_decay": 0.0},
+        {"params": rest, "lr_mult": 1.0},
+    ]
+
+
 def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
     """Train and return the EMA model."""
     cfg = cfg or TrainConfig()
@@ -365,22 +397,20 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
 
     model = DiT(cfg.model).to(device)
     ema = copy.deepcopy(model).requires_grad_(False)
-    # Fused AdamW on CUDA runs the step as one kernel, and checks fp16 overflow on the
-    # GPU instead of GradScaler reading it back to the CPU every step.
-    opt = torch.optim.AdamW(
-        model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay, fused=device == "cuda"
-    )
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
-    start, ema_updates = 0, 0
+    start, ema_updates, fresh = 0, 0, []
+    state = None
     ckpt = _checkpoint_path(cfg)
     if ckpt is not None and ckpt.exists():
         state, loaded = _pick_resume(ckpt, cfg, device)
         check_same_model(state["config"]["model"], cfg.model, loaded)
         model.load_state_dict(state["model"])
-        opt.load_state_dict(state["opt"])
         scaler.load_state_dict(state["scaler"])
         start = state["step"]
+        # Which parameters started from scratch is a property of the run, not of this
+        # invocation, so it rides in the checkpoint and survives every resume.
+        fresh = state.get("fresh_params", [])
         # Checkpoints from before the EMA warmup have no "ema_updates", and their EMA
         # still holds a large share of the untrained model. Restart it from the
         # trained weights instead.
@@ -401,6 +431,17 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
             f"(new optimizer, new EMA){kept}",
             flush=True,
         )
+
+    # Fused AdamW on CUDA runs the step as one kernel, and checks fp16 overflow on the
+    # GPU instead of GradScaler reading it back to the CPU every step.
+    opt = torch.optim.AdamW(
+        param_groups(model, fresh, cfg),
+        lr=cfg.lr,
+        weight_decay=cfg.weight_decay,
+        fused=device == "cuda",
+    )
+    if state is not None:
+        opt.load_state_dict(state["opt"])
 
     # Clips have one more frame than actions; clip_len = frames - 1 gives the model's size.
     # Offsetting the seed by the resume step avoids replaying clips already trained on.
@@ -471,7 +512,7 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
         actions = batch["actions"].to(device, non_blocking=True) if cfg.model.actions else None
 
         for group in opt.param_groups:
-            group["lr"] = _lr_at(step, cfg)
+            group["lr"] = _lr_at(step, cfg) * group.get("lr_mult", 1.0)
         opt.zero_grad(set_to_none=True)
         with torch.autocast("cuda", dtype=torch.float16, enabled=use_amp):
             loss = flow_matching_loss(
@@ -538,11 +579,11 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
             paused += time.perf_counter() - sampling_start
 
         if ckpt is not None and (done % cfg.checkpoint_every == 0 or done == cfg.steps):
-            save_checkpoint(ckpt, done, model, ema, opt, scaler, cfg, ema_updates)
+            save_checkpoint(ckpt, done, model, ema, opt, scaler, cfg, ema_updates, fresh)
             archive_checkpoint(ckpt, done, cfg.keep_checkpoints)
         if ckpt is not None and keep_before_cooldown and done == cooldown_start(cfg):
             # What a longer run would continue from; see _pick_resume.
             before = ckpt.parent / BEFORE_COOLDOWN
-            save_checkpoint(before, done, model, ema, opt, scaler, cfg, ema_updates)
+            save_checkpoint(before, done, model, ema, opt, scaler, cfg, ema_updates, fresh)
 
     return ema

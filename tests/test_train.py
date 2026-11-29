@@ -8,9 +8,9 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from games.dino.game import Action  # noqa: E402
-from tiny_world_model.dit import DiTConfig  # noqa: E402
+from tiny_world_model.dit import DiT, DiTConfig  # noqa: E402
 from tiny_world_model.render import clips_to_gif  # noqa: E402
-from tiny_world_model.train import TrainConfig, train  # noqa: E402
+from tiny_world_model.train import TrainConfig, param_groups, train  # noqa: E402
 
 TINY = DiTConfig(frames=4, dim=32, depth=2, heads=2)
 
@@ -509,3 +509,55 @@ def test_a_runs_own_checkpoint_wins_over_init_from(tmp_path):
     assert resumed["step"] == 8, "it resumed its own run rather than starting over"
     seeded = torch.load(source / "checkpoint.pt", weights_only=False)["model"]
     assert not torch.equal(own["embed.weight"], seeded["embed.weight"]), "the two differ"
+
+
+def test_parameters_that_came_from_scratch_get_their_own_rate_and_no_decay(tmp_path):
+    """Measured on the action embedding: sharing the fine-tuning rate of 14.5M
+    converged weights, it shrank and sensitivity stalled; at 10x with no weight
+    decay it grew and sensitivity rose four-fold."""
+    source = tmp_path / "source"
+    train(tiny_config(checkpoint_dir=str(source)), monitor=Recorder())
+    cfg = tiny_config(
+        model=TINY_ACTIONS, steps=0, init_from=str(source / "checkpoint.pt"),
+        fresh_param_lr_mult=10.0,
+    )
+    model = DiT(cfg.model)
+    groups = param_groups(model, ["action_embed.weight"], cfg)
+
+    assert len(groups) == 2
+    assert groups[0]["lr_mult"] == 10.0 and groups[0]["weight_decay"] == 0.0
+    assert [p.shape for p in groups[0]["params"]] == [model.action_embed.weight.shape]
+    assert groups[1]["lr_mult"] == 1.0
+    total = sum(len(g["params"]) for g in groups)
+    assert total == len(list(model.parameters())), "every parameter lands in exactly one group"
+
+
+def test_one_rate_throughout_when_nothing_is_fresh_or_the_multiplier_is_off():
+    cfg = tiny_config(model=TINY_ACTIONS, fresh_param_lr_mult=10.0)
+    model = DiT(cfg.model)
+    assert len(param_groups(model, [], cfg)) == 1
+    off = tiny_config(model=TINY_ACTIONS, fresh_param_lr_mult=1.0)
+    assert len(param_groups(model, ["action_embed.weight"], off)) == 1
+
+
+def test_a_seeded_run_resumes_with_its_groups_intact(tmp_path):
+    """The optimizer state only loads back if the groups line up, so which
+    parameters were fresh has to survive in the checkpoint rather than being
+    recomputed from a flag that may not be passed again."""
+    source, target = tmp_path / "source", tmp_path / "target"
+    train(tiny_config(checkpoint_dir=str(source)), monitor=Recorder())
+    seeded = tiny_config(
+        model=TINY_ACTIONS, checkpoint_dir=str(target),
+        init_from=str(source / "checkpoint.pt"),
+    )
+    train(seeded, monitor=Recorder())
+    saved = torch.load(target / "checkpoint.pt", weights_only=False)
+    assert saved["fresh_params"] == ["action_embed.weight"]
+
+    # Resuming without init_from must still rebuild the two groups, from the checkpoint.
+    resumed = train(
+        tiny_config(model=TINY_ACTIONS, steps=8, checkpoint_dir=str(target)),
+        monitor=Recorder(),
+    )
+    assert resumed is not None
+    assert torch.load(target / "checkpoint.pt", weights_only=False)["step"] == 8
