@@ -26,7 +26,7 @@ class Entry:
     title: str
     controls: str  # what the controller does, in words
     make: Callable[[int | None, str], object]  # (seed, look) -> game
-    looks: tuple[str, ...]  # "random" (a new world from each seed), maybe "classic"
+    looks: tuple[str, ...]  # the default first: "classic" (hand-made), then "random"
     to_game: Callable[[int], int]  # controller key -> the game's action
     bot: Callable[[np.random.Generator], object] | None  # -> an object with act(game)
     bot_key: Callable[[object, object], int] | None  # (bot, game) -> controller key
@@ -132,7 +132,7 @@ def _arcade(module: str, cls: str, bot: str, title: str, controls: str, skip: in
             warp: Callable | None = None) -> Entry:
     def make(seed, look):
         import importlib
-        return getattr(importlib.import_module(module), cls)(seed=seed)
+        return getattr(importlib.import_module(module), cls)(seed=seed, look=look)
 
     def make_bot(rng):
         import importlib
@@ -150,7 +150,7 @@ def _arcade(module: str, cls: str, bot: str, title: str, controls: str, skip: in
             g.step(b.act(g), render=False)
 
     name = module.rsplit(".", 1)[-1]
-    return Entry(name, title, controls, make, ("random",), _same, make_bot,
+    return Entry(name, title, controls, make, ("classic", "random"), _same, make_bot,
                  lambda b, g: b.act(g), lambda g: _numbers(g.theme), _set_number, warmup)
 
 
@@ -214,11 +214,11 @@ def _dino_set(g, name, value) -> None:
 GAMES: dict[str, Entry] = {
     "explore": Entry(
         "explore", "Explorer", "d-pad walks; find gold and diamonds",
-        _explore_make, ("random", "classic"), C.to_explore, _explore_bot,
+        _explore_make, ("classic", "random"), C.to_explore, _explore_bot,
         lambda b, g: C.from_explore(b.act(g)), _explore_params, _explore_set, _explore_warmup),
     "gunner": Entry(
         "gunner", "Run-and-gun", "left/right run, up or A jump, B shoot",
-        _gunner_make, ("random", "classic"), C.to_gunner, _gunner_bot,
+        _gunner_make, ("classic", "random"), C.to_gunner, _gunner_bot,
         lambda b, g: C.from_gunner(b.act(g)), _gunner_params, _gunner_set, _gunner_warmup),
     "skyraid": _arcade("games.skyraid", "SkyRaid", "SkyBot", "Sky Raid",
                        "d-pad flies, B fires, A fires a spread"),

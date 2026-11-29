@@ -62,7 +62,7 @@ class Cavern(ArcadeGame):
 
     def make_theme(self, rng: np.random.Generator) -> World:
         r = K.roles(rng)
-        rock = K.calm(rng, r["ground"], r["ground2"], stone=True)
+        rock = K.calm(rng, r["ground"], r["ground2"])  # bricks read as a wall, not rock
         hero = K.pick(rng, [r["sky"], r["ground"]], 90, among=K.HEROES)
         trim = K.pick(rng, [hero], 60, among=K.HEROES + [11])
         design = int(rng.integers(3))
@@ -80,7 +80,9 @@ class Cavern(ArcadeGame):
         crystal[1:4, 1:4] = r["pickup"]
         crystal[2, 2] = K.pick(rng, [r["pickup"]], 60, among=[15, 14, 4])
         return World(
-            air=r["sky"], glint=r["star"] if r["dark"] else r["sky2"], rock=rock,
+            # A cave is dark inside, whatever the rock: black or deep blue air.
+            air=K.pick(rng, [r["ground"], r["lip"]], 60, among=[0, 1]),
+            glint=K.pick(rng, [0, 1], 20, among=[2, 1, 11]), rock=rock,
             edge=r["lip"], ships=ships, turret=bunker["whole"], crystal=crystal,
             shot=K.pick(rng, [r["sky"], r["ground"]], 100, among=K.SHOTS),
             enemy_shot=K.pick(rng, [r["sky"], r["ground"]], 80, among=K.SHOTS + [12]),
@@ -89,6 +91,23 @@ class Cavern(ArcadeGame):
             width=float(rng.uniform(14, 22)), twist=float(rng.uniform(8, 22)),
             scale=float(rng.uniform(40, 80)), item_every=int(rng.integers(40, 80)),
             turret_share=float(rng.uniform(0.2, 0.5)), hud=Hud(rng, r))
+
+    def classic_theme(self) -> World:
+        """Brown rock round a dark blue cave, a white ship, pale blue crystals."""
+        rng = np.random.default_rng(0)
+        up = pixelart.make("ship", rng, 15, 13, eye=3, outline=None, design=0)[0]
+        diag = pixelart.make("ship45", rng, 15, 13, eye=3, outline=None, design=0)[0]
+        ships = [np.ascontiguousarray(np.rot90(up if i % 2 == 0 else diag, -(i // 2)))
+                 for i in range(8)]
+        crystal = np.full((5, 5), TRANSPARENT, np.uint8)
+        crystal[0, 2] = crystal[4, 2] = crystal[2, 0] = crystal[2, 4] = 4
+        crystal[1:4, 1:4] = 4
+        crystal[2, 2] = 15
+        return World(
+            air=1, glint=2, rock=K.tile(rng, "plain", 10, 6), edge=6, ships=ships,
+            turret=K.bunker(rng, 11, 13, 14)["whole"], crystal=crystal, shot=14, enemy_shot=13,
+            gravity=0.05, thrust=0.18, drag=0.975, turn_wait=4, width=18.0, twist=14.0,
+            scale=60.0, item_every=60, turret_share=0.3, hud=Hud.classic())
 
     # --- the cave -------------------------------------------------------------------
 

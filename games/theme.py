@@ -48,8 +48,23 @@ def pick(rng: np.random.Generator, away_from: list[int] = (), by: float = 90.0,
     return int(max(pool, key=lambda c: min([_DIST[c, o] for o in away_from] or [0])))
 
 
+# Each colour's natural shades: what its detail, edge or shadow can be. Any colour at
+# the right distance gave red specks on brown rock and red edges on grey blocks.
+SHADES = {0: [1], 1: [0, 2], 2: [1, 3], 3: [2], 4: [12, 15, 3], 5: [6, 14, 12], 6: [5, 10],
+          7: [8], 8: [7, 9], 9: [8], 10: [0, 6], 11: [12], 12: [11, 15], 13: [10],
+          14: [5, 6], 15: [12, 4]}
+
+
 def near(rng: np.random.Generator, c: int, lo: float = 25.0, hi: float = 110.0) -> int:
-    """A colour related to `c`: different, but not far off (a shade for detail)."""
+    """A shade of `c` for detail: one of its natural shades (SHADES) between `lo` and
+    `hi` away, else its closest natural shade if that is within 110, else any colour
+    in the band."""
+    options = [o for o in SHADES[c] if lo <= _DIST[c, o] <= hi]
+    if options:
+        return int(options[int(rng.integers(len(options)))])
+    closest = min(SHADES[c], key=lambda o: _DIST[c, o])
+    if _DIST[c, closest] <= 110:
+        return int(closest)
     options = [o for o in ALL if lo <= _DIST[c, o] <= hi]
     return int(options[int(rng.integers(len(options)))]) if options else c
 
@@ -64,7 +79,7 @@ CAST_ROLES = ("hero", "hero2", "skin", "enemy", "enemy2", "shot", "enemy_shot", 
 # 7 grass, 8 grass dark, 9 forest, 10 trunk, 11 rock, 12 rock light, 13 red,
 # 14 yellow, 15 white.
 STYLES = {
-    "meadow": dict(sky=[3, 4], sky2=[4, 15], far=[12, 4, 8], mid=[8, 9], ground=[10, 6],
+    "meadow": dict(sky=[3, 4], sky2=[4], far=[12, 4, 8], mid=[8, 9], ground=[10, 6],
                    ground2=[6, 10], lip=[7], floor=[7], floor2=[8], liquid=[2, 3], liquid2=[4],
                    obstacle=[9, 8], obstacle2=[11, 10], hazard=[13], hazard2=[14],
                    skylines=("hills", "forest"), dark=False, sun=0.5),
@@ -72,7 +87,7 @@ STYLES = {
                    lip=[8, 7], floor=[8, 7], floor2=[9, 7], liquid=[2], liquid2=[3],
                    obstacle=[9], obstacle2=[10, 11], hazard=[13], hazard2=[14],
                    skylines=("forest", "hills"), dark=False, sun=0.2),
-    "desert": dict(sky=[3, 4], sky2=[4, 14], far=[6, 12], mid=[6, 10], ground=[6],
+    "desert": dict(sky=[3, 4], sky2=[4], far=[6, 12], mid=[6, 10], ground=[6],
                    ground2=[10, 5], lip=[5], floor=[5], floor2=[6], liquid=[3, 2], liquid2=[4],
                    obstacle=[8, 9], obstacle2=[11, 10], hazard=[13], hazard2=[14],
                    skylines=("dunes", "mesas"), dark=False, sun=0.8),
@@ -80,17 +95,17 @@ STYLES = {
                   lip=[5, 7], floor=[5], floor2=[6], liquid=[3, 2], liquid2=[4],
                   obstacle=[7, 8], obstacle2=[11], hazard=[13], hazard2=[14],
                   skylines=("waves", "hills"), dark=False, sun=0.7),
-    "snow": dict(sky=[4, 3, 1], sky2=[4, 15], far=[12, 15], mid=[11, 12], ground=[11],
+    "snow": dict(sky=[4, 3, 1], sky2=[4], far=[12, 15], mid=[11, 12], ground=[11],
                  ground2=[12], lip=[15], floor=[15, 12], floor2=[12, 4], liquid=[3, 2],
                  liquid2=[4], obstacle=[9, 8], obstacle2=[11], hazard=[13], hazard2=[14],
                  skylines=("peaks", "hills"), dark=False, sun=0.3),
     "dusk": dict(sky=[1, 2], sky2=[13, 6], far=[2, 1], mid=[0, 9], ground=[10], ground2=[6],
-                 lip=[8, 9], floor=[8], floor2=[9], liquid=[2], liquid2=[3], obstacle=[9, 0],
+                 lip=[8, 9], floor=[8], floor2=[9], liquid=[2], liquid2=[3], obstacle=[9],
                  obstacle2=[11], hazard=[13], hazard2=[14],
                  skylines=("hills", "forest", "city"), dark=True, sun=0.6),
     "night": dict(sky=[0, 1], sky2=[1, 0], far=[1, 2], mid=[0, 2], ground=[11, 10],
                   ground2=[12, 6], lip=[8, 7, 12], floor=[8, 9], floor2=[9, 7], liquid=[2],
-                  liquid2=[3], obstacle=[9, 11], obstacle2=[12], hazard=[13], hazard2=[14],
+                  liquid2=[3], obstacle=[9], obstacle2=[12], hazard=[13], hazard2=[14],
                   skylines=("city", "hills", "peaks", "battlements"), dark=True, sun=0.4),
     "cave": dict(sky=[0], sky2=[0, 10], far=[10, 1], mid=[11, 10], ground=[11], ground2=[12],
                  lip=[12, 6], floor=[11, 10], floor2=[12, 0], liquid=[2, 13], liquid2=[3, 14],

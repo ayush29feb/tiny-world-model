@@ -37,7 +37,10 @@ def test_every_clip_is_a_new_map_with_its_own_amount_explored():
 def test_clips_per_map_records_several_clips_from_each_map():
     clips = take(clip_stream(seed=1, clips_per_map=4), 8)
     assert len({c.map_seed for c in clips}) == 2
-    assert clips[1].explored > clips[0].explored, "it walks on between clips"
+    # It walks on between clips: never less explored, more by the map's last clip. (A
+    # walk can be short or cross known ground, so two neighbours may tie.)
+    first = [c.explored for c in clips[:4]]
+    assert first == sorted(first) and first[-1] > first[0], first
 
 
 @pytest.mark.parametrize("share", [0.0, 1.0])

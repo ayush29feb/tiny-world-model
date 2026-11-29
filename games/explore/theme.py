@@ -84,9 +84,10 @@ def explore_theme(seed: int) -> ExploreTheme:
     # The floor and the shore: calm, so the map reads at a glance.
     floor = K.calm(rng, r["floor"], r["floor2"])
     in_floor = sorted(set(floor.ravel().tolist()))  # everything else stands clear of these
-    shore_c = K.pick(rng, in_floor, 50, among=[5, 6, 12, 4, 10, 15])
+    shore_c = K.pick(rng, in_floor, 50, among=[5, 6, 12])
     shore = K.calm(rng, shore_c, _shade(rng, shore_c, in_floor, 20, 70))
-    liquid_c = K.pick(rng, in_floor + [shore_c], 70, among=[r["liquid"], 2, 3, 13])
+    # Lava only where the place has it (its own liquid), never at random.
+    liquid_c = K.pick(rng, in_floor + [shore_c], 70, among=[r["liquid"], 2, 3])
     liquid = K.liquid(rng, liquid_c, _shade(rng, liquid_c, in_floor + [shore_c], 20, 100))
     flower_c = K.pick(rng, in_floor, 70, among=[13, 14, 15, 4])
     flowers = floor.copy()
@@ -96,11 +97,11 @@ def explore_theme(seed: int) -> ExploreTheme:
         flowers[y - 1, x] = flowers[y + 1, x] = flowers[y, x - 1] = flowers[y, x + 1] = flower_c
         flowers[y, x] = K.pick(rng, [flower_c], 60, among=[14, 15, 13])
     obstacle_c = K.pick(rng, in_floor + [liquid_c, shore_c], 60,
-                        among=[r["obstacle"], 9, 8, 11, 12, 10, 0])
+                        among=[r["obstacle"], 9, 8, 11, 12, 10])
     tree = _blob(rng, obstacle_c, _shade(rng, obstacle_c, in_floor, 20, 60), floor, 0.8,
                  r["ground2"] if rng.random() < 0.5 else None)
     rock_c = K.pick(rng, in_floor + [obstacle_c, liquid_c], 60,
-                    among=[r["obstacle2"], 11, 12, 10, 6, 0])
+                    among=[r["obstacle2"], 11, 12, 10, 6])
     rock = _blob(rng, rock_c, _shade(rng, rock_c, in_floor, 20, 60), floor, 0.6, None)
     atlas = np.stack([liquid, shore, floor, flowers, tree, rock]).astype(np.uint8)
     # The minimap shows each kind in the colour chosen for it, all clear of the floor.

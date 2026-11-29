@@ -24,6 +24,8 @@ from games import controller as C
 from games.palette import Color, stamp
 
 H, W = 64, 96
+LOOKS = ("classic", "random")
+CLASSIC_SHARE = 0.1  # of random worlds that get the classic look, as in the older games
 
 
 def draw_game_over(frame: np.ndarray) -> None:
@@ -49,13 +51,21 @@ class ArcadeGame:
     dying_frames = 16
     invulnerable_frames = 45
 
-    def __init__(self, seed: int | None = None) -> None:
+    def __init__(self, seed: int | None = None, look: str = "random") -> None:
+        if look not in LOOKS:
+            raise ValueError(f"look must be one of {LOOKS}, got {look!r}")
+        self.look = look
         self.reset(seed)
 
     # --- to fill in ----------------------------------------------------------------
 
     def make_theme(self, rng: np.random.Generator):
         """The world's look and parameters, from an rng seeded by the game's seed."""
+        raise NotImplementedError
+
+    def classic_theme(self):
+        """The game's default look: hand-picked colours and middling numbers, the same
+        in every world (the layout still comes from the seed)."""
         raise NotImplementedError
 
     def _start(self) -> None:
@@ -82,7 +92,9 @@ class ArcadeGame:
     def reset(self, seed: int | None = None) -> np.ndarray:
         if seed is not None or not hasattr(self, "seed"):
             self.seed = int(np.random.default_rng(seed).integers(2**31))
-            self.theme = self.make_theme(np.random.default_rng([self.seed, 17]))
+            rng = np.random.default_rng([self.seed, 17])
+            classic = self.look == "classic" or rng.random() < CLASSIC_SHARE
+            self.theme = self.classic_theme() if classic else self.make_theme(rng)
         self.rng = np.random.default_rng(self.seed)
         self.tick = 0
         self.done = False
@@ -170,6 +182,18 @@ class Hud:
             for a, c in mapping.items():
                 out[b == a] = c
             self.blast.append(out)
+
+    @classmethod
+    def classic(cls, life: int = Color.RED, tally: int = Color.YELLOW) -> Hud:
+        """The default HUD: hearts top left, the tally top right, a yellow-red blast."""
+        from games import theme as K
+
+        hud = cls(np.random.default_rng(0), {"ui": 15, "ui2": 15, "sky": 0, "shot": 14,
+                                             "hazard": 13})
+        hud.life = K.icon("heart", life, life)
+        hud.lives_right = False
+        hud.tally = tally
+        return hud
 
 
 def random_hud(game: ArcadeGame, rng: np.random.Generator, share: float = 0.5,

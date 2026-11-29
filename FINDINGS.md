@@ -321,3 +321,46 @@ commit(s).
 - **Lesson:** a world that is a pure function of position gives you three things at
   once -- nothing to store, coming back shows the same thing, and clips can start
   anywhere without playing there.
+
+### 30. A default look for every game, and random parts made of real materials
+- Feedback: every game should open on a very reasonable look, and the random colours
+  were still strange. Earlier passes fixed the *places* (curated art directions);
+  what was left were the *parts* each game picks on its own.
+- **Classic looks.** Every controller game now has `classic_theme()`: hand-picked colours
+  and middling numbers, the same in every world, with only the layout from the seed.
+  Sky Raid: green islands, blue sea, a white fighter, grey raiders. Glide: blue sky,
+  green hills, grey stone pillars, a yellow bird. Crossing: grass, grey roads with
+  white dashes, a blue river, brown logs, red/white/blue cars, a yellow hopper.
+  Ascent: blue sky, grassy earth ledges, a climber in red. Cavern: brown rock round a
+  dark blue cave, a white ship. Dungeon: grey stone walls, an earth floor, the
+  explorer in blue, a green slime, a red bat, a dark blue caster. `looks` lists
+  "classic" first for every game (explorer and run-and-gun too), so the launcher
+  opens on it. As in the older games, 1 random world in 10 is classic.
+- **What made random parts strange** (seen on a contact sheet of 40 worlds):
+  1. Parts picked as "any colour far from the scene": navy roads with light-blue
+     cars, grey logs, blue dungeon blocks, light-blue beaches. Contrast was satisfied;
+     sense was not.
+  2. Landscape colours used for built things: grass dungeon floors, navy walls.
+  3. Brick texture on natural rock (caves looked like walls), light-blue cave air.
+  4. Detail shades picked as any colour at the right distance from the base: red
+     specks on brown rock, red edges on grey blocks, red ledges.
+  5. White and yellow horizon bands; black blob trees at dusk.
+- **Fixes:** each part picks from what it could be made of (a road is asphalt or dirt,
+  a log is wood, a dungeon floor is stone, earth or sand, cave air is black or deep
+  blue), still kept clear of its neighbours; rock uses calm textures, not bricks;
+  `K.near` takes a colour's natural shades (`SHADES`: grass -> dark grass, sand ->
+  dark sand, rock -> light rock ...); sky bands are blue; obstacles are never black
+  outside volcanoes.
+- **After** (median busyness, 30 worlds, classic / random): Sky Raid 17.5 / 16.8%,
+  Glide 6.4 / 7.3, Crossing 17.9 / 20.0, Ascent 8.1 / 8.5, Cavern 10.3 / 11.7, Dungeon
+  17.2 / 16.0, explorer 13.6 / 14.3, run-and-gun 11.4 / 9.1. Random worlds are now
+  about as calm as the hand-made ones.
+- **A test that moved with the worlds:** drawing the classic share first shifted every
+  random world, and the bot-score test (4 worlds, 400 frames) failed for Ascent (mean
+  3.0) and Dungeon. Not worse bots: they score from gems and rooms, slowly (12 worlds:
+  2.8 and 4.7 at 400 frames, 6.5 and 12.7 at 1,000). The test now runs 1,000 frames.
+  Likewise an explorer data test asserted the second clip of a map showed more
+  explored ground than the first; with new maps two neighbours tied (883 and 883), a
+  short walk over known ground. It now checks never less, and more by the last clip.
+- **Lesson:** busyness can be fine while a picture is still wrong. Contrast rules say
+  what a part must stand apart from; only a list of materials says what it can be.

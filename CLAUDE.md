@@ -324,8 +324,14 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
   (keyboard = controller: arrows/WASD d-pad, Z/Space A, X/J B) and SETTINGS (game, look,
   seed, bot, fps, then the world's own numbers: left/right nudges one by 10% or 1 and
   restarts the world; Backspace restores what the seed drew). N new world, R restart.
+- **Every game opens on its classic look** (`looks[0] == "classic"`): hand-picked
+  colours and middling numbers, the same in every world, only the layout from the
+  seed (`ArcadeGame(seed, look="classic")`, `classic_theme()`). `look="random"` (what
+  the data uses) draws a world from the seed, classic 1 time in 10 (`CLASSIC_SHARE`).
+  Random parts pick from what they could be made of (roads asphalt or dirt, logs wood,
+  dungeon floors stone/earth/sand, cave air dark), and detail shades from `K.SHADES`.
 - **`games/arcade.py`:** new games take controller keys directly and subclass
-  `ArcadeGame` (`make_theme`, `_start`, `_update`, `_respawn`, `_draw`, optional
+  `ArcadeGame` (`make_theme`, `classic_theme`, `_start`, `_update`, `_respawn`, `_draw`, optional
   `_world_tick` for what moves while you're dying). Lives icons and a tally of points
   in opposite top corners, a 16-frame blast on a lost life, 45 frames blinking after,
   GAME OVER banner and frozen frame at 0 lives (`shows_game_over`). `random_hud` for

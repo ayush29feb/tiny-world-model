@@ -87,6 +87,26 @@ class Ascent(ArcadeGame):
                      enemy_chance=float(rng.uniform(0.0, 0.25)),
                      gem_chance=float(rng.uniform(0.1, 0.35)), hud=Hud(rng, r))
 
+    def classic_theme(self) -> World:
+        """A blue sky, grassy earth ledges, a climber in red, green crawlers, gold gems."""
+        rng = np.random.default_rng(0)
+        top, body = K.ground_tiles(rng, {"ground": 10, "ground2": 6, "lip": 7, "style": "meadow"})
+        ledge = K.tile(rng, "plain", 10, 6)[:4].copy()
+        ledge[0] = 7
+        ledge[3] = TRANSPARENT
+        ledge[3, [1, 6]] = 6
+        gem = np.full((5, 5), TRANSPARENT, np.uint8)
+        gem[0, 2] = gem[4, 2] = gem[2, 0] = gem[2, 4] = 14
+        gem[1:4, 1:4] = 14
+        gem[2, 2] = 15
+        g, spacing = 0.3, 15
+        return World(sky=3, sky2=4, split=44, stars=-1, ledge=ledge, floor_top=top,
+                     floor_body=body, climber=K.humanoid(rng, 13, 1, 5, 1),
+                     creature=pixelart.make("walker", rng, 8, 9, eye=15, outline=None, design=0),
+                     gem=gem, gravity=g, jump=float(np.sqrt(2 * g * (spacing + 9))), run=1.5,
+                     spacing=spacing, width_min=20, width_max=34, move_chance=0.15,
+                     enemy_chance=0.12, gem_chance=0.2, hud=Hud.classic())
+
     # --- the climb ------------------------------------------------------------------
 
     def _u(self, k: int, salt: int, j: int = 0) -> float:

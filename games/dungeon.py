@@ -79,12 +79,14 @@ class Dungeon(ArcadeGame):
 
     def make_theme(self, rng: np.random.Generator) -> World:
         r = K.roles(rng)
-        floor_c, floor2 = r["floor"], r["floor2"]
-        wall_c = K.pick(rng, [floor_c, floor2], 90, among=[r["ground"], r["obstacle"], 11, 12, 10,
-                                                          1, 2, 6, 0])
+        # Built things, not landscape: floors of stone, earth or sand (never grass or
+        # water), walls of stone or earth, blocks of stone or wood.
+        floor_c = K.pick(rng, [], 0, among=[5, 6, 12, 11, 10])
+        floor2 = K.near(rng, floor_c, 20, 90)
+        wall_c = K.pick(rng, [floor_c, floor2], 90, among=[11, 10, 12, 6, 0])
         wall = K.calm(rng, wall_c, K.near(rng, wall_c, 20, 90), stone=True)
         block_c = K.pick(rng, [floor_c, floor2, wall_c], 70,
-                         among=[r["obstacle"], r["obstacle2"], 10, 11, 12, 6, 2, 9])
+                         among=[10, 11, 12, 6])
         block = K.tile(rng, str(rng.choice(["bricks", "plain", "plain"])), block_c,
                        K.near(rng, block_c, 20, 90), density=0.5)
         block[7] = block[:, 7] = K.near(rng, block_c, 30, 110)  # a shadow edge: reads as raised
@@ -117,6 +119,25 @@ class Dungeon(ArcadeGame):
             fire_every=int(rng.integers(45, 90)), most_monsters=int(rng.integers(2, 6)),
             door_chance=float(rng.uniform(0.55, 0.85)), blocks=float(rng.uniform(0.1, 0.35)),
             gem_chance=float(rng.uniform(0.3, 0.6)), hud=Hud(rng, {**r, "sky": wall_c}))
+
+    def classic_theme(self) -> World:
+        """Grey stone walls, an earth floor, stone blocks; the explorer in blue; a green
+        slime, a red bat and a dark blue caster; light blue gems."""
+        rng = np.random.default_rng(0)
+        block = K.tile(rng, "plain", 12, 11)
+        block[7] = block[:, 7] = 11
+        hero = {f: _recolour(s, {Color.RED: 3}) for f, s in tiles.EXPLORER.items()}
+        gem = np.full((6, 6), TRANSPARENT, np.uint8)
+        gem[1:5, 1:5] = 4
+        gem[0, 2:4] = gem[5, 2:4] = gem[2:4, 0] = gem[2:4, 5] = 4
+        gem[1:3, 1:3] = 15
+        monsters = [pixelart.make("crawler", rng, c, c2, eye=e, outline=None, design=i)
+                    for i, (c, c2, e) in enumerate(((7, 8, 0), (13, 0, 14), (1, 2, 14)))]
+        return World(
+            wall=K.tile(rng, "bricks", 11, 0), floor=K.tile(rng, "plain", 6, 5, density=0.5),
+            block=block, door=5, hero=hero, monsters=monsters, gem=gem, shot=15, enemy_shot=13,
+            speed=1.3, monster_speed=0.5, shot_speed=3.0, cooldown=10, fire_every=60,
+            most_monsters=4, door_chance=0.7, blocks=0.22, gem_chance=0.45, hud=Hud.classic())
 
     # --- the rooms ------------------------------------------------------------------
 

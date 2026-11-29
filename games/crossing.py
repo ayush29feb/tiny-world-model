@@ -57,17 +57,18 @@ class Crossing(ArcadeGame):
 
         r = K.roles(rng)
         grass = K.calm(rng, r["floor"], r["floor2"])
-        road_c = K.pick(rng, [r["floor"]], 70, among=[11, 0, 1, 10, 6, 2])
+        # Each part from what it could be made of: asphalt or dirt, wood, water.
+        road_c = K.pick(rng, [r["floor"]], 70, among=[11, 0, 6, 10])
         road = np.full((8, 8), road_c, np.uint8)
         road[3, 1::4] = road[3, 2::4] = K.pick(rng, [road_c], 80, among=[15, 14, 12])  # dashes
         water_c = K.pick(rng, [r["floor"], road_c], 70, among=[r["liquid"], 2, 3])
         water = K.liquid(rng, water_c, K.near(rng, water_c, 20, 90))
-        log_c = K.pick(rng, [water_c], 80, among=[10, 6, 11, 12, 5])
+        log_c = K.pick(rng, [water_c], 80, among=[10, 6])
         log = K.tile(rng, "grain", log_c, K.near(rng, log_c, 20, 70))
         log[[0, 7]] = K.near(rng, log_c, 20, 70)
         cars = []
         for _ in range(3):
-            c = K.pick(rng, [road_c, r["floor"]], 80, among=[13, 14, 15, 3, 4, 12, 7, 5])
+            c = K.pick(rng, [road_c, r["floor"]], 80, among=[13, 14, 15, 3, 2, 12])
             car = np.full((8, 8), TRANSPARENT, np.uint8)
             car[1:7, :] = c
             car[2:6, 5:7] = K.pick(rng, [c], 70, among=[4, 2, 0, 15])  # windscreen at the front
@@ -85,6 +86,31 @@ class Crossing(ArcadeGame):
                      river_share=float(rng.uniform(0.15, 0.35)),
                      slow=float(rng.uniform(0.3, 0.7)), fast=float(rng.uniform(0.9, 1.8)),
                      prop_chance=float(rng.uniform(0.0, 0.25)), hud=Hud(rng, r))
+
+    def classic_theme(self) -> World:
+        """Grass, grey roads with white dashes, a blue river with brown logs, bright cars
+        and a yellow hopper."""
+        from games import pixelart
+
+        rng = np.random.default_rng(0)
+        road = np.full((8, 8), 11, np.uint8)
+        road[3, 1::4] = road[3, 2::4] = 15
+        log = K.tile(rng, "grain", 10, 6)
+        log[[0, 7]] = 6
+        cars = []
+        for c, glass in ((13, 4), (15, 2), (2, 4)):
+            car = np.full((8, 8), TRANSPARENT, np.uint8)
+            car[1:7, :] = c
+            car[2:6, 5:7] = glass
+            car[[1, 6], 1] = car[[1, 6], 6] = 0
+            cars.append(car)
+        prop = K.prop(rng, "bush", 9, 8, 10)
+        prop = np.concatenate([np.full((8 - len(prop), 8), TRANSPARENT, np.uint8), prop])
+        return World(grass=K.tile(rng, "plain", 7, 8), road=road, water=K.tile(rng, "waves", 3, 4),
+                     log=log, cars=cars, prop=prop,
+                     hopper=pixelart.make("hopper", rng, 14, 6, eye=0, outline=None, design=0),
+                     road_share=0.35, river_share=0.25, slow=0.5, fast=1.3, prop_chance=0.12,
+                     hud=Hud.classic())
 
     # --- the lanes ------------------------------------------------------------------
 

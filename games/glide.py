@@ -66,7 +66,7 @@ class Glide(ArcadeGame):
         pc = K.pick(rng, [r["sky"], r["sky2"], r["far"], r["mid"]], 80,
                     among=[r["obstacle"], r["obstacle2"], r["ground"], 11, 12, 10, 8, 9, 6])
         pillar = K.calm(rng, pc, K.near(rng, pc, 20, 70), stone=True)
-        cap = np.full((3, 8), K.pick(rng, [pc, r["sky"]], 50, among=[r["lip"], 12, 15, 5, 7, 14]),
+        cap = np.full((3, 8), K.pick(rng, [pc, r["sky"]], 50, among=[r["lip"], 12, 15, 5, 7]),
                       np.uint8)
         cap[2] = K.near(rng, int(cap[0, 0]), 20, 90)
         hero = K.pick(rng, [r["sky"], r["sky2"], r["far"], r["mid"], pc], 90, among=K.HEROES)
@@ -80,6 +80,23 @@ class Glide(ArcadeGame):
             ground=top, pillar=pillar, cap=cap, flyer=flyer, gravity=g,
             flap=float(np.sqrt(2 * g * rise)), dive=2 * g, pace=int(rng.choice([1, 1, 2])),
             gap=gap, spacing=int(rng.integers(36, 56)), hud=Hud(rng, r))
+
+    def classic_theme(self) -> World:
+        """A blue sky over green hills, grey stone pillars, a yellow bird."""
+        from games import pixelart
+
+        rng = np.random.default_rng(0)
+        top, _ = K.ground_tiles(rng, {"ground": 10, "ground2": 6, "lip": 7, "style": "meadow"})
+        pillar = K.tile(rng, "bricks", 11, 12)
+        cap = np.full((3, 8), 12, np.uint8)
+        cap[2] = 11
+        g, gap = 0.25, 24
+        return World(
+            sky=3, sky2=4, split=40, layers=[("hills", 8, 0.5, 14, 6, 60)], ground=top,
+            pillar=pillar, cap=cap,
+            flyer=pixelart.make("flyer", rng, 14, 13, eye=0, outline=None, design=1),
+            gravity=g, flap=float(np.sqrt(2 * g * 0.45 * gap)), dive=2 * g, pace=1, gap=gap,
+            spacing=44, hud=Hud.classic())
 
     # --- the pillars ------------------------------------------------------------------
 

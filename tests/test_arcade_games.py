@@ -60,7 +60,7 @@ def test_the_bot_plays_and_scores(name):
     for seed in range(4):
         g = e.make(seed, "random")
         bot = e.bot(np.random.default_rng(seed))
-        for _ in range(400):
+        for _ in range(1000):  # Ascent and Dungeon score slowly: gems, rooms
             if g.done:
                 break
             g.step(e.bot_key(bot, g), render=False)
@@ -188,3 +188,50 @@ def test_colours_come_from_a_real_art_direction():
         for base, detail in (("floor", "floor2"), ("ground", "ground2"), ("liquid", "liquid2")):
             assert K._DIST[r[base], r[detail]] <= 110  # detail is a shade, not a contrast
         assert K.distinct(r["hero"], r["sky"], 60) and K.distinct(r["hero"], r["floor"], 60)
+
+
+def _same_theme(a, b) -> bool:
+    import dataclasses
+
+    def eq(x, y):
+        if isinstance(x, np.ndarray):
+            return np.array_equal(x, y)
+        if isinstance(x, (list, tuple)):
+            return len(x) == len(y) and all(eq(p, q) for p, q in zip(x, y, strict=True))
+        if isinstance(x, dict):
+            return x.keys() == y.keys() and all(eq(x[k], y[k]) for k in x)
+        if dataclasses.is_dataclass(x) or hasattr(x, "__dict__"):
+            return eq(vars(x), vars(y))
+        return x == y
+
+    return eq(a, b)
+
+
+@pytest.mark.parametrize("name", ARCADE)
+def test_the_classic_look_is_the_default_and_the_same_in_every_world(name):
+    """Every game opens on a hand-made look (first in `looks`, so the launcher starts
+    there); only the layout changes with the seed."""
+    e = GAMES[name]
+    assert e.looks[0] == "classic"
+    a, b = e.make(1, "classic"), e.make(2, "classic")
+    assert _same_theme(a.theme, b.theme)
+    if name != "glide":  # glide's first pillar starts off screen
+        assert not np.array_equal(a.render(), b.render())
+
+
+def test_some_random_worlds_get_the_classic_look():
+    e = GAMES["dungeon"]
+    classic = e.make(0, "classic").theme
+    share = np.mean([_same_theme(e.make(s, "random").theme, classic) for s in range(200)])
+    assert 0.03 < share < 0.2
+
+
+def test_detail_is_a_natural_shade():
+    """Detail picked as any colour at the right distance put red specks on brown rock;
+    it comes from each colour's own shades now."""
+    from games import theme as K
+
+    rng = np.random.default_rng(0)
+    for c in range(16):
+        for _ in range(20):
+            assert K.near(rng, c, 20, 100) in K.SHADES[c]

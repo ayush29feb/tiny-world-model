@@ -73,7 +73,7 @@ class SkyRaid(ArcadeGame):
         land = K.calm(rng, r["floor"], r["floor2"])
         sea_c = r["liquid"] if r["liquid"] != r["floor"] else 2
         sea = K.liquid(rng, sea_c, r["liquid2"])
-        shore_c = K.pick(rng, [r["floor"], sea_c], 50, among=[5, 6, 12, 4, 10, 15])
+        shore_c = K.pick(rng, [r["floor"], sea_c], 50, among=[5, 6, 12])
         shore = K.calm(rng, shore_c, K.near(rng, shore_c, 20, 70))
         props = []
         for kind in rng.choice(list(r["props"]), 2, replace=len(r["props"]) < 2):
@@ -108,6 +108,34 @@ class SkyRaid(ArcadeGame):
             cooldown=int(rng.integers(4, 9)), wave_chance=float(rng.uniform(0.15, 0.4)),
             turret_chance=float(rng.uniform(0.01, 0.05)),
             enemy_shot_speed=float(rng.uniform(1.0, 2.0)), hud=Hud(rng, r))
+
+    def classic_theme(self) -> World:
+        """Green islands in a blue sea, a white fighter, grey raiders."""
+        from games import pixelart
+
+        rng = np.random.default_rng(0)
+        land = K.tile(rng, "plain", 7, 8)
+        sea = K.tile(rng, "waves", 2, 3)
+        shore = K.tile(rng, "plain", 5, 6)
+        props = []
+        for kind in ("tree", "bush"):
+            p = K.prop(rng, kind, 9, 8, 10)
+            spr = land.copy()
+            top = p[-8:] if len(p) >= 8 else np.concatenate(
+                [np.full((8 - len(p), 8), TRANSPARENT, np.uint8), p])
+            spr[top != TRANSPARENT] = top[top != TRANSPARENT]
+            props.append(spr)
+        bunker = K.bunker(rng, 11, 13, 14)
+        return World(
+            atlas=np.stack([sea, shore, land, *props]).astype(np.uint8), sea=0.45, scale=7.0,
+            scroll=1, ship=pixelart.make("ship", rng, 15, 13, eye=3, outline=None, design=0)[0],
+            enemies=[pixelart.make("raider", rng, 11, 0, eye=13, outline=None, design=i)[0]
+                     for i in range(3)],
+            turret=bunker["whole"], wreck=bunker["rubble"],
+            shot=np.array([[14], [14], [15]], np.uint8),
+            enemy_shot=np.full((2, 2), 13, np.uint8), cloud=-1, ship_speed=2, shot_speed=5,
+            cooldown=6, wave_chance=0.25, turret_chance=0.03, enemy_shot_speed=1.5,
+            hud=Hud.classic())
 
     # --- the map --------------------------------------------------------------------
 
