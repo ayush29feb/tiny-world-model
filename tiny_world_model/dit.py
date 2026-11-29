@@ -59,6 +59,13 @@ class DiTConfig:
     #   projections grow with d^2 while attention grows with d.
     attention: str = "full"
 
+    # How many distinct game actions the model is conditioned on. 0 is unconditional,
+    # which is what every checkpoint before this one was. The embedding table gets one
+    # row more than this: the null action, which stands in for frame 0 (nothing came
+    # before it) and for the sequences dropped during training so that
+    # classifier-free guidance has an unconditional branch to steer away from.
+    actions: int = 0
+
     @property
     def grid(self) -> tuple[int, int, int]:
         return self.patching.grid(self.frames, self.height, self.width)
@@ -315,6 +322,8 @@ class DiT(nn.Module):
                 self.register_buffer(f"{name}_cos", cos, persistent=False)
                 self.register_buffer(f"{name}_sin", sin, persistent=False)
         self.time = TimeEmbedding(c.dim)
+        if c.actions:
+            self.action_embed = nn.Embedding(c.actions + 1, c.dim)  # + 1 for the null
 
         self.blocks = nn.ModuleList(
             FactorizedBlock(c.dim, c.heads, c.mlp_ratio, c.grid)
@@ -334,6 +343,9 @@ class DiT(nn.Module):
             if isinstance(m, nn.Linear):
                 nn.init.xavier_uniform_(m.weight)
                 nn.init.zeros_(m.bias)
+            elif isinstance(m, nn.Embedding):
+                # Small, like the learned positions: these are added to the tokens.
+                nn.init.normal_(m.weight, std=0.02)
         # adaLN-Zero: every block starts as the identity and the output starts at
         # zero, which makes early training stable.
         for block in self.blocks:
@@ -349,14 +361,59 @@ class DiT(nn.Module):
         pos = self.pos_t[:, None, None] + self.pos_h[None, :, None] + self.pos_w[None, None, :]
         return pos.reshape(-1, self.config.dim)
 
-    def forward(self, tokens: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-        """tokens: (B, N, patch_dim) noisy clip; t: (B,) flow time. Returns velocity."""
+    def add_actions(self, x: torch.Tensor, actions: torch.Tensor | None) -> torch.Tensor:
+        """Add each frame's action to every token of that frame. x: (B, N, dim)."""
+        c = self.config
+        gt, gh, gw = c.grid
+        b = x.shape[0]
+        null = c.actions  # the extra row on the end of the table
+        if actions is None:
+            per_frame = torch.full((b, c.frames), null, device=x.device, dtype=torch.long)
+        else:
+            want = (b, c.frames - 1)
+            if tuple(actions.shape) != want:
+                raise ValueError(
+                    f"expected actions of shape {want}, got {tuple(actions.shape)}; "
+                    "actions[:, i] is what was pressed between frames i and i + 1"
+                )
+            # Only on CPU: `actions.min() < 0` on a CUDA tensor is a GPU -> CPU read,
+            # and the training loop is written not to have one. Out of range on a GPU
+            # surfaces as a device-side assert from the embedding instead.
+            if actions.device.type == "cpu" and (actions.min() < 0 or actions.max() > null):
+                raise ValueError(
+                    f"actions must be 0..{null}, got {int(actions.min())}..{int(actions.max())}"
+                )
+            # Frame f is what actions[f - 1] led to; frame 0 has nothing before it.
+            first = torch.full((b, 1), null, device=actions.device, dtype=torch.long)
+            per_frame = torch.cat([first, actions.long()], dim=1)
+        # One vector per tubelet, summed over the patch_t frames it covers, added to
+        # every token of that frame. Broadcast rather than expanded to (B, N, dim):
+        # materialising that would cost as much memory again as the tokens themselves.
+        e = self.action_embed(per_frame.to(x.device))
+        e = e.reshape(b, gt, c.patching.patch_t, c.dim).sum(dim=2).to(x.dtype)
+        return (x.reshape(b, gt, gh * gw, c.dim) + e[:, :, None, :]).reshape(b, -1, c.dim)
+
+    def forward(
+        self, tokens: torch.Tensor, t: torch.Tensor, actions: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        """tokens: (B, N, patch_dim) noisy clip; t: (B,) flow time. Returns velocity.
+
+        `actions` is (B, frames - 1) ints for a model built with `DiTConfig.actions`:
+        what was pressed between each pair of frames. None means the null action
+        everywhere -- the unconditional branch classifier-free guidance steers from.
+        """
         if tokens.shape[1] != self.config.num_tokens:
             raise ValueError(
                 f"expected {self.config.num_tokens} tokens, got {tokens.shape[1]}; "
                 "the model is built for one clip size (see DiTConfig)"
             )
         x = self.embed(tokens)
+        if self.config.actions:
+            x = self.add_actions(x, actions)
+        elif actions is not None:
+            raise ValueError(
+                "this model has no action conditioning; build it with DiTConfig(actions=N)"
+            )
         if self.use_learned:
             x = x + self.positions()
         # Cast the tables once here: the blocks would otherwise each re-cast them from

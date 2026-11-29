@@ -70,18 +70,40 @@ def _check_clip_shape(model: DiT, frames: torch.Tensor) -> None:
         )
 
 
-def _velocity_loss(model: DiT, x1: torch.Tensor, x0: torch.Tensor, t: torch.Tensor):
+def _velocity_loss(model: DiT, x1, x0, t, actions: torch.Tensor | None = None):
     xt = (1 - t[:, None, None]) * x0 + t[:, None, None] * x1
-    return F.mse_loss(model(xt, t), x1 - x0)
+    return F.mse_loss(model(xt, t, actions), x1 - x0)
+
+
+def drop_actions(
+    actions: torch.Tensor, p: float, null: int, generator: torch.Generator | None = None
+) -> torch.Tensor:
+    """Replace whole action sequences with the null action, each with probability p.
+
+    Whole sequences, not scattered actions: the unconditional branch that
+    classifier-free guidance steers away from has to be a model that saw no actions
+    at all, not one that saw most of them.
+    """
+    if p <= 0:
+        return actions
+    drop = torch.rand(actions.shape[0], device=actions.device, generator=generator) < p
+    return torch.where(drop[:, None], torch.full_like(actions, null), actions)
 
 
 def flow_matching_loss(
-    model: DiT, frames: torch.Tensor, schedule: Schedule = Schedule()
+    model: DiT,
+    frames: torch.Tensor,
+    actions: torch.Tensor | None = None,
+    schedule: Schedule = Schedule(),
+    action_dropout: float = 0.0,
 ) -> torch.Tensor:
     """Mean squared error between predicted and true velocity, at random noise levels.
 
     frames: (B, T, H, W) bool clips matching the model's DiTConfig. Dataset clips
     have one more frame than actions, so DinoClips(clip_len=31) gives 32 frames.
+    actions: (B, T - 1) ints for an action-conditioned model, else None.
+    `action_dropout` is the share of sequences replaced by the null action, which is
+    what later lets `sample` use classifier-free guidance.
 
     The value depends on `schedule`: noisier levels have a higher loss, so training
     losses under different schedules can't be compared. Use `validation_loss` for that.
@@ -90,7 +112,9 @@ def flow_matching_loss(
     x1 = patchify(to_signed(frames), model.config.patching)
     x0 = torch.randn_like(x1)
     t = schedule.sample(x1.shape[0], x1.device)
-    return _velocity_loss(model, x1, x0, t)
+    if actions is not None and action_dropout:
+        actions = drop_actions(actions, action_dropout, model.config.actions)
+    return _velocity_loss(model, x1, x0, t, actions)
 
 
 VALIDATION_TS = tuple((i + 0.5) / 8 for i in range(8))  # 0.0625 ... 0.9375, evenly spaced
@@ -98,7 +122,11 @@ VALIDATION_TS = tuple((i + 0.5) / 8 for i in range(8))  # 0.0625 ... 0.9375, eve
 
 @torch.no_grad()
 def validation_loss(
-    model: DiT, frames: torch.Tensor, noise: torch.Tensor, ts: tuple[float, ...] = VALIDATION_TS
+    model: DiT,
+    frames: torch.Tensor,
+    noise: torch.Tensor,
+    actions: torch.Tensor | None = None,
+    ts: tuple[float, ...] = VALIDATION_TS,
 ) -> float:
     """The velocity loss averaged over a fixed, evenly spaced set of noise levels.
 
@@ -111,7 +139,7 @@ def validation_loss(
     total = 0.0
     for t in ts:
         tt = torch.full((x1.shape[0],), t, device=x1.device)
-        total += _velocity_loss(model, x1, noise, tt).item()
+        total += _velocity_loss(model, x1, noise, tt, actions).item()
     return total / len(ts)
 
 
@@ -128,20 +156,34 @@ def sample(
     generator: torch.Generator | None = None,
     threshold: bool = True,
     shift: float = 3.0,
+    actions: torch.Tensor | None = None,
+    guidance: float = 1.0,
 ) -> torch.Tensor:
     """Generate clips from noise with Euler steps.
 
     `shift` should match training: it spends more of the steps at high noise, where
     the layout is decided. Returns (num_clips, T, H, W): bool pixels, or the raw
     +-1-ish values if `threshold` is False (useful for seeing how confident it is).
+
+    `actions` is (num_clips, T - 1) for an action-conditioned model. `guidance` above
+    1 is classifier-free guidance: each step is pushed away from what the model would
+    predict with no actions at all, which makes the actions count for more. It costs
+    a second forward pass per step.
     """
     c = model.config
     device = next(model.parameters()).device
     x = torch.randn(
         num_clips, c.num_tokens, c.patching.patch_dim, generator=generator, device=device
     )
+    if actions is not None and actions.shape[0] != num_clips:
+        raise ValueError(f"got {actions.shape[0]} action sequences for {num_clips} clips")
     times = sampling_times(steps, shift, device)
     for t, t_next in zip(times[:-1], times[1:], strict=True):
-        x = x + (t_next - t) * model(x, t.expand(num_clips))
+        tt = t.expand(num_clips)
+        v = model(x, tt, actions)
+        if guidance != 1.0 and actions is not None:
+            uncond = model(x, tt, None)
+            v = uncond + guidance * (v - uncond)
+        x = x + (t_next - t) * v
     clips = unpatchify(x, c.frames, c.height, c.width, c.patching)
     return to_bool(clips) if threshold else clips

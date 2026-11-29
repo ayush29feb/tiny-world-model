@@ -1,14 +1,16 @@
 """Tests for the tokenizer, the DiT and flow matching."""
 
 import itertools
+from dataclasses import replace
 
 import pytest
 
 torch = pytest.importorskip("torch")
 
 from games.dino import clip_stream  # noqa: E402
+from games.dino.game import Action  # noqa: E402
 from tiny_world_model.dit import DiT, DiTConfig  # noqa: E402
-from tiny_world_model.flow import flow_matching_loss, sample  # noqa: E402
+from tiny_world_model.flow import drop_actions, flow_matching_loss, sample  # noqa: E402
 from tiny_world_model.tokenizer import (  # noqa: E402
     Patching,
     patchify,
@@ -388,3 +390,124 @@ def test_factorized_attention_mixes_across_both_space_and_time():
 
     last_token_of_another_frame = config.num_tokens - 1
     assert moved[last_token_of_another_frame] > 0
+
+
+# --- action conditioning ----------------------------------------------------------
+
+TINY_ACTIONS = replace(TINY, actions=len(Action))
+
+
+def real_actions(n: int, frames: int) -> torch.Tensor:
+    clips = itertools.islice(clip_stream(seed=0, clip_len=frames - 1, num_bots=8), n)
+    return torch.stack([torch.from_numpy(c.actions) for c in clips])
+
+
+def woken(config: DiTConfig = TINY_ACTIONS) -> DiT:
+    """A model whose output is not identically zero.
+
+    adaLN-Zero starts every block as the identity and the output layer at zero, so a
+    fresh model returns zeros whatever it is conditioned on, and every test of
+    "did this change the answer?" would pass for the wrong reason.
+    """
+    torch.manual_seed(0)
+    model = DiT(config)
+    torch.nn.init.normal_(model.out.weight, std=0.1)
+    for block in model.blocks:
+        torch.nn.init.normal_(block.modulation[-1].weight, std=0.1)
+    return model
+
+
+def test_changing_one_action_changes_the_velocity():
+    model = woken()
+    x = torch.randn(2, TINY_ACTIONS.num_tokens, TINY_ACTIONS.patching.patch_dim)
+    t = torch.rand(2)
+    actions = torch.zeros(2, TINY_ACTIONS.frames - 1, dtype=torch.long)
+    jumped = actions.clone()
+    jumped[:, 1] = Action.JUMP
+    assert not torch.allclose(model(x, t, actions), model(x, t, jumped))
+
+
+def test_no_actions_means_the_null_action():
+    """`None` has to be exactly the unconditional branch, or guidance steers from
+    something the model was never trained on."""
+    model = woken()
+    x = torch.randn(2, TINY_ACTIONS.num_tokens, TINY_ACTIONS.patching.patch_dim)
+    t = torch.rand(2)
+    null = torch.full((2, TINY_ACTIONS.frames - 1), len(Action), dtype=torch.long)
+    assert torch.equal(model(x, t, None), model(x, t, null))
+
+
+def test_a_model_without_conditioning_refuses_actions():
+    x = torch.randn(1, TINY.num_tokens, TINY.patching.patch_dim)
+    with pytest.raises(ValueError, match="no action conditioning"):
+        DiT(TINY)(x, torch.rand(1), torch.zeros(1, TINY.frames - 1, dtype=torch.long))
+
+
+def test_actions_need_one_entry_per_gap_between_frames():
+    model = DiT(TINY_ACTIONS)
+    x = torch.randn(1, TINY_ACTIONS.num_tokens, TINY_ACTIONS.patching.patch_dim)
+    with pytest.raises(ValueError, match="expected actions of shape"):
+        model(x, torch.rand(1), torch.zeros(1, TINY_ACTIONS.frames, dtype=torch.long))
+
+
+def test_an_unknown_action_is_rejected():
+    model = DiT(TINY_ACTIONS)
+    x = torch.randn(1, TINY_ACTIONS.num_tokens, TINY_ACTIONS.patching.patch_dim)
+    too_big = torch.full((1, TINY_ACTIONS.frames - 1), len(Action) + 1, dtype=torch.long)
+    with pytest.raises(ValueError, match="actions must be"):
+        model(x, torch.rand(1), too_big)
+
+
+def test_action_dropout_replaces_whole_sequences_and_leaves_the_rest_alone():
+    actions = torch.randint(0, len(Action), (400, 8))
+    dropped = drop_actions(actions, 0.25, null=len(Action))
+    is_null = dropped.eq(len(Action))
+    # Every sequence is either entirely null or entirely untouched.
+    assert torch.equal(is_null.all(dim=1), is_null.any(dim=1))
+    assert torch.equal(dropped[~is_null.any(dim=1)], actions[~is_null.any(dim=1)])
+    assert 0.15 < is_null.all(dim=1).float().mean() < 0.35
+
+
+def test_no_dropout_leaves_actions_untouched():
+    actions = torch.randint(0, len(Action), (16, 8))
+    assert torch.equal(drop_actions(actions, 0.0, null=len(Action)), actions)
+
+
+def test_guidance_of_one_is_plain_conditional_sampling():
+    model = woken()
+    actions = real_actions(2, frames=TINY_ACTIONS.frames)
+    kwargs = dict(num_clips=2, steps=3, actions=actions, threshold=False)
+    plain = sample(model, generator=torch.Generator().manual_seed(0), **kwargs)
+    guided = sample(model, generator=torch.Generator().manual_seed(0), guidance=1.0, **kwargs)
+    assert torch.equal(plain, guided)
+
+
+def test_guidance_above_one_moves_away_from_the_unconditional_answer():
+    model = woken()
+    actions = real_actions(2, frames=TINY_ACTIONS.frames)
+    kwargs = dict(num_clips=2, steps=3, actions=actions, threshold=False)
+    plain = sample(model, generator=torch.Generator().manual_seed(0), **kwargs)
+    guided = sample(model, generator=torch.Generator().manual_seed(0), guidance=3.0, **kwargs)
+    assert not torch.allclose(plain, guided)
+
+
+def test_sampling_checks_it_has_one_action_sequence_per_clip():
+    with pytest.raises(ValueError, match="action sequences for"):
+        sample(DiT(TINY_ACTIONS), num_clips=4, steps=2, actions=real_actions(2, frames=4))
+
+
+def test_conditioning_costs_no_matmuls():
+    """An embedding lookup is a gather, so the TFLOPS figure stays honest."""
+    assert replace(TINY, actions=3).flops_per_clip() == TINY.flops_per_clip()
+
+
+def test_the_loss_and_gradients_reach_the_action_embedding():
+    """On a woken model: with adaLN-Zero's zero output layer nothing upstream of it
+    gets gradient at all, so a fresh model would pass this for the wrong reason."""
+    model = woken()
+    loss = flow_matching_loss(
+        model, real_clips(2, frames=4), real_actions(2, frames=4), action_dropout=0.0
+    )
+    loss.backward()
+    assert torch.isfinite(loss)
+    assert model.action_embed.weight.grad.abs().sum() > 0
