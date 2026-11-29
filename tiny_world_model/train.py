@@ -34,8 +34,6 @@ from pathlib import Path
 import torch
 from torch.utils.data import DataLoader
 
-from games.dino import clip_stream
-from games.dino.dataset import DinoClips
 from tiny_world_model.dit import DiT, DiTConfig
 from tiny_world_model.flow import Schedule, flow_matching_loss, sample, validation_loss
 
@@ -80,6 +78,9 @@ class TrainConfig:
     # comparable with every earlier run.
     random_keys: float = 0.0
 
+    # Which game's clips to train on: "dino" (48 x 128, black and white, 3 actions) or
+    # "explore" (64 x 96, 16 colours, 5 actions). The model must match; see GAMES.
+    game: str = "dino"
     data_seed: int = 0
     num_workers: int = 2
 
@@ -140,7 +141,60 @@ class PrintMonitor:
         )
 
     def on_samples(self, step: int, clips: torch.Tensor) -> None:
-        print(f"step {step:6d}  generated {len(clips)} clips", flush=True)
+        print(f"step {step:6d}  generated {len(clips)} clips  {describe_samples(clips)}",
+              flush=True)
+
+
+def describe_samples(clips) -> str:
+    """One line on whether samples look like data yet. Black and white: the share of
+    pixels on (real clips ~5%; ~50% is still noise). Colour: how many of the 16
+    colours appear, and how much of the picture the commonest one covers."""
+    clips = torch.as_tensor(clips)
+    if clips.dtype == torch.bool:
+        return f"pixels on {clips.float().mean():.1%} (real clips: about 5%; near 50% is noise)"
+    counts = torch.bincount(clips.flatten().long(), minlength=16)
+    return (f"{int((counts > 0).sum())} colours, commonest covers "
+            f"{counts.max() / counts.sum():.0%} (noise spreads evenly over all 16)")
+
+
+# What each game's clips are, which the model's shape has to match.
+GAMES = {
+    "dino": {"height": 48, "width": 128, "channels": 1, "actions": 3},
+    "explore": {"height": 64, "width": 96, "channels": 4, "actions": 5},
+}
+
+
+def check_game(cfg: TrainConfig) -> None:
+    """Refuse a model whose frame shape or actions don't fit the game's clips."""
+    if cfg.game not in GAMES:
+        raise ValueError(f"game must be one of {sorted(GAMES)}, got {cfg.game!r}")
+    want, m = GAMES[cfg.game], cfg.model
+    wrong = [f"{k}={getattr(m, k)} (the game needs {v})" for k, v in want.items()
+             if getattr(m, k) != v and not (k == "actions" and m.actions == 0)]
+    if wrong:
+        raise ValueError(f"model doesn't fit {cfg.game!r} clips: " + ", ".join(wrong))
+
+
+def game_dataset(cfg: TrainConfig, seed: int):
+    """The training stream for cfg.game. Clips have one more frame than actions."""
+    if cfg.game == "explore":
+        from games.explore.dataset import ExploreClips
+
+        return ExploreClips(seed=seed, clip_len=cfg.model.frames - 1, random_keys=cfg.random_keys)
+    from games.dino.dataset import DinoClips
+
+    return DinoClips(seed=seed, clip_len=cfg.model.frames - 1, random_keys=cfg.random_keys)
+
+
+def game_clips(cfg: TrainConfig, seed: int, n: int) -> list:
+    """The first `n` clips of cfg.game's stream for `seed`: fixed validation clips and
+    the keys the sample GIFs ask for. Dino's are bot-only; the explorer's are its
+    usual half-random mix (its data has no bot-only past to stay comparable with)."""
+    if cfg.game == "explore":
+        from games.explore.rollout import clip_stream
+    else:
+        from games.dino import clip_stream
+    return list(itertools.islice(clip_stream(seed, clip_len=cfg.model.frames - 1), n))
 
 
 def default_device() -> str:
@@ -457,9 +511,8 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
 
     # Clips have one more frame than actions; clip_len = frames - 1 gives the model's size.
     # Offsetting the seed by the resume step avoids replaying clips already trained on.
-    dataset = DinoClips(
-        seed=cfg.data_seed + start, clip_len=cfg.model.frames - 1, random_keys=cfg.random_keys
-    )
+    check_game(cfg)
+    dataset = game_dataset(cfg, cfg.data_seed + start)
     loader = DataLoader(
         dataset,
         batch_size=cfg.batch_size,
@@ -472,11 +525,7 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
     # A fixed validation set: clips from a different seed, and fixed noise to go with them.
     val_frames = val_noise = val_actions = None
     if cfg.val_every > 0:
-        clips = list(
-            itertools.islice(
-                clip_stream(cfg.val_seed, clip_len=cfg.model.frames - 1), cfg.val_clips
-            )
-        )
+        clips = game_clips(cfg, cfg.val_seed, cfg.val_clips)
         val_frames = torch.stack([torch.from_numpy(c.frames) for c in clips]).to(device)
         if cfg.model.actions:
             val_actions = torch.stack([torch.from_numpy(c.actions) for c in clips]).to(device)
@@ -491,9 +540,7 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
     # against the real clip that followed the same key presses.
     sample_actions = None
     if cfg.model.actions:
-        shown = itertools.islice(
-            clip_stream(cfg.val_seed, clip_len=cfg.model.frames - 1), cfg.sample_clips
-        )
+        shown = game_clips(cfg, cfg.val_seed, cfg.sample_clips)
         sample_actions = torch.stack([torch.from_numpy(c.actions) for c in shown]).to(device)
 
     # Compile a wrapper and keep `model` itself for checkpoints, so saved weights don't

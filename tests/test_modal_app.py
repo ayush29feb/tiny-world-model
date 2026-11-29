@@ -100,3 +100,9 @@ def test_context_prob_is_a_training_setting():
 def test_random_keys_is_a_training_setting():
     cfg = modal_app.build_config("run9", modal_app.build_overrides(random_keys=0.5))
     assert cfg.random_keys == 0.5
+
+
+def test_game_explore_sets_the_colour_frame_shape():
+    cfg = modal_app.build_config("run10", modal_app.build_overrides(game="explore", actions=5))
+    assert cfg.game == "explore"
+    assert (cfg.model.height, cfg.model.width, cfg.model.channels) == (64, 96, 4)

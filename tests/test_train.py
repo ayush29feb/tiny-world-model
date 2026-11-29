@@ -623,3 +623,35 @@ def test_training_reads_clips_with_random_keys():
     rec = Recorder()
     train(tiny_config(model=TINY_ACTIONS, random_keys=0.5, steps=2), monitor=rec)
     assert rec.logs and all(math.isfinite(m["loss"]) for _, m in rec.logs)
+
+
+# --- the explorer ----------------------------------------------------------------
+
+EXPLORE_TINY = DiTConfig(frames=8, height=64, width=96, channels=4, dim=32, depth=2, heads=2,
+                         causal=True, actions=5)
+
+
+def test_a_causal_colour_model_trains_on_the_explorer(tmp_path):
+    """The whole path for the explorer: its clips, colour tokens, actions, a clean
+    prefix, random keys, validation and colour sample GIFs."""
+    rec = Recorder()
+    cfg = tiny_config(model=EXPLORE_TINY, game="explore", context_prob=0.5, random_keys=0.5,
+                      steps=4, val_every=2, val_clips=2, checkpoint_dir=str(tmp_path))
+    train(cfg, monitor=rec)
+    assert rec.logs and all(math.isfinite(m["loss"]) for _, m in rec.logs)
+    assert any("val_loss" in m for _, m in rec.logs)
+    assert rec.samples and rec.samples[-1][1].dtype == torch.uint8
+    gif = clips_to_gif(rec.samples[-1][1])
+    assert gif[:3] == b"GIF"
+
+
+def test_a_model_that_does_not_fit_the_game_is_refused():
+    with pytest.raises(ValueError, match="height=48"):
+        train(tiny_config(game="explore", steps=1), monitor=Recorder())
+
+
+def test_samples_are_described_for_either_kind_of_frame():
+    from tiny_world_model.train import describe_samples
+
+    assert "pixels on" in describe_samples(torch.zeros(1, 2, 4, 4, dtype=torch.bool))
+    assert "colours" in describe_samples(torch.full((1, 2, 4, 4), 7, dtype=torch.uint8))

@@ -13,8 +13,12 @@ GAP = (210, 210, 210)
 
 
 def clips_to_gif(clips, cols: int = 4, scale: int = 2, fps: int = 15, pad: int = 4) -> bytes:
-    """clips: (N, T, H, W) bool (tensor or array) -> GIF bytes of an N-clip grid."""
-    clips = np.asarray(clips.cpu() if hasattr(clips, "cpu") else clips, dtype=bool)
+    """clips: (N, T, H, W) bool, or uint8 palette indices for a colour game (tensor or
+    array) -> GIF bytes of an N-clip grid."""
+    clips = np.asarray(clips.cpu() if hasattr(clips, "cpu") else clips)
+    colour = clips.dtype != bool
+    if colour:
+        from games.palette import to_rgb
     n, t, h, w = clips.shape
     rows = -(-n // cols)
     th, tw = h * scale, w * scale
@@ -28,7 +32,10 @@ def clips_to_gif(clips, cols: int = 4, scale: int = 2, fps: int = 15, pad: int =
         for i in range(n):
             r, c = divmod(i, cols)
             y, x = pad + r * (th + pad), pad + c * (tw + pad)
-            tile = np.where(clips[i, f][..., None], FOREGROUND, BACKGROUND).astype(np.uint8)
+            if colour:
+                tile = to_rgb(clips[i, f])
+            else:
+                tile = np.where(clips[i, f][..., None], FOREGROUND, BACKGROUND).astype(np.uint8)
             canvas[y : y + th, x : x + tw] = tile.repeat(scale, 0).repeat(scale, 1)
         frames.append(Image.fromarray(canvas))
 

@@ -67,6 +67,7 @@ def build_overrides(
     compile: bool = False,  # noqa: A002 - named after TrainConfig.compile
     num_workers: int = 2,
     config: str = "{}",
+    game: str = "dino",  # or "explore": also sets the model's frame size and colours
 ) -> dict:
     """TrainConfig settings from the command line: the flags, then `config` over them."""
     overrides: dict = {
@@ -92,6 +93,9 @@ def build_overrides(
             "actions": actions,
         },
     }
+    overrides["game"] = game
+    if game == "explore":  # 64 x 96, 16 colours as 4 binary planes
+        overrides["model"].update(height=64, width=96, channels=4)
     for key, value in json.loads(config).items():
         if isinstance(value, dict) and isinstance(overrides.get(key), dict):
             overrides[key].update(value)  # e.g. {"model": {"depth": 12}} keeps dim
@@ -133,13 +137,10 @@ class GifMonitor:
         from tiny_world_model.render import clips_to_gif
 
         path = self.run_dir / f"samples_{step:07d}.gif"
+        from tiny_world_model.train import describe_samples
+
         path.write_bytes(clips_to_gif(clips))
-        on = float(clips.float().mean())
-        print(
-            f"step {step:6d}  samples -> {path.name}  pixels on {on:.1%} "
-            "(real clips: about 5%; near 50% means still noise)",
-            flush=True,
-        )
+        print(f"step {step:6d}  samples -> {path.name}  {describe_samples(clips)}", flush=True)
         # Background commits happen every few seconds anyway; this one makes the GIF
         # show up in `modal volume ls` at a predictable point.
         volume.commit()
@@ -214,6 +215,10 @@ def main(
     compile: bool = False,  # noqa: A002
     num_workers: int = 2,
     config: str = "{}",
+    # "dino", or "explore" for the 16-colour explorer (sets the model to 64 x 96 with 4
+    # colour planes; pass --actions 5, and --num-workers 4 with --cpu 6: a new map per
+    # clip makes data ~2.5x dearer than dino's).
+    game: str = "dino",
 ) -> None:
     """Submit one training run and follow its log until it finishes."""
     overrides = build_overrides(
@@ -237,6 +242,7 @@ def main(
         compile=compile,
         num_workers=num_workers,
         config=config,
+        game=game,
     )
     print(f"submitting {run!r} on {gpu}: {json.dumps(overrides)}")
     result = run_training.with_options(
