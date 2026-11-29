@@ -297,6 +297,42 @@ GUNNER = GameSpec(
 )
 
 
+def _gunner_to_explore(key: int) -> int:
+    from games.gunner.game import LEFT, RIGHT, parts
+
+    move, jump, _ = parts(key)
+    return 3 if move == LEFT else 4 if move == RIGHT else 1 if jump else 0
+
+
+def _explore_to_gunner(key: int) -> int:
+    from games.gunner.game import LEFT, NONE, RIGHT, action
+
+    return {0: action(), 1: action(NONE, jump=True), 2: action(), 3: action(LEFT),
+            4: action(RIGHT)}[key]
+
+
+# How one game's keys read as another's, for prompting a model with a game it wasn't
+# trained on (the frames must be the same size).
+KEY_TRANSLATIONS = {("gunner", "explore"): _gunner_to_explore,
+                    ("explore", "gunner"): _explore_to_gunner}
+
+
+def borrowed_prompts(source: GameSpec, target: GameSpec) -> type:
+    """A prompt source giving `source`'s real frames with keys translated into
+    `target`'s, so a model can be started on a game it never saw."""
+    translate = KEY_TRANSLATIONS[(source.name, target.name)]
+
+    class Borrowed:
+        def __init__(self, rng: np.random.Generator) -> None:
+            self.inner = source.prompts(rng)
+
+        def next(self, clear: int = 0) -> tuple[np.ndarray, np.ndarray]:
+            frames, keys = self.inner.next(clear)
+            return frames, np.array([translate(int(k)) for k in keys], np.int64)
+
+    return Borrowed
+
+
 def game_for(model: DiT) -> GameSpec:
     """Which game a model plays, from its frame shape and how many keys it has."""
     c = model.config
@@ -691,7 +727,8 @@ def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int,
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Play a world model: dino or the explorer.")
+    parser = argparse.ArgumentParser(description="Play a world model: dino, the explorer or "
+                                                 "the run-and-gun.")
     parser.add_argument("checkpoint", nargs="?", default=None,
                         help="a checkpoint, exported weights or URL; default: the released weights")
     parser.add_argument("--record", type=Path, help="write <name>.gif and a timeline; no window")
@@ -707,6 +744,9 @@ def main() -> None:
     parser.add_argument("--scale", type=int, default=4, help="screen pixels per game pixel")
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--prompts", choices=("explore", "gunner"),
+                        help="start from another game's real frames (keys translated): "
+                             "e.g. an explorer model on the run-and-gun")
     args = parser.parse_args()
 
     model = load(args.checkpoint, args.device)
@@ -716,7 +756,14 @@ def main() -> None:
                              "python -m tiny_world_model.explore_eval")
         record(model, args.record, args.frames, args.steps, args.seed, args.keys, args.scale)
     else:
-        interactive(model, args.steps, args.scale, args.fps, args.seed)
+        spec = game_for(model)
+        if args.prompts and args.prompts != spec.name:
+            source = {"explore": EXPLORE, "gunner": GUNNER}[args.prompts]
+            if (source.name, spec.name) not in KEY_TRANSLATIONS:
+                raise SystemExit(f"can't prompt a {spec.name} model with {source.name} frames")
+            spec = dataclasses.replace(spec, prompts=borrowed_prompts(source, spec),
+                                       name=f"{spec.name} model on {source.name} frames")
+        interactive(model, args.steps, args.scale, args.fps, args.seed, spec)
 
 
 if __name__ == "__main__":

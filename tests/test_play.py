@@ -60,3 +60,16 @@ def test_the_explorer_gets_its_own_keys_prompts_and_colours():
     assert frames.shape == (8, 64, 96) and frames.dtype == np.uint8 and actions.shape == (7,)
     rgb = picture(frames[-1], [(4, False)], "note", scale=2, spec=EXPLORE)
     assert rgb.shape == (64 * 2 + 12 * 2, 96 * 2, 3)
+
+
+def test_a_model_can_be_prompted_with_another_games_frames():
+    """The explorer model on run-and-gun frames: the keys must land in its 5."""
+    import numpy as np
+
+    from tiny_world_model.play import EXPLORE, GUNNER, borrowed_prompts
+
+    frames, keys = borrowed_prompts(GUNNER, EXPLORE)(np.random.default_rng(0)).next()
+    assert frames.shape == (8, 64, 96) and keys.shape == (7,)
+    assert keys.min() >= 0 and keys.max() < len(EXPLORE.keys)
+    frames, keys = borrowed_prompts(EXPLORE, GUNNER)(np.random.default_rng(0)).next()
+    assert keys.max() < len(GUNNER.keys)
