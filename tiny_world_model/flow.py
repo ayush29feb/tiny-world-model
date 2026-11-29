@@ -28,7 +28,7 @@ import torch
 import torch.nn.functional as F
 
 from tiny_world_model.dit import DiT
-from tiny_world_model.tokenizer import patchify, to_bool, to_signed, unpatchify
+from tiny_world_model.tokenizer import decode, encode, unpatchify
 
 
 def shift_t(t: torch.Tensor, shift: float) -> torch.Tensor:
@@ -149,7 +149,7 @@ def flow_matching_loss(
     losses under different schedules can't be compared. Use `validation_loss` for that.
     """
     _check_clip_shape(model, frames)
-    x1 = patchify(to_signed(frames), model.config.patching)
+    x1 = encode(frames, model.config.patching, model.config.channels)
     x0 = torch.randn_like(x1)
     t = schedule.sample(x1.shape[0], x1.device)
     if actions is not None and action_dropout:
@@ -182,14 +182,14 @@ def validation_loss(
 
     With the same `frames` and `noise` every time, this is deterministic and does not
     depend on the training schedule, so it compares checkpoints and runs fairly.
-    `noise` must have the shape of patchify(frames): (B, num_tokens, patch_dim).
+    `noise` must have the shape of the tokens: (B, num_tokens, config.token_dim).
 
     `context` > 0 scores the rollout setting instead: the first `context`
     tubelet-frames of every clip are clean and the loss is over the rest. Only
     compare scores taken at the same `context`.
     """
     _check_clip_shape(model, frames)
-    x1 = patchify(to_signed(frames), model.config.patching)
+    x1 = encode(frames, model.config.patching, model.config.channels)
     b = x1.shape[0]
     prefix = torch.full((b,), context, device=x1.device) if context else None
     total = 0.0
@@ -262,7 +262,7 @@ def sample(
     c = model.config
     device = next(model.parameters()).device
     x = torch.randn(
-        num_clips, c.num_tokens, c.patching.patch_dim, generator=generator, device=device
+        num_clips, c.num_tokens, c.token_dim, generator=generator, device=device
     )
     if actions is not None and actions.shape[0] != num_clips:
         raise ValueError(f"got {actions.shape[0]} action sequences for {num_clips} clips")
@@ -274,8 +274,11 @@ def sample(
             uncond = model(x, tt, None)
             v = uncond + guidance * (v - uncond)
         x = x + (t_next - t) * v
-    clips = unpatchify(x, c.frames, c.height, c.width, c.patching)
-    return to_bool(clips) if threshold else clips
+    if threshold:
+        return decode(x, c.frames, c.height, c.width, c.patching, c.channels)
+    if c.channels != 1:
+        raise ValueError("threshold=False is only for black-and-white models")
+    return unpatchify(x, c.frames, c.height, c.width, c.patching)
 
 
 @torch.no_grad()
@@ -315,13 +318,13 @@ def rollout(
     b = prompt.shape[0]
     if actions is not None and actions.shape[0] != b:
         raise ValueError(f"got {actions.shape[0]} action sequences for {b} prompts")
-    x = patchify(to_signed(prompt.to(device)), c.patching)
+    x = encode(prompt.to(device), c.patching, c.channels)
     times = sampling_times(steps, shift, device)
     block = torch.arange(gt, device=device)
     for k in range(context, gt):
         start = k * hw
         x[:, start:] = torch.randn(
-            b, c.num_tokens - start, c.patching.patch_dim, generator=generator, device=device
+            b, c.num_tokens - start, c.token_dim, generator=generator, device=device
         )
         for t, t_next in zip(times[:-1], times[1:], strict=True):
             tb = torch.where(block < k, 1.0, t).expand(b, gt)
@@ -331,7 +334,7 @@ def rollout(
                 v = uncond + guidance * (v - uncond)
             x[:, start:] += (t_next - t) * v[:, start:]
         x[:, start : start + hw] = torch.where(x[:, start : start + hw] > 0, 1.0, -1.0)
-    return to_bool(unpatchify(x, c.frames, c.height, c.width, c.patching))
+    return decode(x, c.frames, c.height, c.width, c.patching, c.channels)
 
 
 class Stream:
@@ -389,7 +392,7 @@ class Stream:
         self.cache: list[tuple[torch.Tensor, torch.Tensor]] | None = None
         self.position = start
 
-        tokens = patchify(to_signed(prompt_frames.to(self.device)), c.patching)
+        tokens = encode(prompt_frames.to(self.device), c.patching, c.channels)
         per_frame = None
         if c.actions:
             null = torch.full((b, 1), c.actions, device=self.device, dtype=torch.long)
@@ -448,7 +451,7 @@ class Stream:
                     )
                 frame_actions = keys.to(self.device).long()
         x = torch.randn(
-            self.batch, self.hw, c.patching.patch_dim, generator=self.generator, device=self.device
+            self.batch, self.hw, c.token_dim, generator=self.generator, device=self.device
         )
         for t, t_next in zip(self.times[:-1], self.times[1:], strict=True):
             v, _ = self.model.forward_block(
@@ -457,7 +460,7 @@ class Stream:
             x = x + (t_next - t) * v
             yield
         x = torch.where(x > 0, 1.0, -1.0)
-        frames = to_bool(unpatchify(x, self.pt, c.height, c.width, c.patching))
+        frames = decode(x, self.pt, c.height, c.width, c.patching, c.channels)
         yield frames
         self._commit(x, frame_actions)
         return frames

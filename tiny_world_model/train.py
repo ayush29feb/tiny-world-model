@@ -308,6 +308,7 @@ _LEGACY_MODEL_SETTINGS = {
     "attention": "full",
     "actions": 0,
     "causal": False,
+    "channels": 1,
 }
 
 
@@ -481,7 +482,7 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
             val_actions = torch.stack([torch.from_numpy(c.actions) for c in clips]).to(device)
         gen = torch.Generator(device=device).manual_seed(cfg.val_seed)
         val_noise = torch.randn(
-            cfg.val_clips, cfg.model.num_tokens, cfg.model.patching.patch_dim,
+            cfg.val_clips, cfg.model.num_tokens, cfg.model.token_dim,
             generator=gen, device=device,
         )
 

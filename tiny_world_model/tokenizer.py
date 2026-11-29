@@ -76,3 +76,40 @@ def to_signed(frames: torch.Tensor) -> torch.Tensor:
 def to_bool(x: torch.Tensor) -> torch.Tensor:
     """Continuous model output -> bool pixels, thresholding at 0."""
     return x > 0
+
+
+def encode(
+    frames: torch.Tensor, patching: Patching = Patching(), channels: int = 1
+) -> torch.Tensor:
+    """Clips -> tokens of +-1 values, for any game.
+
+    channels=1: (B, T, H, W) bool, as patchify(to_signed(frames)) always did.
+    channels=C > 1: (B, T, H, W) uint8 palette indices below 2**C. Each index becomes C
+    binary planes (bit c of the index), so flow matching still works on +-1 values and
+    thresholding always gives a valid colour. A token holds its tubelet's C planes one
+    after another: (B, N, C * patch_dim). Lossless: decode(encode(x)) == x.
+    """
+    if channels == 1:
+        return patchify(to_signed(frames), patching)
+    b, t, h, w = frames.shape
+    bits = torch.arange(channels, device=frames.device)
+    planes = (frames.long()[:, None] >> bits[None, :, None, None, None]) & 1  # (B, C, T, H, W)
+    tokens = patchify(to_signed(planes.bool()).reshape(b * channels, t, h, w), patching)
+    n, d = tokens.shape[1], tokens.shape[2]
+    return tokens.reshape(b, channels, n, d).permute(0, 2, 1, 3).reshape(b, n, channels * d)
+
+
+def decode(
+    tokens: torch.Tensor, frames: int, height: int, width: int,
+    patching: Patching = Patching(), channels: int = 1,
+) -> torch.Tensor:
+    """Tokens -> clips: bool for channels=1, uint8 palette indices otherwise. Each value
+    is thresholded at 0, so noisy or generated tokens decode to valid frames."""
+    if channels == 1:
+        return to_bool(unpatchify(tokens, frames, height, width, patching))
+    b, n, _ = tokens.shape
+    planes = tokens.reshape(b, n, channels, -1).permute(0, 2, 1, 3).reshape(b * channels, n, -1)
+    bits = to_bool(unpatchify(planes, frames, height, width, patching))
+    bits = bits.reshape(b, channels, frames, height, width).long()
+    weights = (1 << torch.arange(channels, device=tokens.device))[None, :, None, None, None]
+    return (bits * weights).sum(dim=1).to(torch.uint8)

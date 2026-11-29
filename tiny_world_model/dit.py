@@ -72,6 +72,11 @@ class DiTConfig:
     # other. The unit generated at a time is the tubelet-frame, not the frame.
     causal: bool = False
 
+    # Binary planes per pixel: 1 for black-and-white games (frames are bool), 4 for
+    # 16-colour games (frames are palette indices, split into 4 bits). A token holds
+    # `channels * patching.patch_dim` values; only the input and output layers grow.
+    channels: int = 1
+
     # How many distinct game actions the model is conditioned on. 0 is unconditional,
     # which is what every checkpoint before this one was. The embedding table gets one
     # row more than this: the null action, which stands in for frame 0 (nothing came
@@ -82,6 +87,11 @@ class DiTConfig:
     @property
     def grid(self) -> tuple[int, int, int]:
         return self.patching.grid(self.frames, self.height, self.width)
+
+    @property
+    def token_dim(self) -> int:
+        """Values per token: every binary plane of one tubelet."""
+        return self.channels * self.patching.patch_dim
 
     @property
     def num_tokens(self) -> int:
@@ -117,7 +127,7 @@ class DiTConfig:
         # Once per clip, not per token (gt times with per-tubelet-frame times: still
         # negligible, and not counted).
         adaln = 2 * d * modulations * d
-        ends = 2 * 2 * n * self.patching.patch_dim * d  # embed in, project out
+        ends = 2 * 2 * n * self.token_dim * d  # embed in, project out
         conditioning = 2 * TIME_FREQUENCIES * d + 2 * d * d + 2 * d * 2 * d
         forward = self.depth * (projections + attention + adaln) + ends + conditioning
         return forward * (3 if backward else 1)
@@ -415,7 +425,7 @@ class DiT(nn.Module):
         self.use_rope = c.positions in ("rope", "both")
         self.use_learned = c.positions in ("learned", "both")
 
-        self.embed = nn.Linear(c.patching.patch_dim, c.dim)  # 128 values -> dim
+        self.embed = nn.Linear(c.token_dim, c.dim)  # 128 values (512 in colour) -> dim
         if self.use_learned:
             # Learned separately for time, row and column, then added to the tokens.
             self.pos_t = nn.Parameter(torch.randn(gt, c.dim) * 0.02)
@@ -453,7 +463,7 @@ class DiT(nn.Module):
 
         self.final_norm = nn.LayerNorm(c.dim, elementwise_affine=False, eps=1e-6)
         self.final_modulation = nn.Sequential(nn.SiLU(), nn.Linear(c.dim, 2 * c.dim))
-        self.out = nn.Linear(c.dim, c.patching.patch_dim)  # dim -> 128 values
+        self.out = nn.Linear(c.dim, c.token_dim)  # dim -> 128 values (512 in colour)
 
         self._init_weights()
 

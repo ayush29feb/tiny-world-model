@@ -1,0 +1,62 @@
+"""Colour frames through the model: palette indices as binary planes."""
+
+import itertools
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from games.explore.game import Action  # noqa: E402
+from games.explore.rollout import clip_stream  # noqa: E402
+from tiny_world_model.dit import DiT, DiTConfig  # noqa: E402
+from tiny_world_model.flow import Stream, flow_matching_loss, sample  # noqa: E402
+from tiny_world_model.tokenizer import decode, encode, patchify, to_signed  # noqa: E402
+
+COLOR = DiTConfig(frames=8, height=64, width=96, channels=4, dim=32, depth=2, heads=2,
+                  causal=True, actions=len(Action))
+
+
+def explore_clips(n, frames=8):
+    clips = list(itertools.islice(clip_stream(seed=0, clip_len=frames - 1, max_walk=60), n))
+    return (torch.stack([torch.from_numpy(c.frames) for c in clips]),
+            torch.stack([torch.from_numpy(c.actions) for c in clips]))
+
+
+def test_colour_frames_round_trip_exactly():
+    frames, _ = explore_clips(3, frames=32)
+    tokens = encode(frames, channels=4)
+    assert tokens.shape == (3, 16 * 8 * 12, 4 * 128)
+    assert set(tokens.unique().tolist()) == {-1.0, 1.0}
+    assert torch.equal(decode(tokens, 32, 64, 96, channels=4), frames)
+
+
+def test_every_palette_index_survives():
+    frames = torch.arange(16, dtype=torch.uint8).repeat(2 * 64 * 96 // 16).reshape(1, 2, 64, 96)
+    assert torch.equal(decode(encode(frames, channels=4), 2, 64, 96, channels=4), frames)
+
+
+def test_black_and_white_encoding_is_unchanged():
+    frames = torch.rand(2, 4, 48, 128) > 0.5
+    assert torch.equal(encode(frames), patchify(to_signed(frames)))
+
+
+def test_a_colour_model_trains_samples_and_streams():
+    torch.manual_seed(0)
+    model = DiT(COLOR)
+    assert model.embed.in_features == 512 and model.out.out_features == 512
+    frames, actions = explore_clips(2)
+    loss = flow_matching_loss(model, frames, actions, context_prob=0.5)
+    loss.backward()
+    assert torch.isfinite(loss)
+    clips = sample(model, 1, steps=2, actions=actions[:1])
+    assert clips.shape == (1, 8, 64, 96) and clips.dtype == torch.uint8 and clips.max() < 16
+    stream = Stream(model, frames[:1, :4], actions[:1, :3], steps=2,
+                    generator=torch.Generator().manual_seed(0))
+    block = stream.step(torch.full((1, 2), int(Action.RIGHT)))
+    assert block.shape == (1, 2, 64, 96) and block.dtype == torch.uint8
+
+
+def test_a_black_and_white_checkpoint_still_reads_as_one_channel():
+    from tiny_world_model.train import _LEGACY_MODEL_SETTINGS
+
+    assert _LEGACY_MODEL_SETTINGS["channels"] == 1

@@ -47,7 +47,7 @@ from torch import nn
 
 from tiny_world_model.dit import DiT, apply_rope, gate, modulate, rope_axis_dims, rope_tables
 from tiny_world_model.flow import sampling_times
-from tiny_world_model.tokenizer import patchify, to_bool, to_signed, unpatchify
+from tiny_world_model.tokenizer import decode, encode
 
 HIDDEN = -1e9  # bias for cache slots that hold nothing yet
 
@@ -112,7 +112,7 @@ def shapes(model: DiT) -> dict:
     return {
         "frames_per_block": c.patching.patch_t, "height": c.height, "width": c.width,
         "patch": [c.patching.patch_t, c.patching.patch_h, c.patching.patch_w],
-        "grid": [gt, gh, gw], "tokens": hw, "patch_dim": c.patching.patch_dim,
+        "grid": [gt, gh, gw], "tokens": hw, "patch_dim": c.token_dim, "channels": c.channels,
         "layers": c.depth, "heads": c.heads, "head_dim": head_dim,
         "cache_blocks": gt - 1, "cache_tokens": (gt - 1) * hw,
         "null_action": c.actions, "rope_theta": c.rope_theta,
@@ -222,7 +222,7 @@ class OnnxStream:
         self.times = sampling_times(steps, shift).numpy().astype(np.float32)
         self.rng = np.random.default_rng(seed)
         frames = torch.from_numpy(prompt_frames)[None]
-        tokens = patchify(to_signed(frames)).numpy().astype(np.float32)
+        tokens = encode(frames, channels=meta.get("channels", 1)).numpy().astype(np.float32)
         null = meta["null_action"]
         per_frame = np.concatenate([[null], prompt_actions]).astype(np.int64)
         pt, hw = meta["frames_per_block"], meta["tokens"]
@@ -267,8 +267,9 @@ class OnnxStream:
         self._commit(x_sign, frame_actions)
         x = x_sign
         s = self.s
-        frames = unpatchify(torch.from_numpy(x), s["frames_per_block"], s["height"], s["width"])
-        return to_bool(frames).numpy()[0]
+        frames = decode(torch.from_numpy(x), s["frames_per_block"], s["height"], s["width"],
+                        channels=s.get("channels", 1))
+        return frames.numpy()[0]
 
 
 def main() -> None:
