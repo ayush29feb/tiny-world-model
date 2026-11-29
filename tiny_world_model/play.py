@@ -1,7 +1,12 @@
 """Play the dino world model: the game as the model imagines it, driven by your keys.
 
-    python -m tiny_world_model.play CHECKPOINT                 # a window; you play
-    python -m tiny_world_model.play CHECKPOINT --record out    # scripted keys, no window
+    python -m tiny_world_model.play                            # released weights, a window
+    python -m tiny_world_model.play CHECKPOINT                 # your own checkpoint
+    python -m tiny_world_model.play --record out               # scripted keys, no window
+
+With no CHECKPOINT it plays the released weights, downloaded once (29 MB) and checked
+against a pinned SHA-256 (`weights.RELEASED`). CHECKPOINT can be a training checkpoint,
+a file from `python -m tiny_world_model.weights`, or a URL.
 
 Space or Up jumps, Down ducks, R starts over from a new real prompt (as does Space
 after a crash), Esc or Q quits.
@@ -54,6 +59,7 @@ from games.dino.measure import (
 from tiny_world_model.dit import DiT, DiTConfig
 from tiny_world_model.flow import Stream
 from tiny_world_model.tokenizer import Patching
+from tiny_world_model.weights import resolve
 
 FOREGROUND = (83, 83, 83)
 BACKGROUND = (247, 247, 247)
@@ -73,9 +79,16 @@ FROZEN_BEFORE_RESTART = 16  # frames to keep showing GAME OVER before a new prom
 PASS_HEADROOM = 0.005
 
 
-def load(checkpoint: str | Path, device: str) -> DiT:
-    """The EMA weights of a training checkpoint, ready to roll out."""
-    state = torch.load(checkpoint, map_location="cpu", weights_only=False)
+def load(checkpoint: str | Path | None, device: str) -> DiT:
+    """The EMA weights, ready to roll out, in float32 whatever they were stored in.
+
+    `checkpoint`: a training checkpoint, an exported weights file, a URL, or None for
+    the released weights (see `weights.resolve`). Loaded with weights_only=True, so
+    the file can carry tensors and settings but not code.
+    """
+    if checkpoint is not None:
+        checkpoint = str(checkpoint)
+    state = torch.load(resolve(checkpoint), map_location="cpu", weights_only=True)
     settings = state["config"]["model"]
     config = DiTConfig(**{**settings, "patching": Patching(**settings["patching"])})
     if not (config.causal and config.actions):
@@ -485,13 +498,18 @@ def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int) -> None
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Play the dino world model.")
-    parser.add_argument("checkpoint")
+    parser.add_argument("checkpoint", nargs="?", default=None,
+                        help="a checkpoint, exported weights or URL; default: the released weights")
     parser.add_argument("--record", type=Path, help="write <name>.gif and a timeline; no window")
     parser.add_argument("--frames", type=int, default=600, help="frames to generate with --record")
     parser.add_argument("--keys", choices=("script", "bot"), default="script",
                         help="with --record: a fixed timetable, or a player watching the frames")
     parser.add_argument("--steps", type=int, default=4, help="sampling steps per two frames")
-    parser.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
+    default_device = (
+        "cuda" if torch.cuda.is_available()
+        else "mps" if torch.backends.mps.is_available() else "cpu"
+    )
+    parser.add_argument("--device", default=default_device)
     parser.add_argument("--scale", type=int, default=4, help="screen pixels per game pixel")
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--seed", type=int, default=0)

@@ -35,6 +35,7 @@ tiny_world_model/  the model (all torch)
   render.py        clips -> animated GIF grid
   notebook.py      LiveMonitor: live loss plot + generated clips in Colab/Jupyter
   play.py          play the model in a window, or record long rollouts with a key bar
+  weights.py       export playable weights; fetch the released ones (pinned SHA-256)
 notebooks/
   train_dino_dit.ipynb   Colab: clone, install, train with live display
 docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-world-model
@@ -427,6 +428,22 @@ which handicaps the causal one; a from-scratch causal run has not been measured.
 - The model itself answers a single 2-frame JUMP with a full jump, as the engine does:
   12/12 prompts, peaks 16-20 px, the same as holding it for 18 frames.
 
+### Released weights (`weights.py`, release `dino-v1`)
+
+- **What `play` downloads by default:** `weights.RELEASED`, the EMA weights of
+  `dino-dit256x12-causal-rk` step 5,000 in float16, 29 MB (a training checkpoint is
+  232 MB: weights, EMA and AdamW's two moments). Float16 changes nothing here: 8
+  rollouts of 32 frames from the same noise and keys were identical to float32, every
+  pixel. It is cached in `~/.cache/tiny-world-model` (or `$TINY_WORLD_MODEL_CACHE`),
+  written under a `.partial` name and renamed only after its SHA-256 matches.
+- **Everything loads with `torch.load(weights_only=True)`**, so a downloaded file can
+  carry tensors and settings but no code. Training checkpoints load that way too.
+- **Releasing new weights:** `python -m tiny_world_model.weights CKPT out.pt` (prints
+  the SHA-256), `gh release create <tag> out.pt`, then point `RELEASED` at the new
+  URL and hash. Never replace a file under an existing tag: the pinned hash would
+  refuse it, which is the point. A page can't fetch release files cross-origin, so
+  the browser version, if built, must serve weights from `docs/` instead.
+
 ### Long rollouts (`python -m tiny_world_model.play CKPT --record OUT`)
 
 Writes a GIF with a key bar under each frame (key held now; a tape of the last 128)
@@ -682,8 +699,8 @@ uv pip install -e ".[play,train,modal,notebook,dev]"
 pytest -q
 ruff check .
 python -m games.dino.play
-# artifacts/ is gitignored: modal volume get tiny-world-model runs/<run>/checkpoint_step<N>.pt artifacts/<run>/
-python -m tiny_world_model.play artifacts/dino-dit256x12-causal-rk/checkpoint_step5000.pt
+python -m tiny_world_model.play            # the released weights, downloaded once
+python -m tiny_world_model.play CKPT       # a training checkpoint or exported weights
 python -m tiny_world_model.play CKPT --record artifacts/rollouts/run --frames 1800 --keys bot
 ```
 

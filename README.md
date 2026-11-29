@@ -3,6 +3,24 @@
 Tiny pixel games whose every frame is a binary bitmap, so games can be recorded as
 frame sequences and used to train a world model.
 
+## Play the world model
+
+A diffusion transformer trained on this game generates it two frames at a time from
+the keys you press. On an M-series Mac it keeps the game's 30 fps; with an NVIDIA GPU
+it should too; on a CPU it runs, more slowly (not measured).
+
+```bash
+uv venv --python 3.13
+source .venv/bin/activate
+uv pip install -e ".[play,train]"
+python -m tiny_world_model.play
+```
+
+The first run downloads the weights (29 MB) from this repo's
+[releases](https://github.com/ayush29feb/tiny-world-model/releases) and checks them
+against a pinned SHA-256. Space or Up jumps, Down ducks, Space after a crash starts
+over. How it got here: [project site and notes](https://ayush29feb.github.io/tiny-world-model/).
+
 ## Dino runner
 
 A black-and-white version of Chrome's offline dino game. Jump rocks, duck or jump

@@ -204,9 +204,9 @@ uv pip install -e ".[play,train,modal,notebook,dev]"
 <span class="c"># play the real game</span>
 python -m games.dino.play
 
-<span class="c"># play the model (needs a trained checkpoint; see CLAUDE.md, "Modal")</span>
-python -m tiny_world_model.play artifacts/dino-dit256x12-causal-rk/checkpoint_step5000.pt</pre>
-    <p>Space or Up jumps, Down ducks, Space after a crash starts over. Checkpoints aren't in the repo; training runs on Colab (<code>notebooks/train_dino_dit.ipynb</code>) or on Modal (<code>modal_app.py</code>).</p>
+<span class="c"># play the model: downloads the weights (29 MB) on the first run</span>
+python -m tiny_world_model.play</pre>
+    <p>Space or Up jumps, Down ducks, Space after a crash starts over. The weights come from the <a href="https://github.com/ayush29feb/tiny-world-model/releases/tag/dino-v1">dino-v1 release</a> and are checked against a pinned SHA-256 before use. It keeps 30 fps on an M-series Mac. To train your own, use Colab (<code>notebooks/train_dino_dit.ipynb</code>) or Modal (<code>modal_app.py</code>).</p>
   </section>
 
   <section id="next">
