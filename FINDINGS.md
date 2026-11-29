@@ -508,3 +508,29 @@ commit(s).
 - **Lesson:** the benchmark found a whole mechanic the earlier per-pixel evaluation
   scored as fine. Small events need their own tests. With the shared core, a new
   game's benchmark is only its mechanics, readers and starts.
+
+### 34. Benchmark scores over training, and how noisy one score is (2026-11-29)
+- **What we did:** scored every checkpoint the runs kept (`docs/games/make.py --curves`
+  turns the results into the site's charts): the explorer model at 21k-30k (the
+  trainer keeps only the last 10 numbered checkpoints, so its early training is gone)
+  and the two-game model at 1k-12k on both benchmarks. Same scenarios and same sampling
+  noise for every checkpoint, ~100 s each on MPS. Then rescored three checkpoints with
+  two other noise seeds.
+- **Noise:** explorer model 30k: 111 / 116 / 119 of 176. Two-game 7k: 86 / 91 / 76 of
+  192 (controls right 160 / 171 / 151); 12k: 67 / 70 / 70. One score moves by up to 15
+  on sampling noise alone, mostly in the controls. Neighbouring checkpoints that differ
+  by less than ~10 are not different.
+- **Explorer model:** flat from 21k to 30k (100-111), cooldown included -- everything
+  it learns it has learned by 21k. Treasure is 0 at every checkpoint.
+- **Two-game model, explorer:** 9 (1k) -> 41 (2k) -> 65 (3k) -> ~85 (7k): walking, taps,
+  keys ignored mid-step, A/B all climb together. Then plans hold (98 -> 96) while
+  controls slip 161 -> 150 (seed means), inside the 7k noise: a hint of drift, not a
+  measured decline.
+- **Two-game model, run-and-gun:** running learned between 2k and 6k (15/16 by 7k);
+  every other mechanic 0 at all twelve checkpoints; total flat from 7k at 31/160.
+- **Lesson:** a benchmark score needs an error bar before a curve of them means
+  anything. 16 scenarios per mechanic and one noise seed resolve "learned / not
+  learned" (0 vs 15) but not a 5% drift; for that, average several seeds or add
+  scenarios. And keep early checkpoints: `keep_checkpoints` threw away the explorer
+  run's first 20k steps, the part of the curve that would show when each mechanic
+  appears.

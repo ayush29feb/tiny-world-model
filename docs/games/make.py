@@ -2,6 +2,7 @@
 
     python docs/games/make.py                     # every game: a clip and random worlds
     python docs/games/make.py --bench GUNNER_CKPT EXPLORE_CKPT   # + benchmark examples
+    python docs/games/make.py --curves            # scores over training, for the charts
 
 Game clips are the real engines in their classic look, played by their bots, entered
 the way training clips are (the registry's warmup). Benchmark examples are one
@@ -133,10 +134,58 @@ def bench_examples(gunner_ckpt: str, explore_ckpt: str) -> None:
                  OUT / f"{out}.gif")
 
 
+RUNS = {  # run folder under artifacts/bench-curves -> its name on the page
+    "explore-dit256x12-causal-x": "explorer model",
+    "mixed-dit256x12-causal": "two-game model",
+}
+
+
+CURVES_IN = Path("artifacts/bench-curves")
+CURVES_OUT = Path(__file__).resolve().parents[1] / "assets" / "bench_curves.js"
+
+
+def curves(root: Path = CURVES_IN, out: Path = CURVES_OUT) -> None:
+    """Every scored checkpoint (artifacts/bench-curves/<run>/step<N>-<set>.json, one
+    verdict per scenario) -> docs/assets/bench_curves.js for the charts: per set and
+    model, the share of scenarios passed, of plans right and of controls right, and
+    passes per mechanic, each as [step, value] points."""
+    import json
+    import re
+
+    data: dict = {}
+    for run, name in RUNS.items():
+        for f in sorted((root / run).glob("step*-*.json")):
+            step, bench_set = re.match(r"step(\d+)-(.+)\.json", f.name).groups()
+            step, rs = int(step), json.loads(f.read_text())
+            d = data.setdefault(bench_set, {}).setdefault(
+                name, {"total": [], "plan": [], "control": [], "mechanics": {}})
+            n = len(rs)
+            d["total"].append([step, round(sum(r["pass"] for r in rs) / n, 4)])
+            d["plan"].append([step, round(sum(r["plan"] for r in rs) / n, 4)])
+            d["control"].append([step, round(sum(r["control"] for r in rs) / n, 4)])
+            for m in dict.fromkeys(r["mechanic"] for r in rs):
+                d["mechanics"].setdefault(m, []).append(
+                    [step, sum(r["pass"] for r in rs if r["mechanic"] == m)])
+    for sets in data.values():
+        for d in sets.values():
+            for k in ("total", "plan", "control"):
+                d[k].sort()
+            for v in d["mechanics"].values():
+                v.sort()
+    out.write_text("// Benchmark scores of every saved checkpoint, made by docs/games/make.py "
+                   "--curves\n// from artifacts/bench-curves (tiny_world_model.bench on each)."
+                   "\nwindow.BENCH_CURVES = " + json.dumps(data) + ";\n")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--bench", nargs=2, metavar=("GUNNER_CKPT", "EXPLORE_CKPT"))
+    p.add_argument("--curves", action="store_true",
+                   help="only rebuild docs/assets/bench_curves.js from artifacts/bench-curves")
     a = p.parse_args()
+    if a.curves:
+        curves()
+        return
     OUT.mkdir(parents=True, exist_ok=True)
     for name in ORDER:
         clip(name, scale=2 if name == "dino" else 3)
