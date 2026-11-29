@@ -184,13 +184,38 @@ commit(s).
   now show the second row. **Lesson:** measure coverage before training; a mediocre
   bot leaves holes exactly where good players go.
 
-### 25. How long to train? (mixed run, in progress)
+### 25. How long to train? (mixed run `mixed-dit256x12-causal`, finished 2026-11-29)
 - Explorer from scratch: clean samples by step 2,000; validation 0.45 / 0.27 / 0.21 /
   0.153 at 2k / 5k / 10k / 30k. Dino's causal fine-tune: on-time jumps by 2,000.
 - The mixed run (both games, controller keys, 12k steps, ~$2): at step 6,000, rollouts
   from real starts stay in their own game and the run-and-gun player persists (at
   1,000 it vanished). Its *unprompted* sample GIFs sometimes blend the games -- from
   pure noise nothing tells it which game it's in. Prompted play is the right test.
+- **Finished:** EMA validation 1.17 / 0.76 / 0.52 / 0.44 / 0.403 at 1k / 2k / 5k / 9k /
+  12k, still falling in a straight line. The cooldown (9.6k-12k) gave only -8%
+  (0.437 -> 0.403), against -44% for dino's first cooldown: this model is under-trained,
+  not settled. ~240 clips/s on an A100, GPU busy often 0-60%: the run-and-gun's ~71
+  clips/s per core holds the data back.
+- **It doesn't confuse the games when prompted.** 4 run-and-gun prompts rolled 120
+  frames each: every frame stayed in the run-and-gun (no minimap, no explorer tiles).
+  What goes wrong is within the game: the hero vanishes for ~16 frames after running
+  off a ledge, enemies blink in and out, snow and ground textures wash out to flat
+  grey. Played in the window it looked "pretty corrupted". So a game-ID token would
+  fix the unprompted blends, which nobody plays, and not this.
+- **Trained before themes, so it only knows the classic looks.** The run started at
+  12:24; themes landed at 12:47 (`40f56b2`), and Modal ships the local code when the
+  container starts. Validation split by game, same 32 clips and noise as training:
+
+  | clips | all | explorer | run-and-gun |
+  |---|---|---|---|
+  | classic look (what it trained on) | **0.400** | 0.362 | 0.438 |
+  | today's stream (random looks, 9 in 10) | 9.63 | 11.21 | 8.06 |
+
+  The classic number reproduces the run's own 0.403, so the export and the clips are
+  right; the 24x is the new looks. **Lesson:** a validation loss is only comparable
+  while the data generator is frozen. Pin the code a run used (log the commit) and
+  re-check old checkpoints when the generator changes; any run from now on trains on
+  themed worlds, a much wider distribution, and will need more steps than this one.
 
 ### 26. Parametric art direction (`40f56b2`, `5ee144a`)
 - Every world draws its look from its seed: colour roles with contrast rules, 12
