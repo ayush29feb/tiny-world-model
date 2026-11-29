@@ -10,7 +10,10 @@ disk. Training runs on Colab GPUs (`notebooks/train_dino_dit.ipynb`) or on Modal
 **Keep the site current too.** `docs/` is served by GitHub Pages from `main`. After a
 session that changes what the model can do, update "Where it stands" and add a dated
 entry to the progress log in `docs/index.html`; a long story gets its own notes page
-under `docs/`. Pages are static: plain HTML, no build step (`docs/.nojekyll`).
+under `docs/`. Pages are static: plain HTML, no build step (`docs/.nojekyll`). The one exception is
+`docs/code/`, whose code excerpts are pulled from the source by `python docs/code/build.py`:
+rerun it after changing a function the walkthrough quotes, and edit `template.html`, not
+`index.html`. New runs' losses go in `docs/assets/losses.js` for the charts.
 
 **Keep this file current.** When the game, the data format or the data mix changes,
 update the relevant section here: shapes, dtypes, measured numbers and gotchas.
@@ -52,6 +55,8 @@ docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-worl
   index.html       landing page: where things stand, a dated progress log, notes
   session-notes/   learning notes on the dino work (action conditioning to real time)
   explore-notes/   learning notes on the explorer: the game, colour tokens, data prediction
+  code/            code walkthrough; index.html is built by build.py from template.html
+  assets/          losses.js (every run's losses) and lossplot.js (the charts)
   play/            the dino model in the browser (index.html) and its ONNX files (model/)
   explore/         the explorer model in the browser, the same way
 modal_app.py       submit a training run to a GPU on Modal (the other way to train)
@@ -182,10 +187,14 @@ Local A/B, same small model and batches on MPS:
 - **Dino stays on velocity**: its tokens are 128 values, narrower than the model.
   `modal_app.py --game explore` sets `predict="data"`; checkpoints without the key
   count as `"velocity"`.
-- **A data model's validation loss can't be compared with a velocity model's.** The
-  velocity it returns divides by `1 - t`, so the t = 0.9375 level is weighted ~256x
-  and dominates the mean (the run below ends at 0.154 EMA, against ~0.016 for dino).
-  Compare data models with each other, and score rollouts against the engine.
+- **Both are scored on the same velocity error, so explorer runs can be compared --
+  but look at it per level.** At step 30k (EMA, t = 0.0625 ... 0.9375):
+  velocity 0.62 0.55 0.55 0.55 0.55 0.55 0.56 0.62 (mean 0.568: a floor at every
+  level, near the 0.498 the unseen half of the noise predicts); data 0.088 0.029
+  0.019 0.017 0.022 0.038 0.102 0.910 (mean 0.153). The data model's velocity divides
+  by `1 - t`, so its cleanest level is weighted ~256x and is 74% of its mean: the
+  average mostly measures nearly-clean frames, a poor guide to sample quality, and
+  not comparable with dino's 0.0135. Score rollouts against the engine.
 
 **Run `explore-dit256x12-causal-x`:** from scratch, `--game explore --causal --actions 5
 --context-prob 0.5 --random-keys 0.5 --action-dropout 0.1`, width 256 x 12, batch 64,

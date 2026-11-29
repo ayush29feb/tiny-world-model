@@ -1,0 +1,834 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>How the Code Works · tiny-world-model</title>
+<meta name="description" content="A walkthrough of the tiny-world-model code: the games, the data, the tokens, the diffusion transformer, flow matching, the KV cache, training and the browser player.">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Silkscreen&display=swap">
+<style>
+/* What the artifact host adds around the page, so this copy opens the same from disk. */
+:root { color-scheme: light; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+body { margin: 0; font-size: 14px; }
+img { max-width: 100%; }
+[hidden] { display: none !important; }
+.codefile { font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); margin-bottom: -0.6rem; display: flex; justify-content: space-between; gap: 1rem; }
+pre.code { margin: 0; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 0.85rem 1rem; overflow-x: auto; font-family: var(--font-mono); font-size: 0.8rem; line-height: 1.55; tab-size: 4; }
+pre.code .c { color: var(--muted); }
+.math { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 0.4rem 1rem; overflow-x: auto; }
+.katex { font-size: 1.06em; }
+.katex-display { margin: 0.6em 0; }
+.diagram text { font-family: var(--font-body); }
+.diagram .mono { font-family: var(--font-mono); }
+table.files td:first-child { font-family: var(--font-mono); font-size: 0.85rem; white-space: nowrap; }
+.dim { color: var(--muted); }
+</style>
+<style>
+/* Layout: a reading column beside a sticky chapter rail; chapters run in the order the
+   work happened; figures sit in a "screen" frame that keeps the game's own colours. */
+:root {
+  --bg: #f4f4f1;
+  --surface: #ffffff;
+  --ink: #262624;
+  --ink-2: #57564f;
+  --muted: #84827a;
+  --rule: #dcdbd3;
+  --accent: #237447;
+  --accent-mark: #2e9455;
+  --accent-soft: rgba(46, 148, 85, 0.12);
+  --duck: #3f6fd1;
+  --warn: #a8501f;
+  --warn-soft: rgba(196, 98, 40, 0.10);
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --grid: #e6e5de;
+  --screen: #f7f7f7;
+  --screen-ink: #535353;
+  --font-pixel: "Silkscreen", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --step--1: 0.84rem;
+  --step-0: 1rem;
+  --step-1: 1.2rem;
+  --step-2: 1.55rem;
+  --step-3: 2.1rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+    --rule: #32322e; --accent: #5cc98d; --accent-mark: #4cbb7e; --accent-soft: rgba(76, 187, 126, 0.14);
+    --duck: #7397ea; --warn: #e58a55; --warn-soft: rgba(229, 138, 85, 0.12);
+    --series-1: #3987e5; --series-2: #d95926; --grid: #2a2a27;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+  --rule: #32322e; --accent: #5cc98d; --accent-mark: #4cbb7e; --accent-soft: rgba(76, 187, 126, 0.14);
+  --duck: #7397ea; --warn: #e58a55; --warn-soft: rgba(229, 138, 85, 0.12);
+  --series-1: #3987e5; --series-2: #d95926; --grid: #2a2a27;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: var(--step-0);
+  line-height: 1.62;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 4rem;
+}
+a { color: var(--accent); text-underline-offset: 3px; }
+a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+code, .mono { font-family: var(--font-mono); font-size: 0.9em; }
+code { background: var(--accent-soft); padding: 0.05em 0.35em; border-radius: 3px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.2; }
+p, li { max-width: 68ch; }
+.num { font-variant-numeric: tabular-nums; }
+
+.page {
+  max-width: 1120px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 2.5rem;
+}
+@media (min-width: 1000px) {
+  .page { grid-template-columns: 200px minmax(0, 1fr); gap: 3.5rem; }
+}
+
+/* Chapter rail */
+.rail { padding-top: 2rem; min-width: 0; }
+.rail nav { display: flex; flex-direction: column; gap: 0.15rem; }
+@media (min-width: 1000px) {
+  .rail nav { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 1.5rem); }
+}
+@media (max-width: 999px) {
+  .rail nav { flex-direction: row; flex-wrap: nowrap; gap: 0.35rem; overflow-x: auto; padding-bottom: 0.4rem; }
+  .rail nav a { flex: none; }
+  .rail .rail-title { display: none; }
+}
+.rail-title { font-family: var(--font-pixel); font-size: 0.75rem; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 0.6rem; }
+.rail a {
+  color: var(--ink-2); text-decoration: none; font-size: 0.9rem; padding: 0.3rem 0.6rem;
+  border-left: 2px solid transparent; display: flex; gap: 0.55rem; align-items: baseline;
+}
+.rail a .n { font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); min-width: 1.4em; }
+.rail a:hover { color: var(--ink); }
+.rail a.active { color: var(--ink); border-left-color: var(--accent-mark); background: var(--accent-soft); }
+@media (max-width: 999px) {
+  .rail a { border-left: none; border: 1px solid var(--rule); border-radius: 999px; padding: 0.15rem 0.7rem; font-size: 0.82rem; }
+  .rail a.active { border-color: var(--accent-mark); }
+}
+
+main { min-width: 0; display: flex; flex-direction: column; gap: 4.5rem; padding-top: 2rem; }
+section { display: flex; flex-direction: column; gap: 1.1rem; scroll-margin-top: calc(env(safe-area-inset-top, 0px) + 1rem); }
+.eyebrow { font-family: var(--font-pixel); font-size: 0.8rem; letter-spacing: 0.08em; color: var(--accent); text-transform: uppercase; }
+h2 { font-size: var(--step-3); font-weight: 600; letter-spacing: -0.015em; margin: 0; }
+h3 { font-size: var(--step-1); font-weight: 600; margin: 0.8rem 0 0; }
+.lead { font-size: var(--step-1); color: var(--ink-2); line-height: 1.5; margin: 0; }
+section p { margin: 0; }
+section ul, section ol { margin: 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: 0.4rem; }
+
+/* Hero */
+.hero { display: grid; grid-template-columns: 1fr; gap: 2rem; align-items: center; }
+@media (min-width: 760px) { .hero { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); } }
+.hero-text { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
+.wordmark { display: flex; align-items: flex-end; gap: 1rem; }
+.wordmark canvas { width: 66px; height: 72px; image-rendering: pixelated; flex: none; }
+h1 { font-family: var(--font-pixel); font-weight: 400; font-size: clamp(1.9rem, 5vw, 2.9rem); line-height: 1.05; margin: 0; letter-spacing: 0.01em; }
+.stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; margin-top: 0.5rem; }
+.stat { border-top: 2px solid var(--ink); padding-top: 0.5rem; display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
+.stat b { font-family: var(--font-mono); font-size: 1.35rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+.stat span { font-size: 0.85rem; color: var(--ink-2); line-height: 1.35; }
+
+/* Screen frame for game images */
+figure { margin: 0; display: flex; flex-direction: column; gap: 0.55rem; min-width: 0; }
+figcaption { font-size: 0.88rem; color: var(--ink-2); line-height: 1.5; max-width: 70ch; }
+.screen { background: var(--screen); border: 1px solid var(--rule); border-radius: 6px; padding: 10px; overflow-x: auto; }
+.screen img { display: block; max-width: 100%; height: auto; margin: 0 auto; image-rendering: pixelated; }
+.screen img.smooth { image-rendering: auto; }
+.screen-label { font-family: var(--font-pixel); font-size: 0.68rem; color: var(--screen-ink); letter-spacing: 0.06em; margin-bottom: 6px; }
+
+/* Journey */
+.journey { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.75rem; counter-reset: step; }
+.journey li { max-width: none; }
+.journey a {
+  display: flex; flex-direction: column; gap: 0.3rem; height: 100%;
+  text-decoration: none; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 6px; padding: 0.8rem 0.9rem;
+}
+.journey a:hover { border-color: var(--accent-mark); }
+.journey .step { font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); }
+.journey .t { font-weight: 600; }
+.journey .r { font-size: 0.85rem; color: var(--ink-2); line-height: 1.4; }
+.journey .k { font-family: var(--font-mono); font-size: 0.82rem; color: var(--accent); margin-top: auto; padding-top: 0.3rem; }
+
+/* Tables */
+.table-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; padding: 0.55rem 0.8rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font-weight: 600; color: var(--ink-2); font-size: 0.8rem; letter-spacing: 0.02em; }
+tr:last-child td { border-bottom: none; }
+td.v, th.v { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.good { color: var(--accent); font-weight: 500; }
+td.bad { color: var(--warn); font-weight: 500; }
+
+/* Callouts */
+.note { border: 1px solid var(--rule); background: var(--surface); border-radius: 6px; padding: 0.9rem 1rem; display: flex; flex-direction: column; gap: 0.45rem; }
+.note.lesson { border-color: var(--accent-mark); background: var(--accent-soft); }
+.note .label { font-family: var(--font-pixel); font-size: 0.7rem; letter-spacing: 0.08em; color: var(--accent); }
+details.mistake { border: 1px solid var(--rule); border-radius: 6px; background: var(--warn-soft); }
+details.mistake summary { cursor: pointer; padding: 0.7rem 1rem; font-weight: 500; list-style: none; display: flex; gap: 0.6rem; align-items: baseline; }
+details.mistake summary::-webkit-details-marker { display: none; }
+details.mistake summary::before { content: "+"; font-family: var(--font-mono); color: var(--warn); width: 1ch; }
+details.mistake[open] summary::before { content: "\2212"; }
+details.mistake summary .tag { font-family: var(--font-pixel); font-size: 0.68rem; color: var(--warn); letter-spacing: 0.06em; }
+details.mistake > div { padding: 0 1rem 0.9rem 2.2rem; display: flex; flex-direction: column; gap: 0.5rem; }
+
+/* Toggles */
+.toggle { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; background: var(--surface); flex-wrap: wrap; }
+.toggle button {
+  font: inherit; font-size: 0.85rem; border: 0; background: transparent; color: var(--ink-2);
+  padding: 0.4rem 0.8rem; cursor: pointer;
+}
+.toggle button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+
+/* Diagrams and charts */
+.diagram { color: var(--ink); background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 12px; overflow-x: auto; }
+.diagram svg { display: block; width: 100%; height: auto; min-width: 520px; }
+.chart { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 14px 14px 10px; position: relative; min-width: 0; overflow-x: auto; }
+.chart svg { min-width: 540px; }
+.chart h4 { margin: 0 0 0.2rem; font-size: 0.95rem; font-weight: 600; }
+.chart .sub { margin: 0 0 0.6rem; font-size: 0.82rem; color: var(--ink-2); }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart text { font-family: var(--font-body); }
+.legend { display: flex; flex-wrap: wrap; gap: 1rem; font-size: 0.8rem; color: var(--ink-2); margin-bottom: 0.4rem; }
+.legend span { display: inline-flex; align-items: center; gap: 0.4rem; }
+.legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.tip {
+  position: absolute; pointer-events: none; background: var(--ink); color: var(--bg);
+  font-size: 0.8rem; padding: 0.35rem 0.55rem; border-radius: 4px; white-space: nowrap;
+  transform: translate(-50%, calc(-100% - 10px)); z-index: 2;
+}
+.mask-readout { font-family: var(--font-mono); font-size: 0.85rem; color: var(--ink-2); min-height: 1.5em; }
+
+.grid-2 { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+@media (min-width: 760px) { .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--rule); padding-top: 1rem; }
+.codefile { font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); margin-bottom: -0.6rem; display: flex; justify-content: space-between; gap: 1rem; }
+pre.code { margin: 0; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 0.85rem 1rem; overflow-x: auto; font-family: var(--font-mono); font-size: 0.8rem; line-height: 1.55; tab-size: 4; }
+pre.code .c { color: var(--muted); }
+.math { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 0.4rem 1rem; overflow-x: auto; }
+.katex { font-size: 1.06em; }
+.katex-display { margin: 0.6em 0; }
+.diagram text { font-family: var(--font-body); }
+.diagram .mono { font-family: var(--font-mono); }
+table.files td:first-child { font-family: var(--font-mono); font-size: 0.85rem; white-space: nowrap; }
+.dim { color: var(--muted); }
+</style>
+<body>
+<div class="page">
+  <aside class="rail">
+    <nav aria-label="Chapters" id="rail">
+      <a href="../" style="font-family: var(--font-pixel); font-size: 0.78rem; margin-bottom: 0.6rem;">&larr; tiny-world-model</a>
+      <div class="rail-title">CHAPTERS</div>
+      <a href="#map"><span class="n">00</span>The map</a>
+      <a href="#games"><span class="n">01</span>Games</a>
+      <a href="#data"><span class="n">02</span>Data on the fly</a>
+      <a href="#tokens"><span class="n">03</span>Tokens</a>
+      <a href="#dit"><span class="n">04</span>The transformer</a>
+      <a href="#flow"><span class="n">05</span>Flow matching</a>
+      <a href="#stream"><span class="n">06</span>Generating</a>
+      <a href="#train"><span class="n">07</span>Training</a>
+      <a href="#play"><span class="n">08</span>The window</a>
+      <a href="#web"><span class="n">09</span>The browser</a>
+      <a href="#tests"><span class="n">10</span>Tests</a>
+      <a href="#files"><span class="n">A</span>Files</a>
+    </nav>
+  </aside>
+
+  <main>
+    <!-- 00 Map -->
+    <section id="map">
+      <span class="eyebrow">tiny-world-model · code walkthrough</span>
+      <h1>How the Code Works</h1>
+      <p class="lead">About 5,800 lines of Python in two halves. <code>games/</code> is pure numpy: the games and the bots that play them. <code>tiny_world_model/</code> is torch: one model, how it is trained, and three ways to run it. They meet in exactly one place, a PyTorch dataset that turns bot play into batches.</p>
+      <div class="stats">
+        <div class="stat"><b class="num">2</b><span>games, each a headless numpy engine that returns its next frame</span></div>
+        <div class="stat"><b class="num">1</b><span>model for both: a block-causal diffusion transformer, ~15M parameters</span></div>
+        <div class="stat"><b class="num">0</b><span>frames on disk: bots play inside the data loader</span></div>
+        <div class="stat"><b class="num">~235</b><span>tests, many pinning one implementation exactly to another</span></div>
+      </div>
+      <figure>
+        <div class="diagram">
+          <svg viewBox="0 0 760 340" role="img" aria-label="Data flows from the game engine through bots and the dataset into train.py, which uses the tokenizer, the transformer and the flow-matching loss to write a checkpoint. The checkpoint feeds the play window, the engine-scored evaluation, and the web export that the browser pages load.">
+            <defs><marker id="a0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+            <g fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="20" y="40" width="260" height="54" rx="5"/>
+              <rect x="20" y="130" width="260" height="54" rx="5"/>
+              <rect x="20" y="220" width="260" height="54" rx="5"/>
+              <rect x="350" y="40" width="190" height="144" rx="5" style="stroke: var(--accent-mark)"/>
+              <rect x="580" y="88" width="165" height="54" rx="5"/>
+              <rect x="350" y="232" width="122" height="54" rx="5"/>
+              <rect x="486" y="232" width="122" height="54" rx="5"/>
+              <rect x="622" y="232" width="123" height="54" rx="5"/>
+              <line x1="315" y1="16" x2="315" y2="330" stroke-dasharray="4 4" style="stroke: var(--muted)"/>
+              <line x1="150" y1="94" x2="150" y2="128" marker-end="url(#a0)"/>
+              <line x1="150" y1="184" x2="150" y2="218" marker-end="url(#a0)"/>
+              <polyline points="280,247 325,247 325,150 348,150" marker-end="url(#a0)"/>
+              <line x1="540" y1="115" x2="578" y2="115" marker-end="url(#a0)"/>
+              <polyline points="662,142 662,205 411,205 411,230" marker-end="url(#a0)"/>
+              <line x1="547" y1="205" x2="547" y2="230" marker-end="url(#a0)"/>
+              <line x1="683" y1="205" x2="683" y2="230" marker-end="url(#a0)"/>
+              <polyline points="280,67 300,67 300,300 547,300 547,288" stroke-dasharray="3 3" marker-end="url(#a0)" style="stroke: var(--muted)"/>
+            </g>
+            <g fill="currentColor" font-size="12.5" text-anchor="middle">
+              <text x="150" y="24" font-weight="600" style="fill: var(--muted)">games/ · numpy</text>
+              <text x="545" y="24" font-weight="600" style="fill: var(--muted)">tiny_world_model/ · torch</text>
+              <text x="150" y="63" font-weight="600">engine · game.py</text>
+              <text x="150" y="82" class="mono" font-size="11.5">step(key) → next frame</text>
+              <text x="150" y="153" font-weight="600">bots · rollout.py</text>
+              <text x="150" y="172" font-size="11.5">32-frame clips: frames + keys</text>
+              <text x="150" y="243" font-weight="600">dataset.py</text>
+              <text x="150" y="262" font-size="11.5">IterableDataset, in DataLoader workers</text>
+              <text x="445" y="66" font-weight="600" style="fill: var(--accent)">train.py</text>
+              <text x="445" y="96" font-size="11.5">tokenizer.py · clip ↔ tokens</text>
+              <text x="445" y="120" font-size="11.5">dit.py · the transformer</text>
+              <text x="445" y="144" font-size="11.5">flow.py · loss, samplers,</text>
+              <text x="445" y="161" font-size="11.5">Stream (the KV cache)</text>
+              <text x="662" y="111" font-weight="600">checkpoint.pt</text>
+              <text x="662" y="129" font-size="11.5">weights, EMA, optimizer</text>
+              <text x="411" y="255" font-weight="600">play.py</text>
+              <text x="411" y="273" font-size="11.5">a window, live keys</text>
+              <text x="547" y="255" font-weight="600">explore_eval.py</text>
+              <text x="547" y="273" font-size="11.5">model vs engine</text>
+              <text x="683" y="255" font-weight="600">web.py</text>
+              <text x="683" y="273" font-size="11.5">ONNX → docs/</text>
+              <text x="330" y="204" font-size="11" text-anchor="start" style="fill: var(--muted)">batches</text>
+              <text x="420" y="318" font-size="11" style="fill: var(--muted)">the engine is also the answer key</text>
+            </g>
+          </svg>
+        </div>
+        <figcaption>Everything left of the dashed line runs without torch, so the games can run anywhere, and the engine doubles as ground truth when scoring a model. Everything right of it is one model, used three ways.</figcaption>
+      </figure>
+      <p>The rest of this page follows a frame through that picture: from the engine, through the tokenizer and the transformer, into a loss, and back out as a frame you see in a window or a browser. Code excerpts are the real source (comments kept, docstrings dropped), taken at commit <code>[[SHA]]</code>.</p>
+    </section>
+
+    <!-- 01 Games -->
+    <section id="games">
+      <span class="eyebrow">01 · Games</span>
+      <h2>A game is a function from a key to a frame</h2>
+      <p class="lead">Each engine is a class whose <code>step(action)</code> advances one frame and returns it as a 2-D numpy array. Nothing else matters to the model, so the rules are strict.</p>
+      <ul>
+        <li><b>The frame is the whole state the model sees.</b> Dino's is 48 × 128 <code>bool</code>. The explorer's is 64 × 96 <code>uint8</code> palette indices 0–15. The score, text and minimap are drawn into it. Nothing that matters is kept off screen.</li>
+        <li><b>Deterministic from a seed.</b> All randomness goes through the game's own <code>np.random.Generator</code>. That is what lets a bot's game be copied and replayed with other keys.</li>
+        <li><b>Headless.</b> No pygame or torch in engine code. The <code>play.py</code> next to each engine is a separate window for humans.</li>
+        <li><b>Render and collide from the same placements,</b> so a collision always matches what is drawn. After game over, <code>step</code> returns the same frame forever.</li>
+      </ul>
+      <div class="codefile"><span>games/dino/game.py · DinoGame.step</span></div>
+      <pre class="code">{{dino_step}}</pre>
+      <p>The explorer breaks one rule on purpose. Its map is endless, so it can't come from a generator consumed in the order you walk. Each tile is instead a pure function of the seed and its coordinates, a 64-bit hash (splitmix64) fed into value noise:</p>
+      <div class="math">$$u(x, y) = \frac{\operatorname{mix}\big(x\,c_1 \oplus y\,c_2 \oplus \text{seed}\,c_3\big)}{2^{64}} \in [0, 1)$$</div>
+      <div class="codefile"><span>games/explore/game.py · _mix</span></div>
+      <pre class="code">{{explore_hash}}</pre>
+      <p>Since nothing is stored, walking back regenerates exactly what was there. The game's own generator only picks where you start. What you've explored and collected is the record, kept as a set; around the player it is cached in a 96 × 96-tile array window so a frame takes ~27 µs.</p>
+    </section>
+
+    <!-- 02 Data -->
+    <section id="data">
+      <span class="eyebrow">02 · Data on the fly</span>
+      <h2>Bots play inside the DataLoader</h2>
+      <p class="lead">Nothing is recorded. Each DataLoader worker runs its own pool of bots, and each sample is the next 32 frames from a randomly chosen one.</p>
+      <p><code>rollout.py</code> has the bots and a generator, <code>clip_stream</code>, that yields clips forever: <code>frames</code> (33 frames) and <code>actions</code> (the 32 keys between them), so <code>frames[t]</code> plus <code>actions[t]</code> gives <code>frames[t+1]</code>. The dataset is a thin wrapper, and its one subtle job is giving every worker a different seed:</p>
+      <div class="codefile"><span>games/dino/dataset.py · DinoClips.__iter__</span></div>
+      <pre class="code">{{dataset_iter}}</pre>
+      <p>Two settings decide what the model can learn from this stream:</p>
+      <ul>
+        <li><b><code>random_keys</code></b> is the share of clips whose keys ignore the screen. A bot presses JUMP <i>because</i> a rock is coming, so on bot data alone a model learns "rocks cause jumps" and jumps by itself. The random clips are played on a <code>deepcopy</code> of a bot's game, which sees the same obstacles, so the keys and the world come apart. Dino trains at 0.5. The explorer does the same with its own copy.</li>
+        <li><b>The validation set is the stream at another seed</b> (<code>seed=1</code>), always bot-only. <code>random_keys=0</code> draws nothing extra from the generator, and a test pins the default stream by hash, so every validation loss ever recorded stays comparable.</li>
+      </ul>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>A batch of 64</th><th class="v">Dino</th><th class="v">Explorer</th></tr></thead>
+          <tbody>
+            <tr><td><code>frames</code></td><td class="v">(64, 33, 48, 128) bool</td><td class="v">(64, 33, 64, 96) uint8</td></tr>
+            <tr><td><code>actions</code></td><td class="v">(64, 32) int64, 3 keys</td><td class="v">(64, 32) int64, 5 keys</td></tr>
+            <tr><td>Clips a second, one CPU core</td><td class="v">~1,400</td><td class="v">~159</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 03 Tokens -->
+    <section id="tokens">
+      <span class="eyebrow">03 · Tokens</span>
+      <h2>Tubelets: 2 frames × 8 rows × 8 columns</h2>
+      <p class="lead">There is no autoencoder. A clip is cut into small blocks of pixels and each block is a token. The cut is lossless, so a generated token is just pixels.</p>
+      <p>Pixels become \(\pm 1\), and a 32-frame clip of size \(H \times W\) is cut into a \(16 \times \tfrac{H}{8} \times \tfrac{W}{8}\) grid of tubelets, ordered time first, then rows, then columns. Token \(n = (\tau g_h + i)\,g_w + j\) holds</p>
+      <div class="math">$$z_n = \operatorname{vec}\, X\big[\,2\tau : 2\tau{+}2,\;\; 8i : 8i{+}8,\;\; 8j : 8j{+}8\,\big] \in \{-1, 1\}^{128}$$</div>
+      <figure>
+        <div class="diagram">
+          <svg viewBox="0 0 760 190" role="img" aria-label="Two consecutive 48 by 128 frames are cut into 8 by 8 squares; the same square in both frames forms one 128-value token. A clip is a 16 by 6 by 16 grid of them, 1,536 tokens, 96 per two-frame block.">
+            <defs>
+              <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+              <pattern id="grid16" width="16" height="16" patternUnits="userSpaceOnUse"><path d="M16 0H0V16" fill="none" stroke="currentColor" stroke-opacity="0.25" stroke-width="1"/></pattern>
+            </defs>
+            <rect x="34" y="44" width="256" height="96" fill="url(#grid16)" stroke="currentColor" stroke-opacity="0.5"/>
+            <rect x="24" y="34" width="256" height="96" fill="var(--surface)" stroke="currentColor"/>
+            <rect x="24" y="34" width="256" height="96" fill="url(#grid16)"/>
+            <rect x="104" y="66" width="16" height="16" style="fill: var(--accent-mark)"/>
+            <rect x="114" y="76" width="16" height="16" fill="none" style="stroke: var(--accent-mark)" stroke-width="1.5"/>
+            <g fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="350" y="58" width="170" height="54" rx="5" style="stroke: var(--accent-mark)"/>
+              <rect x="570" y="40" width="175" height="92" rx="5"/>
+              <line x1="132" y1="78" x2="348" y2="85" marker-end="url(#a1)"/>
+              <line x1="520" y1="85" x2="568" y2="85" marker-end="url(#a1)"/>
+            </g>
+            <g fill="currentColor" font-size="12" text-anchor="middle">
+              <text x="152" y="22">frames 2τ and 2τ+1 · 48 × 128 each</text>
+              <text x="152" y="162" font-size="11" style="fill: var(--muted)">a 6 × 16 grid of 8 × 8 squares</text>
+              <text x="435" y="81" font-weight="600" style="fill: var(--accent)">one token</text>
+              <text x="435" y="99">2 × 8 × 8 = 128 values</text>
+              <text x="657" y="62" font-weight="600">a 32-frame clip</text>
+              <text x="657" y="82">16 × 6 × 16 = 1,536 tokens</text>
+              <text x="657" y="100">96 per 2-frame block</text>
+              <text x="657" y="118">colour: × 4 planes = 512</text>
+            </g>
+          </svg>
+        </div>
+        <figcaption>The same 8 × 8 square in two consecutive frames is one token. Dino's 48 × 128 frame and the explorer's 64 × 96 both give 96 tokens per 2-frame block, which is why one model shape fits both.</figcaption>
+      </figure>
+      <div class="codefile"><span>tiny_world_model/tokenizer.py · patchify</span></div>
+      <pre class="code">{{patchify}}</pre>
+      <p>Colour goes in as bit planes. A palette index \(p \in \{0, \dots, 15\}\) becomes four \(\pm 1\) values, one per bit,</p>
+      <div class="math">$$x_c = 2\left(\left\lfloor p / 2^{c} \right\rfloor \bmod 2\right) - 1, \qquad c = 0, 1, 2, 3$$</div>
+      <p>and a token holds its tubelet's four planes one after another, 512 values. Thresholding each plane at 0 always gives a valid colour back, so generated frames never need rounding to a palette.</p>
+      <div class="codefile"><span>tiny_world_model/tokenizer.py · encode (after its docstring)</span></div>
+      <pre class="code">{{encode}}</pre>
+    </section>
+
+    <!-- 04 DiT -->
+    <section id="dit">
+      <span class="eyebrow">04 · The transformer</span>
+      <h2>A DiT with one time per 2-frame block</h2>
+      <p class="lead"><code>DiT</code> in <code>dit.py</code> is a diffusion transformer: a linear layer in, a stack of attention blocks conditioned on the flow time, a linear layer out. Four details make it a world model rather than a clip generator.</p>
+      <figure>
+        <div class="diagram">
+          <svg viewBox="0 0 760 470" role="img" aria-label="Noisy tokens are embedded, the keys pressed are added, and twelve blocks of modulated attention and MLP follow; the flow time t, embedded, sets each block's shift, scale and gate. A final modulated norm and linear layer give the velocity, or for the explorer the clean guess turned into velocity.">
+            <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+            <g fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="230" y="10" width="300" height="44" rx="5"/>
+              <rect x="230" y="82" width="300" height="44" rx="5"/>
+              <rect x="30" y="82" width="150" height="44" rx="5"/>
+              <rect x="210" y="156" width="340" height="196" rx="7" stroke-dasharray="5 4" style="stroke: var(--accent-mark)"/>
+              <rect x="235" y="176" width="290" height="32" rx="4"/>
+              <rect x="235" y="220" width="290" height="46" rx="4"/>
+              <rect x="235" y="278" width="290" height="58" rx="4"/>
+              <rect x="230" y="372" width="300" height="38" rx="5"/>
+              <rect x="230" y="426" width="300" height="38" rx="5"/>
+              <rect x="590" y="10" width="150" height="44" rx="5"/>
+              <rect x="590" y="82" width="150" height="44" rx="5"/>
+              <line x1="380" y1="54" x2="380" y2="80" marker-end="url(#a2)"/>
+              <line x1="180" y1="104" x2="228" y2="104" marker-end="url(#a2)"/>
+              <line x1="380" y1="126" x2="380" y2="174" marker-end="url(#a2)"/>
+              <line x1="380" y1="208" x2="380" y2="218" marker-end="url(#a2)"/>
+              <line x1="380" y1="266" x2="380" y2="276" marker-end="url(#a2)"/>
+              <line x1="380" y1="352" x2="380" y2="370" marker-end="url(#a2)"/>
+              <line x1="380" y1="410" x2="380" y2="424" marker-end="url(#a2)"/>
+              <line x1="665" y1="54" x2="665" y2="80" marker-end="url(#a2)"/>
+              <polyline points="665,126 665,254 552,254" marker-end="url(#a2)"/>
+              <polyline points="665,254 665,391 532,391" marker-end="url(#a2)"/>
+            </g>
+            <g fill="currentColor" font-size="12.5" text-anchor="middle">
+              <text x="380" y="30" font-weight="600">noisy tokens xₜ</text>
+              <text x="380" y="46" font-size="11.5" class="mono">(B, 1536, 128 or 512)</text>
+              <text x="380" y="101" font-weight="600">embed: Linear → 256</text>
+              <text x="380" y="117" font-size="11.5">plus the key embedding of each block</text>
+              <text x="105" y="101" font-weight="600">keys pressed</text>
+              <text x="105" y="117" font-size="11.5">E[a₂τ] + E[a₂τ₊₁]</text>
+              <text x="222" y="172" font-size="11.5" text-anchor="start" style="fill: var(--accent)">Block × 12</text>
+              <text x="380" y="197">LayerNorm, then scale (1 + γ₁) and shift β₁</text>
+              <text x="380" y="239">attention: RoPE, block-causal mask</text>
+              <text x="380" y="256" font-size="11" style="fill: var(--muted)">× gate g₁, add to the residual</text>
+              <text x="380" y="300">LayerNorm, (1 + γ₂), β₂, then the MLP (× 4 wide)</text>
+              <text x="380" y="320" font-size="11" style="fill: var(--muted)">× gate g₂, add to the residual</text>
+              <text x="380" y="396">final LayerNorm, modulated · Linear 256 → 128</text>
+              <text x="380" y="449" font-weight="600">velocity v · or clean x̂₁ → (x̂₁ − xₜ) / (1 − t)</text>
+              <text x="665" y="30" font-weight="600">flow time t</text>
+              <text x="665" y="46" font-size="11.5">one per 2-frame block</text>
+              <text x="665" y="101" font-weight="600">TimeEmbedding</text>
+              <text x="665" y="117" font-size="11.5">sinusoids → MLP</text>
+              <text x="690" y="240" font-size="11" text-anchor="start" style="fill: var(--muted)">β, γ, g</text>
+            </g>
+          </svg>
+        </div>
+        <figcaption>One forward pass. The token width is 128 for dino and 512 for the explorer; everything between the two linear layers is 256 wide in both.</figcaption>
+      </figure>
+      <div class="codefile"><span>tiny_world_model/dit.py · DiT.forward (excerpt)</span></div>
+      <pre class="code">{{dit_forward}}</pre>
+
+      <h3>1 · adaLN-Zero: the time steers every block</h3>
+      <p>The flow time is turned into a vector \(e_t\) (sinusoids of \(1000t\), then an MLP), and each block maps it to a shift, a scale and a gate for each of its two sub-layers:</p>
+      <div class="math">$$(\beta_1, \gamma_1, g_1, \beta_2, \gamma_2, g_2) = W\,\operatorname{SiLU}(e_t), \qquad h = x + g_1 \odot \operatorname{Attn}\!\big(\operatorname{LN}(x)\,(1+\gamma_1) + \beta_1\big)$$</div>
+      <p>\(W\) and the output layer start at zero, so an untrained block is the identity and an untrained model outputs exactly zero. That is the "Zero", and it keeps early training stable. Because \(t\) can be one value <i>per 2-frame block</i>, each block's 96 tokens are modulated by their own time. That is how rolling forward works: past blocks sit at \(t = 1\) next to a present one still noisy.</p>
+      <div class="codefile"><span>tiny_world_model/dit.py · Block.forward</span></div>
+      <pre class="code">{{block}}</pre>
+
+      <h3>2 · 3D RoPE: attention sees offsets, not positions</h3>
+      <p>Each head's 32 dimensions are split 12 / 10 / 10 between time, row and column. Pair \(i\) of an axis with \(d_a\) dimensions is rotated by an angle proportional to the token's position \(p_a\) on that axis:</p>
+      <div class="math">$$\omega_i = \theta^{-2i/d_a}, \quad \theta = 100, \qquad \begin{pmatrix} q'_{2i} \\ q'_{2i+1} \end{pmatrix} = \begin{pmatrix} \cos p_a\omega_i & -\sin p_a\omega_i \\ \sin p_a\omega_i & \cos p_a\omega_i \end{pmatrix} \begin{pmatrix} q_{2i} \\ q_{2i+1} \end{pmatrix}$$</div>
+      <p>Rotating queries and keys the same way makes \(q'^{\top} k'\) depend only on \(p_q - p_k\). That single fact is what lets the KV cache slide forward forever: block 40 of a long rollout attends to blocks 25–39 exactly as block 15 attends to 0–14. \(\theta = 100\) rather than the usual 10,000 because the grid is tiny (16 × 6 × 16), and 10,000 would leave most frequencies barely turning.</p>
+      <div class="codefile"><span>tiny_world_model/dit.py · apply_rope</span></div>
+      <pre class="code">{{rope}}</pre>
+
+      <h3>3 · The block-causal mask: no peeking at the future</h3>
+      <div class="grid-2">
+        <div style="display:flex; flex-direction:column; gap:0.8rem;">
+          <p>Token \(n\) in block \(\tau(n)\) may attend to token \(m\) only if \(m\)'s block is not later:</p>
+          <div class="math">$$M_{nm} = \big[\, \tau(m) \le \tau(n) \,\big]$$</div>
+          <p>Within a block, attention is unrestricted. Nothing else in the model mixes tokens (LayerNorm is per token, adaLN uses only time), so this mask is the whole causality guarantee. A test perturbs the last block and checks every earlier output is unchanged to the bit.</p>
+          <p>It's also what makes the keys matter. A bidirectional model can read a jump off the frames after it; a causal one has only the key. On dino, masking the future raised the gap between right and wrong keys from 1.9% to 16.4%.</p>
+        </div>
+        <figure>
+          <div class="diagram">
+            <svg id="mask-svg" viewBox="0 0 250 230" role="img" aria-label="A 16 by 16 grid of blocks, filled on and below the diagonal: each two-frame block attends to itself and every earlier one." style="min-width: 0"></svg>
+          </div>
+          <figcaption>Rows: the block asking (query). Columns: the block it may read (key). Each cell is 96 × 96 token pairs.</figcaption>
+        </figure>
+      </div>
+      <div class="codefile"><span>tiny_world_model/dit.py · block_causal_mask</span></div>
+      <pre class="code">{{mask}}</pre>
+
+      <h3>4 · Keys go in as embeddings</h3>
+      <p>A table of learned vectors, one per key plus a "no key" row, is added to the tokens. Block \(\tau\) gets the keys that produced its two frames, \(E[a_{2\tau}] + E[a_{2\tau+1}]\), added to all 96 of its tokens. Frame 0 has no key before it and gets the null row. Training drops a clip's keys 10% of the time (<code>action_dropout</code>), so the model also knows the unconditional world.</p>
+    </section>
+
+    <!-- 05 Flow -->
+    <section id="flow">
+      <span class="eyebrow">05 · Flow matching</span>
+      <h2>Learn the straight line from noise to a clip</h2>
+      <p class="lead">The model is trained by rectified flow: draw noise, draw a real clip, walk a straight line between them, and teach the model the direction of that line from any point on it.</p>
+      <div class="math">$$x_0 \sim \mathcal{N}(0, I), \qquad x_1 = \text{the clip as } \pm 1, \qquad x_t = (1-t)\,x_0 + t\,x_1, \qquad v = x_1 - x_0$$</div>
+      <div class="math">$$\mathcal{L}(\theta) = \mathbb{E}_{t,\,x_0,\,x_1}\Big[\, \big\lVert v_\theta(x_t, t, a) - (x_1 - x_0) \big\rVert^2 \,\Big]$$</div>
+      <p>\(t = 0\) is pure noise and \(t = 1\) is the clip. Which \(t\) values training sees matters a lot. Clips are large and redundant, so their layout is decided at high noise, and the schedule spends most steps there. It draws a logit-normal \(t\), then shifts the noise level \(s = 1 - t\) toward noise, as in SD3:</p>
+      <div class="math">$$t = \operatorname{sigmoid}(z),\; z \sim \mathcal{N}(0,1), \qquad s' = \frac{3s}{1 + 2s}$$</div>
+      <p>This puts the median at \(t = 0.25\) and 60% of steps below \(t = 0.3\).</p>
+      <div class="codefile"><span>tiny_world_model/flow.py · shift_t</span></div>
+      <pre class="code">{{shift}}</pre>
+      <h3>The clean prefix: training for rollout</h3>
+      <p>With <code>context_prob = 0.5</code>, half the clips are trained the way they will be used. The first \(c\) blocks (\(c\) uniform in 1–15) are clean, \(t_k = 1\), and only the rest is noised and scored:</p>
+      <div class="math">$$t_k = \begin{cases} 1 & k < c \\ t & k \ge c \end{cases} \qquad \mathcal{L} = \frac{1}{\lvert k \ge c \rvert} \sum_{k \ge c} \big\lVert v_\theta(x_t, \mathbf{t}, a)_k - (x_1 - x_0)_k \big\rVert^2$$</div>
+      <p>The clean blocks are left out of the loss on purpose. At \(t = 1\) the input holds no noise, so the target \(x_1 - x_0\) there is unpredictable and would only add a floor of 1.0. Independent noise per block (diffusion forcing) was considered and rejected: the shifted schedule puts only 0.05% of draws above \(t = 0.9\), so it would almost never show the model a clean past.</p>
+      <div class="codefile"><span>tiny_world_model/flow.py · _velocity_loss</span></div>
+      <pre class="code">{{vloss}}</pre>
+      <h3>Predicting the clean frame</h3>
+      <p>For the explorer, the network outputs a guess \(\hat x_1\) of the clean tokens and the model turns it into a velocity. Since \(x_t = (1-t)x_0 + t x_1\), the velocity is \((x_1 - x_t)/(1-t)\):</p>
+      <div class="math">$$v_\theta(x_t, t) = \frac{\hat{x}_1(x_t, t) - x_t}{\max(1 - t,\; 0.05)}$$</div>
+      <p>Everything downstream still sees velocity. The point is that \(x_t\), with all 512 of its noise values, reaches the output directly, instead of through a 256-wide input layer that can only see half of them. <a href="../explore-notes/#static">The explorer notes</a> tell that story.</p>
+      <div class="codefile"><span>tiny_world_model/dit.py · to_velocity</span></div>
+      <pre class="code">{{to_velocity}}</pre>
+      <p><b>Validation</b> uses the same loss on 32 fixed clips with fixed noise at 8 evenly spaced levels, \(t \in \{0.0625, 0.1875, \dots, 0.9375\}\). It is deterministic and doesn't depend on the training schedule, so it compares checkpoints fairly. The training loss does depend on the schedule, so runs are never compared by it.</p>
+    </section>
+
+    <!-- 06 Stream -->
+    <section id="stream">
+      <span class="eyebrow">06 · Generating</span>
+      <h2>Euler steps, then a KV cache</h2>
+      <p class="lead">Generating is integrating the learned velocity from noise to data. Three functions do it, each faster than the last and each tested against the one before.</p>
+      <div class="math">$$x \leftarrow x + (t_{k+1} - t_k)\, v_\theta(x, t_k), \qquad t_k = \operatorname{shift}(k / K), \quad k = 0, \dots, K-1$$</div>
+      <p>After the last step, each value is thresholded at 0, giving exact pixels.</p>
+      <ul>
+        <li><b><code>sample</code></b> generates a whole clip at once from noise (50 steps by default). It's used for the training GIFs.</li>
+        <li><b><code>rollout</code></b> generates block by block. Block \(k\) starts from noise with every earlier block clean at \(t = 1\). It is integrated, thresholded to exact \(\pm 1\), and becomes part of the past for block \(k+1\). With no cache, every step re-runs all 1,536 tokens: 860 ms per block on a Mac.</li>
+        <li><b><code>Stream</code></b> is the same arithmetic with a KV cache: ~50 ms a block.</li>
+      </ul>
+      <p>The cache is exact, not an approximation. A finished block sits at \(t = 1\) and, with causal attention, never sees anything after it, so its keys and values in every layer never change. They are computed once, by one extra pass at \(t = 1\), and reused. <code>DiT.forward_block</code> runs only the new block's 96 tokens against them.</p>
+      <figure>
+        <div class="diagram">
+          <svg viewBox="0 0 760 222" role="img" aria-label="A window of 16 slots: 15 hold the cached keys and values of finished blocks at t equals 1, one holds the new block being denoised. After four Euler passes the new block is thresholded, one pass at t equals 1 adds its keys and values to the cache, and the oldest block leaves.">
+            <defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+            <g id="slots"></g>
+            <g fill="none" stroke="currentColor" stroke-width="1.5">
+              <line x1="40" y1="122" x2="40" y2="150" marker-end="url(#a3)" style="stroke: var(--muted)"/>
+              <path d="M690 122 C 690 175, 600 175, 600 125" marker-end="url(#a3)" style="stroke: var(--series-2)"/>
+            </g>
+            <g fill="currentColor" font-size="12" text-anchor="middle">
+              <text x="340" y="30" font-weight="600">cache: 15 finished blocks, keys and values per layer, at t = 1</text>
+              <text x="712" y="30" font-weight="600" style="fill: var(--series-2)">new block</text>
+              <text x="40" y="168" font-size="11" style="fill: var(--muted)">oldest drops</text>
+              <text x="40" y="182" font-size="11" style="fill: var(--muted)">out</text>
+              <text x="744" y="196" font-size="11.5" text-anchor="end">4 Euler passes on its 96 tokens, threshold to ±1,</text>
+              <text x="744" y="212" font-size="11.5" text-anchor="end">then one pass at t = 1 adds it to the cache</text>
+              <text x="340" y="145" font-size="11.5" style="fill: var(--muted)">positions keep counting; RoPE makes a slid window look like a fresh clip</text>
+            </g>
+          </svg>
+        </div>
+        <figcaption>The window is the 16 blocks the model trained on. Each block of two frames costs 4 passes of 96 tokens plus one to cache it, instead of 20 passes of 1,536.</figcaption>
+      </figure>
+      <div class="codefile"><span>tiny_world_model/flow.py · Stream.work (after its setup)</span></div>
+      <pre class="code">{{work}}</pre>
+      <div class="codefile"><span>tiny_world_model/flow.py · Stream._commit</span></div>
+      <pre class="code">{{commit}}</pre>
+      <p><code>work</code> is a generator: it yields after each model pass, so a caller can draw frames in between, and it hands the finished frames out <i>before</i> the caching pass, so they reach the screen ~9 ms sooner. Four Euler steps turned out to behave exactly like 20 here, because the threshold hides the coarser sampling.</p>
+    </section>
+
+    <!-- 07 Train -->
+    <section id="train">
+      <span class="eyebrow">07 · Training</span>
+      <h2>One loop, written so the GPU never waits</h2>
+      <p class="lead"><code>train(cfg)</code> builds the dataset, model, EMA copy and optimizer from a <code>TrainConfig</code>, resumes from a checkpoint if one exists, then runs this:</p>
+      <div class="codefile"><span>tiny_world_model/train.py · train, the step</span></div>
+      <pre class="code">{{train_step}}</pre>
+      <p>There is no <code>.item()</code> or <code>print(loss)</code> in it. The running loss stays on the GPU and is read only when logging, so the CPU queues work ahead instead of waiting every step. The rest of the step's pieces:</p>
+      <ul>
+        <li><b>Warmup-stable-decay learning rate.</b> Linear warmup over 500 steps, flat at the peak \(\eta\) (1e-3), then linear down to \(0.1\eta\) over the last 20%:
+          <div class="math">$$\eta(s) = \begin{cases} \eta\,(s+1)/500 & s < 500 \\ \eta & s < s_c \\ \eta + (0.1\eta - \eta)\,\dfrac{s + 1 - s_c}{S - s_c} & \text{after} \end{cases}$$</div>
+          Chosen because a run can be extended: <code>checkpoint_before_cooldown.pt</code> is kept, so raising <code>steps</code> rewinds to it and cools down again at the new end.</li>
+        <li><b>An EMA of the weights, with a warmup.</b> Samples and validation come from \(\bar\theta\). The decay ramps up so the EMA doesn't sit on the untrained (zero-output) model for thousands of steps:
+          <div class="math">$$\bar\theta \leftarrow \bar\theta + (1 - \beta_n)(\theta - \bar\theta), \qquad \beta_n = \min\!\left(0.999,\; \frac{1+n}{10+n}\right)$$</div></li>
+        <li><b>Checkpoints</b> are written then renamed (a crash never leaves half a file). Numbered copies are kept, so a loss spike can be rewound. Resuming checks that the saved model settings match the config and refuses if they don't.</li>
+      </ul>
+      <div class="codefile"><span>tiny_world_model/train.py · ema_decay_at, _update_ema</span></div>
+      <pre class="code">{{ema}}</pre>
+      <p><code>modal_app.py</code> turns command-line flags into a <code>TrainConfig</code> and calls <code>train()</code> on a Modal GPU, with checkpoints on a volume. <code>--game explore</code> switches the dataset, the frame shape, the colour planes and the prediction target. The validation curves of every run are on the <a href="../#log">home page</a>.</p>
+    </section>
+
+    <!-- 08 Play -->
+    <section id="play">
+      <span class="eyebrow">08 · The window</span>
+      <h2>Make each block just in time</h2>
+      <p class="lead"><code>play.py</code> loads a checkpoint, reads which game it is from the model's config, and opens a pygame window. It runs in one thread.</p>
+      <figure>
+        <div class="diagram">
+          <svg id="timeline-svg" viewBox="0 0 760 200" role="img" aria-label="Frames go on screen every 33 ms, two per block. A new block starts just after the previous block's first frame goes up, reading the key held then; its five model passes run between frame deadlines and finish before its first frame is due."></svg>
+        </div>
+        <figcaption>At 30 fps a block of two frames is on screen for 67 ms, and making one takes ~50. Each block starts right after the previous block's first frame goes up, with the key held at that moment, and its passes fit between frame deadlines.</figcaption>
+      </figure>
+      <p>Two earlier versions failed in instructive ways. The first started every block as soon as the last one finished. That kept a clean 30 fps, but made frames piled up, so every key landed later the longer you played: 0.9 s behind after 15 s. The second used a worker thread, which the drawing loop woke every frame; it took 63 ms a block instead of 50. Taps are latched from key-down events, so a tap between two readings is never lost. The result: about 110 ms from a key to the dino visibly leaving the ground.</p>
+    </section>
+
+    <!-- 09 Web -->
+    <section id="web">
+      <span class="eyebrow">09 · The browser</span>
+      <h2>Two ONNX graphs and a fixed-size cache</h2>
+      <p class="lead"><code>web.py</code> exports the model so a static page can run it with ONNX Runtime Web on WebGPU. WebGPU wants fixed shapes, so the cache is always 15 blocks wide, and slots not filled yet are hidden with a bias.</p>
+      <div class="math">$$\operatorname{softmax}\!\left(\frac{q k_j^{\top}}{\sqrt{d}} + b_j\right), \qquad b_j = \begin{cases} -10^{9} & \text{slot } j \text{ empty} \\ 0 & \text{otherwise} \end{cases}$$</div>
+      <figure>
+        <div class="diagram">
+          <svg viewBox="0 0 760 230" role="img" aria-label="The page's loop calls model.onnx four times per block with the noisy block, time, step size, keys, RoPE tables, the cached keys and values and the bias; it returns the next x, its threshold, and the block's new keys and values. roll.onnx then drops the oldest cached block and appends the new one. Everything stays on the GPU except the finished frame.">
+            <defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+            <g fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="20" y="70" width="160" height="80" rx="5"/>
+              <rect x="270" y="20" width="220" height="110" rx="5" style="stroke: var(--accent-mark)"/>
+              <rect x="560" y="20" width="180" height="70" rx="5"/>
+              <rect x="560" y="150" width="180" height="60" rx="5"/>
+              <line x1="180" y1="90" x2="268" y2="70" marker-end="url(#a4)"/>
+              <line x1="268" y1="105" x2="182" y2="120" marker-end="url(#a4)"/>
+              <line x1="490" y1="60" x2="558" y2="55" marker-end="url(#a4)"/>
+              <polyline points="650,90 650,148" marker-end="url(#a4)"/>
+              <polyline points="560,180 380,180 380,132" marker-end="url(#a4)"/>
+              <polyline points="180,140 200,140 200,195 558,195" stroke-dasharray="3 3" marker-end="url(#a4)" style="stroke: var(--muted)"/>
+            </g>
+            <g fill="currentColor" font-size="12" text-anchor="middle">
+              <text x="100" y="98" font-weight="600">page loop (JS)</text>
+              <text x="100" y="116" font-size="11.5">per block: 4 steps</text>
+              <text x="100" y="132" font-size="11.5">+ draw 2 frames</text>
+              <text x="380" y="42" font-weight="600" style="fill: var(--accent)">model.onnx · one Euler step</text>
+              <text x="380" y="62" font-size="11" class="mono">in: x, t, dt, keys, cos, sin,</text>
+              <text x="380" y="78" font-size="11" class="mono">past_k, past_v, bias</text>
+              <text x="380" y="100" font-size="11" class="mono">out: x_next, x_sign,</text>
+              <text x="380" y="116" font-size="11" class="mono">new_k, new_v</text>
+              <text x="650" y="48" font-weight="600">new K, V</text>
+              <text x="650" y="66" font-size="11.5">from the pass at t = 1</text>
+              <text x="650" y="174" font-weight="600">roll.onnx</text>
+              <text x="650" y="192" font-size="11.5">drop oldest, append newest</text>
+              <text x="470" y="173" font-size="11" style="fill: var(--muted)">past K, V (stays on the GPU)</text>
+              <text x="225" y="70" font-size="11" style="fill: var(--muted)">x, t</text>
+              <text x="390" y="212" font-size="11" style="fill: var(--muted)">once the block is final, the page calls roll.onnx</text>
+              <text x="226" y="128" font-size="11" style="fill: var(--muted)">x_next</text>
+              <text x="100" y="168" font-size="11" style="fill: var(--muted)">reads back only the final</text>
+              <text x="100" y="182" font-size="11" style="fill: var(--muted)">x_sign, to draw it</text>
+            </g>
+          </svg>
+        </div>
+        <figcaption>Outputs are left on the GPU (<code>preferredOutputLocation: "gpu-buffer"</code>) and fed to the next call. Reading the velocity back every step instead cost 75 ms a block against 70.</figcaption>
+      </figure>
+      <div class="codefile"><span>tiny_world_model/web.py · BlockGraph.forward (the layer loop)</span></div>
+      <pre class="code">{{blockgraph}}</pre>
+      <div class="codefile"><span>tiny_world_model/web.py · RollGraph.forward</span></div>
+      <pre class="code">{{roll}}</pre>
+      <p><code>OnnxStream</code> in the same file is the page's JavaScript loop written in Python, against the same ONNX files. Tests check it gives exactly <code>Stream</code>'s frames, so the JavaScript only has to follow it. Weights are stored as float16 (30 MB) and cast back on load. Version matters: ONNX Runtime Web 1.22 computed this graph wrong on WebGPU and drew pure noise; 1.31.1 agrees with the CPU to ~1e-3.</p>
+    </section>
+
+    <!-- 10 Tests -->
+    <section id="tests">
+      <span class="eyebrow">10 · Tests</span>
+      <h2>Each fast path is pinned to a slow one</h2>
+      <p class="lead">About 235 tests run in a few minutes with no GPU and no pygame. The most useful ones don't check a value; they check that two implementations agree exactly.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Guarantee</th><th>How it's checked</th></tr></thead>
+          <tbody>
+            <tr><td>The mask is the whole causality</td><td>Change the last block's input: every earlier output is unchanged to the bit. The same check on a bidirectional model fails, so it can't pass vacuously.</td></tr>
+            <tr><td>The KV cache is exact</td><td><code>forward_block</code> matches the full model's velocity for that block to 1e-5, and a window slid to block 40 equals a fresh clip.</td></tr>
+            <tr><td>The browser computes what Python does</td><td><code>OnnxStream</code> returns exactly <code>Stream</code>'s frames over many blocks, past the window, for both games.</td></tr>
+            <tr><td>Tokens are lossless</td><td><code>decode(encode(x)) == x</code>, in black and white and in colour.</td></tr>
+            <tr><td>Validation stays comparable</td><td>The default dino stream is pinned by a hash, and every worker plays different games.</td></tr>
+            <tr><td>The explorer's world is stable</td><td>Walking away and back redraws every pixel, and a one-step reveal equals redrawing the whole square.</td></tr>
+            <tr><td>Training resumes safely</td><td>A resume refuses a checkpoint made by a different model, and extending a cooled-down run rewinds to before its cooldown.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- A Files -->
+    <section id="files">
+      <span class="eyebrow">A · Files</span>
+      <h2>Where everything is</h2>
+      <div class="table-wrap">
+        <table class="files">
+          <thead><tr><th>File</th><th class="v">Lines</th><th>What's in it</th></tr></thead>
+          <tbody>
+            <tr><td>games/bitmap.py</td><td class="v">91</td><td>Sprite parsing, blitting, pixel-perfect collision, the 3 × 5 font</td></tr>
+            <tr><td>games/palette.py</td><td class="v">79</td><td>The 16 colours, letter-art colour sprites, <code>to_rgb</code></td></tr>
+            <tr><td>games/dino/game.py</td><td class="v">221</td><td><code>DinoGame</code>, <code>Action</code>, <code>DinoConfig</code></td></tr>
+            <tr><td>games/dino/rollout.py</td><td class="v">202</td><td>Scripted bots, <code>clip_stream</code>, <code>random_keys</code></td></tr>
+            <tr><td>games/dino/measure.py</td><td class="v">111</td><td>Read altitude, score and GAME OVER back off a frame</td></tr>
+            <tr><td>games/explore/game.py</td><td class="v">448</td><td><code>ExploreGame</code>, <code>terrain</code>, <code>treasure</code>, the minimap</td></tr>
+            <tr><td>games/explore/bots.py</td><td class="v">119</td><td><code>Explorer</code> (treasure and fog by BFS), <code>Wanderer</code></td></tr>
+            <tr><td>games/*/dataset.py</td><td class="v">54–66</td><td>The IterableDatasets: the only torch in <code>games/</code></td></tr>
+            <tr><td>tiny_world_model/tokenizer.py</td><td class="v">115</td><td><code>patchify</code>, <code>encode</code> / <code>decode</code> with colour planes</td></tr>
+            <tr><td>tiny_world_model/dit.py</td><td class="v">665</td><td><code>DiTConfig</code>, RoPE, the mask, <code>Block</code>, <code>DiT</code>, <code>forward_block</code></td></tr>
+            <tr><td>tiny_world_model/flow.py</td><td class="v">466</td><td>Schedule, loss, validation, <code>sample</code>, <code>rollout</code>, <code>Stream</code></td></tr>
+            <tr><td>tiny_world_model/train.py</td><td class="v">654</td><td><code>TrainConfig</code>, <code>train()</code>, learning rate, EMA, checkpoints</td></tr>
+            <tr><td>tiny_world_model/play.py</td><td class="v">625</td><td>The window, prompts per game, long-rollout recordings</td></tr>
+            <tr><td>tiny_world_model/web.py</td><td class="v">343</td><td>ONNX export, prompts for the page, <code>OnnxStream</code></td></tr>
+            <tr><td>tiny_world_model/weights.py</td><td class="v">120</td><td>Float16 release weights, download with a pinned SHA-256</td></tr>
+            <tr><td>tiny_world_model/explore_eval.py</td><td class="v">147</td><td>Score explorer rollouts against the engine</td></tr>
+            <tr><td>modal_app.py</td><td class="v">257</td><td>Flags → <code>TrainConfig</code>, run on a Modal GPU</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>A good reading order: <code>games/dino/game.py</code>, then <code>tokenizer.py</code>, then <code>DiT.forward</code>, then <code>flow_matching_loss</code> and <code>Stream</code>. <code>CLAUDE.md</code> in the repo is the detailed manual: every shape, measured number and gotcha.</p>
+    </section>
+
+    <footer>Code excerpts are taken from the source at commit <code>[[SHA]]</code>. <a href="../">Home</a> · <a href="../session-notes/">Dino notes</a> · <a href="../explore-notes/">Explorer notes</a> · <a href="https://github.com/ayush29feb/tiny-world-model">GitHub</a></footer>
+  </main>
+</div>
+
+<script>
+(() => {
+  const NS = "http://www.w3.org/2000/svg";
+  const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const el = (tag, attrs, parent) => {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    parent.appendChild(e); return e;
+  };
+
+  function drawMask() {
+    const svg = document.getElementById("mask-svg"); svg.innerHTML = "";
+    const N = 16, c = 11, ox = 52, oy = 14;
+    for (let q = 0; q < N; q++) for (let k = 0; k < N; k++) {
+      el("rect", { x: ox + k * c, y: oy + q * c, width: c - 1, height: c - 1, rx: 1.5,
+        fill: k <= q ? css("--accent-mark") : css("--grid") }, svg);
+    }
+    const t = (x, y, s, a = "middle", r = 0) => {
+      const e = el("text", { x, y, "font-size": 11, "text-anchor": a, fill: css("--ink-2"),
+        ...(r ? { transform: `rotate(${r} ${x} ${y})` } : {}) }, svg); e.textContent = s;
+    };
+    t(ox + N * c / 2, oy + N * c + 18, "key block (what it may read)");
+    t(ox - 10, oy + N * c / 2, "query block", "middle", -90);
+    t(ox - 4, oy + 9, "0", "end"); t(ox - 4, oy + N * c - 2, "15", "end");
+  }
+
+  function drawSlots() {
+    const g = document.getElementById("slots"); g.innerHTML = "";
+    for (let k = 0; k < 16; k++) {
+      const x = 20 + k * 44, isNew = k === 15;
+      el("rect", { x, y: 50, width: 40, height: 70, rx: 4,
+        fill: isNew ? "none" : css("--accent-soft"),
+        stroke: isNew ? css("--series-2") : css("--accent-mark"), "stroke-width": 1.5,
+        ...(isNew ? { "stroke-dasharray": "4 3" } : {}) }, g);
+      const tx = el("text", { x: x + 20, y: 82, "font-size": 11, "text-anchor": "middle", fill: css("--ink") }, g);
+      tx.textContent = isNew ? "x_t" : "K, V";
+      const ty = el("text", { x: x + 20, y: 100, "font-size": 10, "text-anchor": "middle", fill: css("--muted") }, g);
+      ty.textContent = isNew ? "noisy" : "t = 1";
+    }
+  }
+
+  function drawTimeline() {
+    const svg = document.getElementById("timeline-svg"); svg.innerHTML = "";
+    const L = 110, msW = 4.6, x = (ms) => L + ms * msW;   // 0 .. 135 ms
+    const row = (y, label) => {
+      const e = el("text", { x: L - 12, y: y + 18, "font-size": 12, "text-anchor": "end", fill: css("--ink") }, svg); e.textContent = label;
+    };
+    row(24, "on screen"); row(84, "model");
+    // Frames: block k-1 (frames A, B), block k (frames C, D)
+    const frames = [[-33.3, "k−1 · 2nd"], [0, "k · 1st"], [33.3, "k · 2nd"], [66.7, "k+1 · 1st"], [100, "k+1 · 2nd"]];
+    for (const [t0, label] of frames) {
+      const a = Math.max(t0, 0), b = Math.min(t0 + 33.3, 133);
+      if (b <= a) continue;
+      const blockK1 = label.startsWith("k+1");
+      el("rect", { x: x(a), y: 24, width: (b - a) * msW - 2, height: 28, rx: 3,
+        fill: blockK1 ? css("--accent-soft") : css("--grid"), stroke: blockK1 ? css("--accent-mark") : "none" }, svg);
+      const e = el("text", { x: x(a) + 6, y: 42, "font-size": 11, fill: css("--ink-2") }, svg); e.textContent = "block " + label;
+    }
+    // Block k+1's work: 4 Euler passes + cache pass, ~9 ms each, between frame deadlines.
+    const passes = [[2, "1"], [12, "2"], [22, "3"], [36, "4"], [46, "cache"]];
+    for (const [t0, label] of passes) {
+      el("rect", { x: x(t0), y: 84, width: 9 * msW - 3, height: 28, rx: 3, fill: css("--accent-mark") }, svg);
+      const e = el("text", { x: x(t0) + 9 * msW / 2 - 1, y: 102, "font-size": 10.5, "text-anchor": "middle", fill: css("--surface") }, svg); e.textContent = label;
+    }
+    for (const t0 of [0, 33.3, 66.7, 100]) {
+      el("line", { x1: x(t0), x2: x(t0), y1: 18, y2: 150, stroke: css("--muted"), "stroke-dasharray": "3 3" }, svg);
+    }
+    const lab = (xx, y, s, color = "--ink-2", a = "start") => {
+      const e = el("text", { x: xx, y, "font-size": 11, "text-anchor": a, fill: css(color) }, svg); e.textContent = s;
+    };
+    lab(x(0) + 3, 132, "key read here: block k+1 starts", "--ink-2");
+    lab(x(55) + 4, 102, "frames for k+1 ready", "--accent");
+    lab(x(66.7), 132, "…and shown here, 67 ms later", "--ink-2");
+    [0, 33.3, 66.7, 100].forEach((t0) => lab(x(t0), 168, Math.round(t0) + " ms", "--muted", "middle"));
+  }
+
+  function drawAll() { drawMask(); drawSlots(); drawTimeline(); }
+  drawAll();
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawAll);
+
+  /* Chapter rail */
+  const links = [...document.querySelectorAll('#rail a[href^="#"]')];
+  const sections = links.map((a) => document.querySelector(a.getAttribute("href")));
+  function spy() {
+    const y = window.scrollY + window.innerHeight * 0.25;
+    let current = 0;
+    sections.forEach((s, i) => { if (s && s.offsetTop <= y) current = i; });
+    links.forEach((a, i) => a.classList.toggle("active", i === current));
+  }
+  window.addEventListener("scroll", spy, { passive: true }); spy();
+
+  /* Math */
+  addEventListener("load", () => {
+    if (window.renderMathInElement) renderMathInElement(document.body, {
+      delimiters: [{ left: "$$", right: "$$", display: true }, { left: "\\(", right: "\\)", display: false }],
+      ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code", "svg", "text"],
+    });
+  });
+})();
+</script>
+</body>
+</html>

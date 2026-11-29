@@ -21,7 +21,7 @@ img { max-width: 100%; }
 .keys span { display: inline-flex; align-items: center; gap: 0.35rem; }
 .keys i { width: 14px; height: 6px; border-radius: 1px; display: inline-block; }
 figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 0.7rem 1rem; overflow-x: auto; }
-.toggle-fig { display: flex; flex-direction: column; gap: 0.6rem; }
+.toggle-fig, .chart-block { display: flex; flex-direction: column; gap: 0.6rem; }
 </style>
 <style>
 /* Layout: a reading column beside a sticky chapter rail; chapters run in the order the
@@ -229,7 +229,7 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
 .keys span { display: inline-flex; align-items: center; gap: 0.35rem; }
 .keys i { width: 14px; height: 6px; border-radius: 1px; display: inline-block; }
 figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 0.7rem 1rem; overflow-x: auto; }
-.toggle-fig { display: flex; flex-direction: column; gap: 0.6rem; }
+.toggle-fig, .chart-block { display: flex; flex-direction: column; gap: 0.6rem; }
 </style>
 <body>
 <div class="page">
@@ -375,6 +375,16 @@ figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background:
         <figcaption id="static-cap">First run (predicting velocity), step 30,000. The terrain, the explorer and the minimap's shape are there, but every frame is speckled with random colours.</figcaption>
       </figure>
       <p>The loss said the same thing. It stopped falling at about 0.57. At a noise level of t = 0.94, where the input is 94% clean and dino's loss is close to zero, it was still about 0.6. The model wasn't failing to learn the world. It was failing to remove noise from frames that had almost none.</p>
+      <div class="chart-block">
+        <div class="row">
+          <div class="toggle" role="group" aria-label="Which loss" id="runs-toggle">
+            <button type="button" aria-pressed="true" data-k="val">Validation (EMA weights)</button>
+            <button type="button" aria-pressed="false" data-k="train">Training loss</button>
+          </div>
+        </div>
+        <div class="chart" id="chart-runs"></div>
+      </div>
+      <p>Both runs are scored on the same quantity, the error in the predicted velocity, on the same schedule and the same validation clips, so these two curves can be compared directly. The first run had nearly finished learning by step 5,000 and spent the remaining 25,000 steps on a floor. Its cooldown at step 24,000 barely moved it.</p>
       <p>The cause is the very first layer. Each 512-value token goes through <code>Linear(512 → 256)</code>, which can keep at most a 256-dimensional view of it. The noise is spread evenly over all 512 directions, so that view holds about half of it. We measured <b>50.2%</b> of the noise variance inside the layer's view. That would be fine, except that the model predicts velocity, <code>x1 − x0</code>, and <code>x0</code> is the noise: it has to output all 512 noise values while seeing only half of them. The other half it can only guess, and the guess is the average, zero. So that half is never removed, and thresholding the leftovers draws random pixels.</p>
       <figure>
         <div class="diagram">
@@ -439,7 +449,10 @@ figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background:
           </tbody>
         </table>
       </div>
-      <div class="note"><span class="label">CAVEAT</span><p>The two runs can't be compared on validation loss. Dividing by 1 − t weights the least noisy validation level (t = 0.9375) by about 256 times, so it dominates the average. The second run ends at 0.154 against dino's ~0.016, and that says nothing about which is better. Compare these models by scoring their rollouts against the engine.</p></div>
+      <p>Breaking the final validation loss down by noise level shows where each run's error comes from:</p>
+      <div class="chart" id="chart-levels"></div>
+      <p>The velocity run sits at about 0.55 at <i>every</i> level. That is close to the floor the bottleneck predicts: 49.8% of the noise never reaches the model, and each value's noise has variance 1, so a model that can't see it should score about 0.498. The second run is 20–30 times lower through the middle of the schedule. It is worse only at the cleanest level, t = 0.94, where dividing by 1 − t = 0.0625 multiplies any pixel error by 16, or 256 in squared error.</p>
+      <div class="note"><span class="label">CAVEAT</span><p>That one level makes up 74% of the second run's average. A data model's validation loss mostly measures how it handles nearly clean frames, which says little about how good its samples are. Compare explorer runs with each other at the same level, and don't hold the 0.153 against dino's 0.0135: it's a different game and a differently weighted error. For the question that matters, does it follow the keys, score rollouts against the engine.</p></div>
       <p>Dino keeps predicting velocity: its tokens are narrower than the model, so the problem never arises. The rule is simply: if a token has more values than the model is wide, predict the clean frame.</p>
     </section>
 
@@ -557,12 +570,48 @@ figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background:
       <p><code>--game explore</code> sets the frame shape, the 4 colour planes and <code>predict="data"</code>. The details with every measurement are in <code>CLAUDE.md</code>, under “The explorer”.</p>
     </section>
 
-    <footer>Notes from one working session on tiny-world-model, 29 Nov 2026. All numbers are from runs and tests in that session. <a href="../session-notes/">The dino notes</a> cover everything this builds on.</footer>
+    <footer>Notes from one working session on tiny-world-model, 29 Nov 2026. All numbers are from runs and tests in that session. <a href="../session-notes/">The dino notes</a> cover everything this builds on, and <a href="../code/">the code walkthrough</a> shows how it is all put together.</footer>
   </main>
 </div>
 
+<script src="../assets/losses.js"></script>
+<script src="../assets/lossplot.js"></script>
 <script>
 (() => {
+  /* Loss curves of the two explorer runs */
+  const E = window.LOSSES.explore, box = document.getElementById("chart-runs");
+  const runs = (k) => ({
+    title: k === "val" ? "Validation loss, both explorer runs" : "Training loss, both explorer runs",
+    sub: k === "val"
+      ? "EMA weights, 32 fixed clips, 8 noise levels. Log scale. The dashed line marks where the learning rate starts to cool down."
+      : "Mean over each 50-step window, sampled every 250 steps. Log scale.",
+    series: [
+      { name: "First run: predict velocity", color: "--series-2", points: E.velocity[k] },
+      { name: "Second run: predict the clean frame", color: "--series-1", points: E.data[k] },
+    ],
+    markers: [{ x: 24000, label: "cooldown" }], xMin: 0, xMax: 30000,
+    label: "Loss over 30,000 steps: the velocity run flattens near 0.57 while the clean-frame run keeps falling to about 0.15 (validation) and 0.03 (training).",
+  });
+  lossChart(box, runs("val"));
+  const tb = [...document.querySelectorAll("#runs-toggle button")];
+  tb.forEach((b) => b.addEventListener("click", () => {
+    tb.forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+    lossChart.redraw(box, runs(b.dataset.k));
+  }));
+  const lv = window.LOSSES.explore_levels;
+  lossChart(document.getElementById("chart-levels"), {
+    title: "Validation loss by noise level, step 30,000",
+    sub: "t = 0 is pure noise, t = 1 the clean frame. Log scale. The dotted line is the floor a model that can't see half the noise should hit.",
+    series: [
+      { name: "First run: predict velocity", color: "--series-2", points: lv.t.map((t, i) => [t, lv.velocity[i]]), markers: true },
+      { name: "Second run: predict the clean frame", color: "--series-1", points: lv.t.map((t, i) => [t, lv.data[i]]), markers: true },
+    ],
+    refs: [{ y: 0.498, label: "0.498: the noise the input layer can't see", below: true }],
+    xMin: 0, xMax: 1, xTicks: [0, 0.25, 0.5, 0.75, 1], xFmt: (x) => x.toFixed(2).replace(/\.?0+$/, "") || "0", xName: "t =",
+    yMin: 0.01, yMax: 1.5,
+    label: "Per noise level: the velocity run is flat near 0.55 everywhere; the clean-frame run is near 0.02 in the middle and rises to 0.91 only at t = 0.94.",
+  });
+
   /* The real 8 x 8 explorer sprite, facing down, from games/explore/tiles.py */
   const SPRITE = ["..aaaa..", ".aaaaaa.", ".505505.", ".555555.", ".dddddd.", "5dddddd5", ".111111.", ".11..11."];
   const PALETTE = ["#10121c", "#1f2a4a", "#2454a0", "#3f86d4", "#a5d6f0", "#e3c98b", "#b89a5c", "#56a03e",

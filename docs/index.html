@@ -102,6 +102,20 @@ ul.next li { max-width: 68ch; }
 footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--rule); padding-top: 1rem; }
 
 .screen.dark { background: #10121c; border-color: #2a2c38; }
+:root { --series-1: #2a78d6; --series-2: #eb6834; --grid: #e6e5de; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --series-1: #3987e5; --series-2: #d95926; --grid: #2a2a27; } }
+:root[data-theme="dark"] { --series-1: #3987e5; --series-2: #d95926; --grid: #2a2a27; }
+.curves { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+.chart { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 14px 14px 10px; position: relative; min-width: 0; overflow-x: auto; }
+.chart svg { display: block; width: 100%; height: auto; min-width: 520px; overflow: visible; }
+.chart h4 { margin: 0 0 0.2rem; font-size: 0.95rem; font-weight: 600; }
+.chart .sub { margin: 0 0 0.6rem; font-size: 0.82rem; color: var(--ink-2); }
+.chart text { font-family: var(--font-body); }
+.legend { display: flex; flex-wrap: wrap; gap: 1rem; font-size: 0.8rem; color: var(--ink-2); margin-bottom: 0.4rem; }
+.legend span { display: inline-flex; align-items: center; gap: 0.4rem; }
+.legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--bg); font-size: 0.8rem; padding: 0.35rem 0.55rem; border-radius: 4px; white-space: nowrap; transform: translate(-50%, calc(-100% - 10px)); z-index: 2; }
+[hidden] { display: none !important; }
 .wordmark .sprites { display: flex; align-items: flex-end; gap: 0.5rem; flex: none; }
 .wordmark canvas#explorer { width: 52px; height: 52px; }
 .games { display: grid; grid-template-columns: 1fr; gap: 1.25rem; }
@@ -133,6 +147,7 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       <a class="primary" href="play/">Play dino</a>
       <a class="primary" href="explore/">Play the explorer</a>
       <a href="#notes">Notes</a>
+      <a href="code/">How the code works</a>
       <a href="https://github.com/ayush29feb/tiny-world-model">Code on GitHub</a>
     </div>
   </header>
@@ -168,6 +183,10 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
   <section id="log">
     <span class="eyebrow">Progress log</span>
     <h2>How it got here</h2>
+    <div class="curves">
+      <div class="chart" id="chart-dino"></div>
+      <div class="chart" id="chart-explore"></div>
+    </div>
     <ol class="log">
       <li>
         <time datetime="2026-11-29">29 Nov 2026</time>
@@ -244,6 +263,12 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
         <span class="desc">A 16-colour world designed for a model to learn, why the first model drew static over everything, the one-line fix, and how well the result follows its keys against the real game.</span>
         <span class="go">Read the notes →</span>
       </a>
+      <a class="card" href="code/">
+        <span class="meta">Code walkthrough · 11 chapters</span>
+        <span class="title">How the Code Works</span>
+        <span class="desc">From a game's step function to a frame in your browser: data made on the fly, tubelet tokens, the transformer, flow matching, the KV cache, training, the play loop and the ONNX export. With diagrams, the maths, and excerpts of the real source.</span>
+        <span class="go">Read the walkthrough →</span>
+      </a>
     </div>
   </section>
 
@@ -282,7 +307,34 @@ python -m tiny_world_model.play CKPT</pre>
 
   <footer>Updated 29 Nov 2026. Each work session adds an entry to the log and, when there's a story to tell, a notes page under <code>docs/</code>.</footer>
 </div>
+<script src="assets/losses.js"></script>
+<script src="assets/lossplot.js"></script>
 <script>
+  {
+    const D = window.LOSSES.dino, E = window.LOSSES.explore;
+    lossChart(document.getElementById("chart-dino"), {
+      title: "Dino: validation loss, every run in the line",
+      sub: "EMA weights, log scale. Each run starts from the one before. Bidirectional and block-causal losses measure different tasks (a causal model sees half the clip), so the jump at 47.5k is the change of task, not a regression.",
+      series: [
+        { name: "Bidirectional, unconditional", color: "--series-1", points: D.bidirectional.val },
+        { name: "Block-causal, with keys", color: "--series-2", points: D.causal.val },
+      ],
+      markers: [{ x: 24000, label: "cooldown" }, { x: 38000, label: "2nd cooldown", row: 1 },
+                { x: 47500, label: "causal + keys" }, { x: 57500, label: "random keys", row: 1 }],
+      xMin: 0, xMax: 62500, yMin: 0.01, yMax: 0.7,
+      label: "Dino validation loss falls from about 0.6 to 0.0135 over 47,500 bidirectional steps, then the causal runs continue from 0.025 to 0.016.",
+    });
+    lossChart(document.getElementById("chart-explore"), {
+      title: "Explorer: validation loss, both runs",
+      sub: "Same model and data; only what the network predicts differs. Both are scored on the same velocity error, log scale.",
+      series: [
+        { name: "Predict velocity (static)", color: "--series-2", points: E.velocity.val },
+        { name: "Predict the clean frame", color: "--series-1", points: E.data.val },
+      ],
+      markers: [{ x: 24000, label: "cooldown" }], xMin: 0, xMax: 30000,
+      label: "Explorer validation loss: the velocity run flattens near 0.57; the clean-frame run falls to 0.153.",
+    });
+  }
   // The real sprites: the 11 x 12 standing dino (games/dino/sprites.py) and the
   // 8 x 8 explorer facing down (games/explore/tiles.py), in its own palette.
   const DINO = ["......#####", ".....##.###", ".....######", ".....###...", ".....#####.", "#...####...",
