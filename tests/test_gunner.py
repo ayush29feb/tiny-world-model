@@ -196,3 +196,18 @@ def test_each_biome_draws_its_own_ground():
         assert (frame[:, 48] == b.sky).any()
         seen.add(frame[-8:, :].tobytes())
     assert len(seen) == len(BIOMES)
+
+
+def test_clips_show_every_state_of_the_hud():
+    """The bot alone never passes ~22 kills; the tally's second row starts at 24."""
+    from games.gunner.rollout import random_hud
+
+    rng = np.random.default_rng(0)
+    games = [GunnerGame(seed=i) for i in range(200)]
+    for g in games:
+        random_hud(g, rng)
+    kills = np.array([g.kills for g in games])
+    assert (kills >= 24).mean() > 0.15 and kills.max() >= 48
+    assert {g.lives for g in games} == {1, 2, 3}
+    frame = games[int(np.argmax(kills))].render()
+    assert (frame[4, 70:94] == 14).sum() == 12  # the second row of the tally, drawn

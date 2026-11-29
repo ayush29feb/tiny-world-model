@@ -7,10 +7,13 @@
 How a clip is made:
 
 1. **A new level** from a fresh seed.
-2. **A random way in:** the Gunner bot plays 0 to `max_skip` frames without drawing
-   (~12 us a frame), so clips start anywhere from the first screen to well into a
-   run, with lives lost and kills on the tally. If the game ends on the way, a new
-   one starts.
+2. **A random way in:** half the games start with a random tally and lives (0-60
+   kills, 1-3 lives; `random_hud`), then the Gunner bot plays 0 to `max_skip` frames
+   without drawing (~12 us a frame), so clips start anywhere from the first screen
+   to well into a run. The bot alone never gets past ~22 kills, and the tally's
+   second row starts at 24; the counts are only displayed, so starting them anywhere
+   shows a model every state of the HUD a good player reaches. If the game ends on
+   the way, a new one starts (kept 10% of the time).
 3. **32 frames recorded,** either:
    - **the Gunner playing** (its keys follow the screen), or
    - **random keys** (share `random_keys`): one of the 12 key combinations held for
@@ -39,6 +42,14 @@ def random_keys(rng: np.random.Generator, n: int, mean_hold: float) -> np.ndarra
         keys[i : i + hold] = rng.integers(NUM_ACTIONS)
         i += hold
     return keys
+
+
+def random_hud(game: GunnerGame, rng: np.random.Generator, share: float = 0.5) -> None:
+    """With chance `share`, start `game` with 0-60 kills on the tally and 1-3 lives."""
+    if rng.random() < share:
+        game.kills = int(rng.integers(0, 61))
+        game.lives = int(rng.integers(1, game.config.lives + 1))
+        game._frame = None
 
 
 def skip(game: GunnerGame, player: Gunner, frames: int) -> None:
@@ -87,6 +98,7 @@ def clip_stream(
     while True:
         game = GunnerGame(seed=int(rng.integers(2**31)))
         player = Gunner(np.random.default_rng(int(rng.integers(2**31))))
+        random_hud(game, rng)
         skip(game, player, int(rng.integers(max_skip + 1)))
         # It ended on the way in: a GAME OVER clip now and then is fine, a stream of
         # frozen frames is not.

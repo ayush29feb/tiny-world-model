@@ -73,12 +73,13 @@ def gunner_clips(seed: int, clip_len: int = 32, random_keys: float = 0.5,
                  max_skip: int = 900, mean_hold: float = 6.0) -> Iterator[Clip]:
     from games.gunner.bots import Gunner
     from games.gunner.game import GunnerGame
-    from games.gunner.rollout import skip
+    from games.gunner.rollout import random_hud, skip
 
     rng = np.random.default_rng(seed)
     while True:
         game = GunnerGame(seed=int(rng.integers(2**31)))
         bot = Gunner(np.random.default_rng(int(rng.integers(2**31))))
+        random_hud(game, rng)  # every tally and lives count, not just the bot's ~22 kills
         skip(game, bot, int(rng.integers(max_skip + 1)))
         if game.done and rng.random() > 0.1:  # a GAME OVER clip now and then, not often
             continue

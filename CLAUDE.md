@@ -315,10 +315,18 @@ lives, then GAME OVER and the frame freezes. No model yet.
   pit follows a step down), soldiers too close to shoot and incoming shots. Median
   ~600 frames to GAME OVER over 20 seeds. Deaths before the pit fix: pits 39, soldiers
   34 (many are point-blank bunker shots), bullets 17 in 30 games.
-- **Clips (`GunnerClips`, `clip_stream`):** a new level per clip, the bot plays 0-900
+- **Clips (`GunnerClips`, `clip_stream`):** a new level per clip, half of them started
+  with a random HUD (`random_hud`: 0-60 kills, 1-3 lives), the bot plays 0-900
   frames undrawn, then 32 frames recorded, half with random keys (one of 12 held
   ~6 frames) on the clip's own game. A game over on the way in is kept 10% of the
   time. **~81 clips/s per core** -- use 4-6 DataLoader workers on an A100.
+- **Coverage, 1,500 clips (as `games.mixed` makes them):** every biome ~equally, a
+  zone boundary on screen in 23%, shots 69%, kills 19%, bunker hits 12%, deaths 12%
+  (pit 6%, hit 6%), respawn blinking 20%, on a ledge 16%, soldiers on screen 36%,
+  enemy shots 28%, rubble 27%, running left 51%, game over 12%, lives 3/2/1/0 at
+  the start. Without `random_hud` the bot never passed 22 kills (99th percentile
+  16) and the tally's second row (24+) never appeared; with it, 28% of clips show it.
+  Distance into a level adds nothing else: the level doesn't change with it.
 - **Training:** `modal run --detach modal_app.py --game gunner --actions 12
   --random-keys 0.5 --context-prob 0.5 --causal ...` (`--game gunner` sets 64 x 96,
   4 planes, `predict="data"`). A local smoke run (width 64 x 2, batch 4, 200 steps,
