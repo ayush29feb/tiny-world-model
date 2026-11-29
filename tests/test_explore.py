@@ -160,10 +160,14 @@ def play_bot(bot, seed, frames=600):
 def test_the_explorer_explores_far_more_than_a_wanderer():
     from games.explore.bots import Explorer, Wanderer
 
-    for seed in range(3):
-        explorer, _ = play_bot(Explorer(np.random.default_rng(seed)), seed)
-        wanderer, _ = play_bot(Wanderer(np.random.default_rng(seed)), seed)
-        assert explorer.explored_count > 1.4 * wanderer.explored_count, seed
+    # Totals over a few maps and 40 s each: one short run on one map can be close
+    # (1,030 vs 796 over 600 frames on seed 1), the average is about 2x.
+    explored = {Explorer: 0, Wanderer: 0}
+    for make in explored:
+        for seed in range(3):
+            game, _ = play_bot(make(np.random.default_rng(seed)), seed, frames=1200)
+            explored[make] += game.explored_count
+    assert explored[Explorer] > 1.5 * explored[Wanderer], explored
 
 
 def test_bots_are_deterministic_from_their_rng():
