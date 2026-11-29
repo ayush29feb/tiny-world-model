@@ -216,6 +216,29 @@ commit(s).
   while the data generator is frozen. Pin the code a run used (log the commit) and
   re-check old checkpoints when the generator changes; any run from now on trains on
   themed worlds, a much wider distribution, and will need more steps than this one.
+- **It runs and jumps, but B (shoot) does almost nothing.** 16 classic prompts, each
+  rolled 24 frames by the model and by the real game, once with a key held and once
+  with NONE, same noise; "shot pixels" are shot-coloured pixels that appear only with
+  the key (with R they also count scenery, so read them for B):
+
+  | key held vs NONE | real game | step 4k | step 8k | step 12k |
+  |---|---|---|---|---|
+  | B: shot pixels | 120 | 22 | 5 | 11 |
+  | B: prompts where any appear | 16/16 | 12 | 11 | 10 |
+  | B: pixels changed at all | 159 | 3,074 | 717 | 284 |
+  | R: pixels changed | 27,413 | 20,174 | 21,352 | 21,772 |
+  | A (jump): pixels changed | 1,682 | 3,580 | 2,094 | 1,313 |
+
+  Running and jumping move about as many pixels as the real game. Shooting never got
+  going, and training pushed B toward doing *nothing*: what it changed shrank 11x from
+  4k to 12k while the shots stayed at a tenth of the real count. The data was right
+  (the 12:24 code maps B to shoot). Likely why: a shot is a few pixels moving 4 a
+  frame, ~120 pixels over 24 frames (0.08% of the clip, against 1.8% for dino's jump,
+  which already needed the causal mask to be learned); B fires only when the hidden
+  cooldown allows; and in the explorer, half the data, B really does nothing.
+  **Lesson:** the loss is spent where the pixels are. A rule that shows up as a few
+  pixels needs a test of its own -- here, held key vs NONE against the engine -- and
+  probably more weight than the plain average gives it.
 
 ### 26. Parametric art direction (`40f56b2`, `5ee144a`)
 - Every world draws its look from its seed: colour roles with contrast rules, 12
