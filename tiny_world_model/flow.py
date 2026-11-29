@@ -143,6 +143,37 @@ def validation_loss(
     return total / len(ts)
 
 
+@torch.no_grad()
+def action_sensitivity(
+    model: DiT,
+    frames: torch.Tensor,
+    noise: torch.Tensor,
+    actions: torch.Tensor,
+    ts: tuple[float, ...] = VALIDATION_TS,
+) -> dict[str, float]:
+    """How much the loss depends on being handed the *right* actions.
+
+    The same clips and the same noise, scored three ways: with the actions that
+    really produced these frames, with another clip's actions (wrong, but the kind
+    of thing a player might press), and with none at all. A model that ignores its
+    conditioning scores the same three times, however low its loss is.
+
+    This is the honest check that conditioning works. A conditioned model beating an
+    unconditional one is confounded -- different weights, different training run --
+    whereas these three numbers come from one model on one set of clips.
+
+    "wrong" is only as wrong as the clips allow: in a quiet stretch the bot presses
+    NOOP every frame, so another clip's actions can *be* this clip's actions and the
+    two scores coincide through no fault of the model. Check the clips carry varied
+    actions before reading anything into a small gap.
+    """
+    return {
+        "right": validation_loss(model, frames, noise, actions, ts),
+        "wrong": validation_loss(model, frames, noise, actions.roll(1, dims=0), ts),
+        "none": validation_loss(model, frames, noise, None, ts),
+    }
+
+
 def sampling_times(steps: int, shift: float, device=None) -> torch.Tensor:
     """steps + 1 times from 0 (noise) to 1 (data), spaced evenly then shifted."""
     return shift_t(torch.linspace(0, 1, steps + 1, device=device), shift)

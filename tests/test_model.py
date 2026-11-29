@@ -10,7 +10,13 @@ torch = pytest.importorskip("torch")
 from games.dino import clip_stream  # noqa: E402
 from games.dino.game import Action  # noqa: E402
 from tiny_world_model.dit import DiT, DiTConfig  # noqa: E402
-from tiny_world_model.flow import drop_actions, flow_matching_loss, sample  # noqa: E402
+from tiny_world_model.flow import (  # noqa: E402
+    action_sensitivity,
+    drop_actions,
+    flow_matching_loss,
+    sample,
+    validation_loss,
+)
 from tiny_world_model.tokenizer import (  # noqa: E402
     Patching,
     patchify,
@@ -142,7 +148,6 @@ from tiny_world_model.flow import (  # noqa: E402
     Schedule,
     sampling_times,
     shift_t,
-    validation_loss,
 )
 
 
@@ -511,3 +516,33 @@ def test_the_loss_and_gradients_reach_the_action_embedding():
     loss.backward()
     assert torch.isfinite(loss)
     assert model.action_embed.weight.grad.abs().sum() > 0
+
+
+def test_action_sensitivity_scores_the_same_clips_three_ways():
+    model = woken()
+    frames = real_clips(4, frames=TINY_ACTIONS.frames)
+    # Spelled out rather than taken from the bots: over three frames in a quiet
+    # stretch every clip's actions are NOOP, and then "wrong" is not wrong at all.
+    actions = torch.tensor([[0, 1, 2], [2, 0, 1], [1, 2, 0], [0, 0, 1]])
+    noise = torch.randn(4, TINY_ACTIONS.num_tokens, TINY_ACTIONS.patching.patch_dim)
+
+    scores = action_sensitivity(model, frames, noise, actions)
+
+    assert set(scores) == {"right", "wrong", "none"}
+    assert scores["right"] == validation_loss(model, frames, noise, actions)
+    # An untrained model has no reason to prefer the right actions, but it must at
+    # least be *sensitive* to them, or the probe could never detect anything.
+    assert len({round(v, 9) for v in scores.values()}) == 3
+
+
+def test_a_model_that_ignores_its_actions_scores_the_same_three_ways():
+    """The probe's null result, pinned: adaLN-Zero's output layer is zero, so this
+    model's prediction cannot depend on anything, actions included."""
+    model = DiT(TINY_ACTIONS)
+    frames = real_clips(4, frames=TINY_ACTIONS.frames)
+    actions = torch.tensor([[0, 1, 2], [2, 0, 1], [1, 2, 0], [0, 0, 1]])
+    noise = torch.randn(4, TINY_ACTIONS.num_tokens, TINY_ACTIONS.patching.patch_dim)
+
+    scores = action_sensitivity(model, frames, noise, actions)
+
+    assert scores["right"] == scores["wrong"] == scores["none"]
