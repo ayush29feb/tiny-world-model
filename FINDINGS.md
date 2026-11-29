@@ -548,4 +548,27 @@ commit(s).
   `keep_checkpoints` 30), so the benchmark curve starts at step 2,000 this time.
 - **Measured so far:** ~218 clips/s (the explorer model's run: ~293); GPU busy dips to
   0-55% in some windows, so 9 workers still don't always keep up with themed
-  run-and-gun clips. ~5 h, ~$11. Results to come.
+  run-and-gun clips. ~5 h, ~$11. Final results to come.
+- **Midway, the same story as the two-game model.** Benchmark passes (plans right),
+  EMA weights, 4 steps:
+
+  | step | 2k | 6k | 10k | 14k |
+  |---|---|---|---|---|
+  | gunner-random, of 160 | 11 | 18 | 21 | 24 |
+  | gunner-classic, of 160 | 3 | 19 | 28 | 29 |
+  | run right / run left (classic, of 16) | 0 / 0 | 15 / 4 | 15 / 12 | 15 / 13 |
+  | jump, shoot, hold fire, kill, death, GAME OVER | 0 | 0 | ~0 | ~0 |
+  | action embedding distance NOOP-J / NOOP-S / NOOP-R | 0.38 / 0.36 / 0.87 | 0.36 / 0.41 / 1.72 | 0.52 / 0.53 / 2.20 | 0.73 / 0.66 / 2.71 |
+
+  A key-blind model scores 32/160, so 29 is below it: running is learned and nothing
+  else. At step 2k "wall stops you" passes only because the model doesn't move at all.
+  Not the readers: with A (or up) held for all 24 frames the 14k model's hero stays at
+  the same row in 16/16 classic prompts while the engine's rises on the next frame, and
+  holding B draws no shot in 16/16 (the one shot it draws appears with or without B).
+  Not the data: the jump bit is on in 29% of training frames, shoot in 31%. The model
+  itself barely separates the keys: the embedding for "jump" sits 0.7 from "nothing"
+  where "right" sits 2.7 -- keys that scroll the whole screen are learned, keys that
+  move a 10-pixel sprite are not yet. The J and S gaps did not move from 2k to 6k and
+  have started to grow since, so this may still come: the run is at full lr to 48k.
+  **Lesson so far:** training on the one game alone did not make the small-sprite keys
+  come sooner; the mix was not what held them back.
