@@ -52,10 +52,15 @@ class Explorer:
                  reach: int = 12):
         self.rng, self.revisit, self.back, self.reach = rng, revisit, back, reach
         self.path: list[Action] = []
+        self.key = Action.NOOP
 
     def act(self, game: ExploreGame) -> Action:
         if game.moving is not None:
-            return Action.NOOP  # mid-step keys are ignored
+            return self.key  # ignored mid-step; holding it through is what a person does
+        self.key = self._next(game)
+        return self.key
+
+    def _next(self, game: ExploreGame) -> Action:
         if not self.path:
             self.path = self._plan(game)
         if not self.path:  # nothing reachable left to explore: wander off
