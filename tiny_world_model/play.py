@@ -3,16 +3,18 @@
     python -m tiny_world_model.play CHECKPOINT                 # a window; you play
     python -m tiny_world_model.play CHECKPOINT --record out    # scripted keys, no window
 
-Space or Up jumps, Down ducks, R starts over from a new real prompt, Esc or Q quits.
+Space or Up jumps, Down ducks, R starts over from a new real prompt (as does Space
+after a crash), Esc or Q quits.
 Needs a block-causal model trained with actions (`--causal --actions 3`), ideally
 with `--context-prob` and `--random-keys` too: see CLAUDE.md, "Rolling forward".
 
 Every run starts from 8 real frames played by a bot, then the model takes over and
-generates two frames (one tubelet-frame) at a time from the keys held when it starts
-them (`flow.Stream`). In the window that happens in a background thread while the
-previous two frames are on screen, so play keeps the game's 30 fps as long as a
-block takes under 66 ms -- about 41 ms at 4 sampling steps on an M-series Mac. Keys
-therefore land 2-4 frames later than in the real game.
+generates two frames (one tubelet-frame) at a time from the key held -- or tapped --
+when it starts them (`flow.Stream`). In the window each block is started just after
+the previous block's first frame is shown and made while that block's two frames are
+on screen, so play keeps the game's 30 fps as long as a block takes under ~60 ms
+(about 50 on an M-series Mac at 4 sampling steps). A key shows up 2-4 frames (67-133
+ms) after it is pressed, against 1-2 in the real game.
 
 Under the picture is a key bar: the key held now, and a tape of the last 128 frames'
 keys (JUMP green, DUCK blue, a red mark where a new real prompt began).
@@ -68,7 +70,7 @@ FROZEN_BEFORE_RESTART = 16  # frames to keep showing GAME OVER before a new prom
 # Start a model pass (~9-10 ms on an M-series Mac) only if at least this long remains
 # before the next frame is due. Below the pass time on purpose: a frame a couple of ms
 # late is invisible, while refusing to start wastes enough time to miss the next block.
-PASS_HEADROOM = 0.007
+PASS_HEADROOM = 0.005
 
 
 def load(checkpoint: str | Path, device: str) -> DiT:
@@ -92,13 +94,17 @@ class Prompts:
         for bot in self.bots:
             bot.fast_forward(int(rng.integers(3000)))
 
-    def next(self) -> tuple[np.ndarray, np.ndarray]:
+    def next(self, clear: int = 0) -> tuple[np.ndarray, np.ndarray]:
+        """`clear`: pixels in front of the dino that must be empty in the last frame, so
+        a person has time to react before the first obstacle arrives."""
         while True:
             bot = self.bots[int(self.rng.integers(len(self.bots)))]
             bot.fast_forward(int(self.rng.integers(30, 300)))
             clip = bot.record(PROMPT_FRAMES - 1)
             on_ground = (altitude_trace(clip.frames) == 0).all()
-            if on_ground and not clip.done.any() and not (clip.actions == Action.JUMP).any():
+            runway = not clip.frames[-1][10 : Watcher.GROUND_Y, 26 : 26 + clear].any()
+            if (on_ground and runway and not clip.done.any()
+                    and not (clip.actions == Action.JUMP).any()):
                 return clip.frames, clip.actions
 
 
@@ -191,8 +197,10 @@ def picture(
     return np.concatenate([game, np.asarray(bar)], axis=0)
 
 
-def new_stream(model: DiT, prompts: Prompts, steps: int, seed: int) -> tuple[Stream, np.ndarray]:
-    frames, actions = prompts.next()
+def new_stream(
+    model: DiT, prompts: Prompts, steps: int, seed: int, clear: int = 0
+) -> tuple[Stream, np.ndarray]:
+    frames, actions = prompts.next(clear)
     gen = torch.Generator(device=next(model.parameters()).device).manual_seed(seed)
     stream = Stream(
         model,
@@ -361,12 +369,22 @@ def timeline(out, keys, alt, want_alt, height, want_height, scores, restarts, cr
 # --- the window -------------------------------------------------------------------
 
 
+RESTART_DELAY_FRAMES = 12  # as in games.dino.play: a jump held as you die won't restart
+CLEAR_RUNWAY = 64  # px in front of the dino a window prompt starts empty: ~1 s at speed 2
+
+
 def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int) -> None:
-    """The window. One thread: between frame deadlines the loop advances the next
-    block's sampling a model pass at a time (`Stream.work`), so the next block is
-    being made while the current two frames are on screen. A worker thread measured
-    worse on a Mac: woken every frame by the drawing loop, it took 63 ms a block
-    instead of 50."""
+    """The window, in one thread.
+
+    Each block is started just after the previous block's first frame goes up, with
+    the key held then -- or tapped since the last block started -- and made a model
+    pass at a time (`Stream.work`) between frame deadlines while that block's two
+    frames are on screen. Starting any earlier would run ahead of the screen: blocks
+    take ~50 ms and show for 67, so frames would pile up and every key would land later
+    the longer you played (measured: 0.9 s behind after 15 s). A worker thread was
+    also tried and lost: woken by the drawing loop every frame, it took 63 ms a block
+    instead of 50.
+    """
     import sys
 
     try:
@@ -374,20 +392,24 @@ def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int) -> None
     except ImportError:
         sys.exit("Playing needs pygame-ce. Install it with:  pip install -e '.[play]'")
 
+    jump_keys = (pygame.K_SPACE, pygame.K_UP)
+    tapped = False  # a jump pressed since the last block began, even if already let go
+
     def read_key() -> int:
+        nonlocal tapped
         pressed = pygame.key.get_pressed()
+        jump = tapped or pressed[pygame.K_SPACE] or pressed[pygame.K_UP]
+        tapped = False
         if pressed[pygame.K_DOWN]:
             return Action.DUCK
-        if pressed[pygame.K_SPACE] or pressed[pygame.K_UP]:
-            return Action.JUMP
-        return Action.NOOP
+        return Action.JUMP if jump else Action.NOOP
 
     rng = np.random.default_rng(seed)
     prompts = Prompts(rng)
     pygame.init()
     clock = pygame.time.Clock()
     runs = 0
-    stream, prompt = new_stream(model, prompts, steps, seed)
+    stream, prompt = new_stream(model, prompts, steps, seed, CLEAR_RUNWAY)
     tape: list[tuple[int, bool]] = []
     first = picture(prompt[-1], [(Action.NOOP, False)], "", scale)
     screen = pygame.display.set_mode((first.shape[1], first.shape[0]))
@@ -403,47 +425,59 @@ def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int) -> None
             show(picture(f, tape, "real prompt", scale))
             clock.tick(fps)
 
-    def start():
-        key = read_key()
-        keys = torch.tensor([[key, key]])
-        return stream.work(keys), key, time.perf_counter()
-
     frame_time = 1 / fps
     play_prompt()
     queue: list[tuple[np.ndarray, int]] = []  # frames made, waiting for their moment
-    job, job_key, job_start = start()
-    took = 0.0
+    job = None
+    job_key, job_start, took = Action.NOOP, 0.0, 0.0
+    over = 0  # frames of GAME OVER shown in a row
     next_show = time.perf_counter()
     running = True
     while running:
+        restart = False
         for event in pygame.event.get():
-            quit_key = event.type == pygame.KEYDOWN and event.key in (pygame.K_ESCAPE, pygame.K_q)
-            if event.type == pygame.QUIT or quit_key:
+            if event.type == pygame.QUIT:
                 running = False
-            elif event.type == pygame.KEYDOWN and event.key == pygame.K_r:
-                runs += 1
-                stream, prompt = new_stream(model, prompts, steps, seed + runs)
-                play_prompt()
-                queue.clear()
-                job, job_key, job_start = start()
-                next_show = time.perf_counter()
+            elif event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    running = False
+                elif event.key == pygame.K_r:
+                    restart = True
+                elif event.key in (*jump_keys, pygame.K_RETURN):
+                    if over >= RESTART_DELAY_FRAMES:
+                        restart = True
+                    elif event.key in jump_keys:
+                        tapped = True
+        if restart:
+            runs += 1
+            stream, prompt = new_stream(model, prompts, steps, seed + runs, CLEAR_RUNWAY)
+            play_prompt()
+            queue.clear()
+            job, over, tapped = None, 0, False
+            next_show = time.perf_counter()
+            continue
         now = time.perf_counter()
         if queue and now >= next_show:
             frame, key = queue.pop(0)
             tape.append((key, False))
-            show(picture(frame, tape, f"{took:.0f} ms / 2 frames   R: restart", scale))
+            over = over + 1 if shows_game_over(frame) else 0
+            note = ("GAME OVER: Space to restart" if over >= RESTART_DELAY_FRAMES
+                    else f"{took:.0f} ms / 2 frames   R: restart")
+            show(picture(frame, tape, note, scale))
             next_show = max(next_show + frame_time, now)
             continue
+        if job is None and len(queue) <= 1:
+            job_key, job_start = read_key(), now
+            job = stream.work(torch.tensor([[job_key, job_key]]))
         if job is not None and (not queue or next_show - now > PASS_HEADROOM):
             try:
-                next(job)
-            except StopIteration as done:
-                took = (time.perf_counter() - job_start) * 1000
-                frames = done.value.cpu().numpy()[0]
-                queue.extend((f, job_key) for f in frames)
-                # The next block's keys are read now and it is made while these two
-                # frames are shown: that is the input lag, 2-4 frames.
-                job, job_key, job_start = start()
+                frames = next(job)
+            except StopIteration:
+                job = None  # the cache pass is done; the next block can start
+            else:
+                if frames is not None:  # final, before the cache pass: show them now
+                    took = (time.perf_counter() - job_start) * 1000
+                    queue.extend((f, job_key) for f in frames.cpu().numpy()[0])
             continue
         time.sleep(max(0.0, min(next_show - now, 0.002)))
     pygame.quit()

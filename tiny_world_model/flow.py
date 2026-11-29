@@ -425,10 +425,15 @@ class Stream:
 
     @torch.no_grad()
     def work(self, keys: torch.Tensor | None = None):
-        """`step` in pieces: a generator that yields after each pass through the model
-        and returns the frames. For a caller with other things to do in between --
-        showing frames on time -- that would rather not use a thread: on a Mac, a
-        main thread waking every frame slows a worker thread's block by a quarter."""
+        """`step` in pieces, for a caller with other things to do in between -- showing
+        frames on time -- that would rather not use a thread (on a Mac, a main thread
+        waking every frame slows a worker thread's block by a quarter).
+
+        Yields None after each sampling pass, then the finished frames *before* the
+        pass that caches them, so they can go on screen ~9 ms sooner; returns the same
+        frames. Run it to the end before the next `step` or `work`: the last piece is
+        what puts this tubelet-frame in the cache.
+        """
         c = self.model.config
         frame_actions = None
         if c.actions:
@@ -452,5 +457,7 @@ class Stream:
             x = x + (t_next - t) * v
             yield
         x = torch.where(x > 0, 1.0, -1.0)
+        frames = to_bool(unpatchify(x, self.pt, c.height, c.width, c.patching))
+        yield frames
         self._commit(x, frame_actions)
-        return to_bool(unpatchify(x, self.pt, c.height, c.width, c.patching))
+        return frames

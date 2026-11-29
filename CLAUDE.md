@@ -392,16 +392,32 @@ which handicaps the causal one; a from-scratch causal run has not been measured.
   A cached pass is only ~5x cheaper than a full one, not the 16x its arithmetic says:
   at 96 tokens the Mac is limited by launching kernels. A block breaks down as four
   9.2 ms passes, a 9.4 ms cache pass and 7.6 ms waiting for the GPU at `.cpu()`.
-- **The window plays at 30 fps, single-threaded.** `play.interactive` advances the
-  next block one model pass at a time (`Stream.work`, a generator) between frame
-  deadlines while the current two frames are shown. A worker thread was worse: alone
-  it made a block in 50 ms, but with the drawing loop waking every 30 ms beside it,
-  63 ms median and 103 at the 90th percentile -- not the GIL switch interval
-  (0.2-5 ms made no difference). Measured with SDL's dummy display: 30.0 fps, frame
-  interval median 33.4 ms, 95th percentile 40.2 ms, at `PASS_HEADROOM` 7 ms. Refusing
-  to start a pass that might end after a deadline (12 ms headroom) wasted enough time
-  that 38% of frames were late; a frame 2 ms late is invisible. A real window has
-  not been timed. Input lag is 2-4 frames: keys are read when a block is started.
+- **The window (`play.interactive`), single-threaded.** Each block is started just
+  after the previous block's first frame goes up, with the key held then -- or a jump
+  tapped since the last block began -- and made one model pass at a time
+  (`Stream.work`, a generator) between frame deadlines. `work` hands over the frames
+  before the pass that caches them, taking ~9 ms off the critical path.
+  Measured headless (SDL dummy display), 30 s of taps every 1.5 s: tap to the dino
+  visibly 4 px up **median 98-121 ms**, occasional taps to ~390 ms; every tap made
+  while a jump was still possible jumped (the misses crashed 18-63 ms after the tap,
+  a rock already touching); frame interval median 33.5 ms, 95th percentile 52-58 ms.
+  The real game's lag is 33-67 ms. A real window has not been timed.
+- **How it went wrong first, so it isn't repeated:**
+  - *Running ahead.* Starting each block as soon as the last one finished kept a
+    clean 30 fps, but blocks take ~54 ms and show for 67, so made frames piled up and
+    every key landed later the longer you played: 0.23 s after the first tap, 0.9 s
+    after 15 s. A frame-rate measurement cannot see this; measure tap-to-response.
+  - *Reading only the held key.* A tap that starts and ends between two readings is
+    lost; jump taps are latched from KEYDOWN events now.
+  - *A worker thread.* Woken by the drawing loop every frame, it took 63 ms a block
+    instead of 50 (the GIL switch interval made no difference). The same goes for a
+    test harness: a driver thread waking every 5 ms caused stalls of its own.
+    Inject test input from the loop itself (wrap `pygame.event.get`).
+  - *After a crash* the model shows GAME OVER forever; Space restarts, as in the real
+    game. Window prompts start with 64 px of empty runway (`CLEAR_RUNWAY`): a bot's
+    prompt can end with a rock a few pixels away, crashing before anyone can react.
+- The model itself answers a single 2-frame JUMP with a full jump, as the engine does:
+  12/12 prompts, peaks 16-20 px, the same as holding it for 18 frames.
 
 ### Long rollouts (`python -m tiny_world_model.play CKPT --record OUT`)
 
@@ -422,11 +438,16 @@ read off the frames (`measure.read_score`). On `dino-dit256x12-causal-rk`:
   long run ending would be the model's doing. (With a fixed trigger distance it died
   at frame 104 in 6/10 real games -- check the player before blaming the model.)
 - **What drifts is the score, at the hundreds carry.** It reads `00299` then `00200`,
-  `00495` then `00400`: the low digits roll over correctly but the hundreds digit does
-  not advance, so every 100 points the score falls back 100 (10 backward steps in a
-  minute, readable in 100% of frames). A hundreds carry comes about once per 10 s of
-  play, so most 32-frame training clips never show one; the tens carry, every second
-  or so, is fine. Within its window the model sees the digits but rarely the rule.
+  `00495` then `00400`: the low digits roll over but the hundreds digit does not
+  advance, so the score falls back 100. The minute crossed a hundred 7 times and got 2
+  wrong (10 backward readings, scores readable in 100% of frames).
+- **That is the model, not the sampler, the cache or the long horizon.** From 24 real
+  prompts ending at x92-x93, so the carry happens inside one clip, with the bot's own
+  keys from the real continuation: the full sampler (`rollout`, no cache, 20 steps)
+  got the hundreds digit wrong 4/24, `Stream` at 4 steps 2/24, at 20 steps 1/24 --
+  the same within noise. Each carry is a ~1-in-6 to 1-in-20 chance; long runs just
+  take more of them. About 1 clip in 9 contains a hundreds carry (11 points per clip
+  at the average speed). The tens carry has not been tested this way.
 - In the 60-second run birds were rare and the player never had to duck, so ducking
   over long runs is untested.
 
