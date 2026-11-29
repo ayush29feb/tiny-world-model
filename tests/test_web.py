@@ -66,3 +66,49 @@ def test_the_export_ships_what_the_page_needs(exported):
     over = np.zeros(48 * 128, bool)
     over[meta["game_over_pixels"]] = True
     assert shows_game_over(over.reshape(48, 128)) and not shows_game_over(frames[-1])
+
+
+EXPLORE_CONFIG = DiTConfig(frames=8, height=64, width=96, channels=4, dim=32, depth=2, heads=2,
+                           causal=True, actions=5)
+
+
+@pytest.fixture(scope="module")
+def exported_explorer(tmp_path_factory):
+    torch.manual_seed(1)
+    model = DiT(EXPLORE_CONFIG)
+    torch.nn.init.normal_(model.out.weight, std=0.1)
+    for block in model.blocks:
+        torch.nn.init.normal_(block.modulation[-1].weight, std=0.1)
+    model.load_state_dict({k: v.half().float() for k, v in model.state_dict().items()})
+    out = export(model.eval(), tmp_path_factory.mktemp("web_explore"))
+    return model, out, json.loads((out / "meta.json").read_text())
+
+
+def test_the_explorer_export_ships_colour_prompts_palette_and_keys(exported_explorer):
+    from games.palette import PALETTE
+    from tiny_world_model.web import load_prompts
+
+    _, out, meta = exported_explorer
+    assert meta["game"] == "explore" and meta["channels"] == 4 and meta["patch_dim"] == 512
+    assert meta["keys"] == ["NOOP", "UP", "DOWN", "LEFT", "RIGHT"]
+    assert meta["palette"] == PALETTE.tolist()
+    frames, actions = load_prompts(out)
+    assert frames.shape == (48, 8, 64, 96) and frames.dtype == np.uint8 and frames.max() < 16
+    assert actions.shape == (48, 7)
+
+
+def test_the_browser_loop_matches_stream_on_a_colour_model(exported_explorer):
+    from tiny_world_model.web import load_prompts
+
+    model, out, meta = exported_explorer
+    frames, actions = load_prompts(out)
+    frames, actions = frames[0, :4], actions[0, :3]
+    reference = Stream(model, torch.from_numpy(frames)[None], torch.from_numpy(actions)[None],
+                       steps=3, generator=torch.Generator().manual_seed(0))
+    browser = OnnxStream(out / "model.onnx", out / "roll.onnx", meta, frames, actions, steps=3)
+    noise = torch.Generator().manual_seed(0)
+    for b in range(6):
+        keys = [4, 4] if b < 3 else [2, 2]
+        want = reference.step(torch.tensor([keys])).numpy()[0]
+        got = browser.step(keys, noise=torch.randn(1, 96, 512, generator=noise).numpy())
+        assert got.dtype == np.uint8 and np.array_equal(got, want), f"tubelet-frame {b} differs"

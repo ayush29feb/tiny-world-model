@@ -18,8 +18,8 @@ writes, for ONNX Runtime Web:
 - `meta.json`: the shapes and constants the page needs, and which pixels the GAME
   OVER message lights (the page reads crashes off the frames, like
   `measure.shows_game_over`).
-- `prompts.bin` / `prompts.json`: real starting points -- 8 frames of a bot's game
-  with clear ground ahead, packed 8 pixels to a byte -- and the keys between them.
+- `prompts.bin` / `prompts.json` (see `load_prompts`): real starting points -- 8
+  frames of a bot's game, packed (dino: 8 pixels a byte; explorer: 2) -- and the keys.
 
 The weights are stored as float16 and cast to float32 when the session loads (ONNX
 Runtime folds the casts away), so the download is half the size and the arithmetic
@@ -155,17 +155,44 @@ def halve_initializers(path: Path) -> None:
     onnx.save(m, path)
 
 
-def export_prompts(out: Path, count: int = 48, seed: int = 0) -> None:
-    """Real starts for the page: frames packed 8 pixels to a byte, keys in JSON."""
-    from tiny_world_model.play import CLEAR_RUNWAY, Prompts
+def export_prompts(out: Path, game: str, count: int = 48, seed: int = 0) -> None:
+    """Real starts for the page, keys in JSON. Dino frames are packed 8 pixels to a
+    byte (most significant bit first); explorer frames 2 pixels to a byte, the left
+    pixel's palette index in the high 4 bits."""
+    from tiny_world_model.play import CLEAR_RUNWAY, ExplorePrompts, Prompts
 
-    prompts = Prompts(np.random.default_rng(seed))
-    frames, actions = zip(*(prompts.next(CLEAR_RUNWAY) for _ in range(count)), strict=True)
-    np.packbits(np.stack(frames), axis=-1).tofile(out / "prompts.bin")
+    rng = np.random.default_rng(seed)
+    if game == "explore":
+        prompts = ExplorePrompts(rng)
+        frames, actions = zip(*(prompts.next() for _ in range(count)), strict=True)
+        f = np.stack(frames)
+        packed, bits = (f[..., 0::2] << 4) | f[..., 1::2], 4
+    else:
+        prompts = Prompts(rng)
+        frames, actions = zip(*(prompts.next(CLEAR_RUNWAY) for _ in range(count)), strict=True)
+        packed, bits = np.packbits(np.stack(frames), axis=-1), 1
+    packed.astype(np.uint8).tofile(out / "prompts.bin")
     (out / "prompts.json").write_text(json.dumps({
-        "count": count, "frames": frames[0].shape[0], "bytes_per_row": frames[0].shape[-1] // 8,
+        "count": count, "frames": frames[0].shape[0], "bits_per_pixel": bits,
+        "bytes_per_row": frames[0].shape[-1] * bits // 8,
         "actions": [a.tolist() for a in actions],
     }))
+
+
+def load_prompts(out: str | Path) -> tuple[np.ndarray, np.ndarray]:
+    """The exported prompts back as (count, frames, H, W) frames and (count, frames - 1)
+    keys: the reference for how the page unpacks them."""
+    out = Path(out)
+    p = json.loads((out / "prompts.json").read_text())
+    meta = json.loads((out / "meta.json").read_text())
+    raw = np.fromfile(out / "prompts.bin", np.uint8)
+    raw = raw.reshape(p["count"], p["frames"], meta["height"], p["bytes_per_row"])
+    if p.get("bits_per_pixel", 1) == 4:
+        frames = np.empty(raw.shape[:-1] + (meta["width"],), np.uint8)
+        frames[..., 0::2], frames[..., 1::2] = raw >> 4, raw & 15
+    else:
+        frames = np.unpackbits(raw, axis=-1).astype(bool)
+    return frames, np.array(p["actions"], np.int64)
 
 
 def game_over_pixels(height: int, width: int) -> list[int]:
@@ -193,10 +220,25 @@ def export(model: DiT, out_dir: str | Path) -> Path:
                           input_names=["past_k", "past_v", "new_k", "new_v"],
                           output_names=["next_k", "next_v"], dynamo=True, external_data=False)
     halve_initializers(out / "model.onnx")
-    s["game_over_pixels"] = game_over_pixels(s["height"], s["width"])
+    game = game_of(model)
+    s["game"] = game
+    if game == "explore":
+        from games.palette import PALETTE
+
+        s["keys"] = ["NOOP", "UP", "DOWN", "LEFT", "RIGHT"]
+        s["palette"] = PALETTE.tolist()
+        s["game_over_pixels"] = []
+    else:
+        s["keys"] = ["NOOP", "JUMP", "DUCK"]
+        s["game_over_pixels"] = game_over_pixels(s["height"], s["width"])
     (out / "meta.json").write_text(json.dumps(s))
-    export_prompts(out)
+    export_prompts(out, game)
     return out
+
+
+def game_of(model: DiT) -> str:
+    """'explore' for a 16-colour model, 'dino' for a black-and-white one."""
+    return "explore" if model.config.channels == 4 else "dino"
 
 
 class OnnxStream:
@@ -277,9 +319,12 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="Export the model for the browser.")
     parser.add_argument("weights", nargs="?", default=None, help="default: the released weights")
-    parser.add_argument("out", nargs="?", default="docs/play/model")
+    parser.add_argument("out", nargs="?", default=None,
+                        help="default: docs/play/model (dino) or docs/explore/model")
     args = parser.parse_args()
-    out = export(load(args.weights, "cpu"), args.out)
+    model = load(args.weights, "cpu")
+    default = "docs/explore/model" if game_of(model) == "explore" else "docs/play/model"
+    out = export(model, args.out or default)
     for f in sorted(out.iterdir()):
         print(f"{f}: {f.stat().st_size / 1e6:.1f} MB")
 
