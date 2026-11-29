@@ -424,3 +424,48 @@ commit(s).
   suspect for the missing shots (too few examples) was wrong by orders of magnitude;
   the real gaps are elsewhere -- deaths and GAME OVER in the dungeon, sideways hops,
   diamonds -- and none would have shown in a validation loss.
+
+### 32. A mechanics benchmark: did the event happen as planned? (2026-11-29)
+- **Why:** validation loss says how close the pixels are, not whether a jump happened
+  on time. Every claim so far about what a model "does" came from eyeballing a few
+  rollouts. We wanted one fixed set, per game, that scores each mechanic.
+- **What we built** (`games/gunner/bench.py`, `tiny_world_model/bench.py`, sets in
+  `benchmarks/gunner-classic` and `-random`, 2 MB each): 10 mechanics x 16 scenarios.
+  A scenario is 8 real frames, a key plan and a control plan from the same start
+  (tap A vs nothing, hold B vs nothing, run right vs stand). `build` plays thousands of
+  starts on the engine and keeps one only when the engine shows the mechanic with the
+  plan and not with the control. **Readers** turn any frame into what a player sees --
+  the hero's row and facing, a shot at the muzzle, lives, kills, enemy shots, ground
+  scroll, GAME OVER -- by matching the world's own sprites, so engine and model frames
+  go through the same code. A scenario passes only if the model matches the engine on
+  both plan and control: ignoring the keys fails the plan, drawing the event whatever
+  you press fails the control.
+- **Checking the checker:** the engine scores 160/160; a model that ignores keys
+  (plays the control both times) 32/160, exactly the two mechanics no key drives
+  (walls, enemy fire). Readers against the engine's state: hero row 100%, lives and
+  kills 100%, shot onsets 98%, scroll 100% (classic).
+- **Two reader bugs the self-test caught:** an empty lives slot over sky of the
+  icon's colour matched every opaque pixel of the icon (read 6 lives); and a 3-pixel
+  shot matches any stretch of ground in its colour. Readers now count a sprite only
+  where it differs from its surroundings. What's left (5% of random-look frames) are
+  worlds that draw the lives icon in the sky's own colour -- invisible to a player
+  too, a readability bug in the themes.
+- **The mixed model (`mixed-dit256x12-causal`, step 12k) on gunner-classic: 31/160.**
+
+  | mechanic | pass | | mechanic | pass |
+  |---|---|---|---|---|
+  | run right | 15/16 | | hold fire | 0/16 |
+  | run left | 15/16 | | kill | 0/16 |
+  | wall stops you | 0/16 (runs through) | | death | 0/16 |
+  | jump (A tapped) | 0/16 | | GAME OVER | 0/16 |
+  | shoot (B tapped) | 0/16 | | enemy fires | 1/16 |
+
+  Hero sprite drawn right (80%+ of its pixels) on 53% of the frames the engine shows
+  it; 9 phantom kills/deaths/GAME OVERs in 150 controls. Running is the one thing it
+  learned. **Jumping is dino's bot confound again:** with A held it jumped in 4/16, U
+  held 7/16, right+A 5/16, at frames 2-19 when the engine jumps at frame 0, and 3
+  controls jumped unasked. When it does jump the arc is the engine's to the pixel (20
+  px peak). It learned *when the bot jumps*, not what A does.
+- **Lesson:** "it plays the game" from a GIF was badly optimistic. Scored per event,
+  the model ran and did almost nothing else on command. Next: train the run-and-gun
+  alone and score it on this, so a mix is never blamed for what one game can't learn.

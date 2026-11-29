@@ -48,6 +48,7 @@ games/
     play.py        pygame window: arrows or WASD walk, N new map, --bot to watch
   gunner/          a side-scrolling run-and-gun in 16 colours (same layout as explore/)
     sprites.py     letter-art sprites and the classic four biomes' tiles
+    bench.py       mechanics benchmark: scenarios, frame readers, verdicts (numpy)
     theme.py       each world's looks, cast and physics, drawn from its seed
     game.py        GunnerGame, action()/parts(), level(), CLASSIC_BIOMES
     bots.py        Gunner: runs, shoots, jumps walls, pits and shots
@@ -79,6 +80,7 @@ tiny_world_model/  the model (all torch)
   web.py           export to ONNX for the browser; OnnxStream, the page's loop in Python
   explore_eval.py  score an explorer model's rollouts against the engine
   attention.py     attention maps of a rollout, and a local viewer (attention.html)
+  bench.py         score a model on a game's mechanics benchmark
 notebooks/
   train_dino_dit.ipynb   Colab: clone, install, train with live display
 docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-world-model
@@ -91,6 +93,7 @@ docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-worl
   play/            the dino model in the browser (index.html) and its ONNX files (model/)
   explore/         the explorer model in the browser, the same way
 modal_app.py       submit a training run to a GPU on Modal (the other way to train)
+benchmarks/        frozen mechanics benchmarks (gunner-classic, gunner-random)
 tests/             engine, data, model and training tests; no pygame needed
 ```
 
@@ -450,6 +453,21 @@ lives, then GAME OVER and the frame freezes. No model yet.
   --random-keys 0.5 --context-prob 0.5 --causal ...` (`--game gunner` sets 64 x 96,
   4 planes, `predict="data"`). A local smoke run (width 64 x 2, batch 4, 200 steps,
   MPS) trains, validates, samples and checkpoints: loss 1.85 -> 0.33, ~73 clips/s.
+- **Mechanics benchmark (`games/gunner/bench.py`, `benchmarks/gunner-<look>/`):** did
+  the event happen as planned? 10 mechanics x 16 scenarios: run right, run left, wall
+  stops you, jump (A tapped), shoot (B tapped), hold fire, kill, death, GAME OVER, enemy
+  fires. A scenario is 8 real frames, a key plan (24 or 32 frames) and a control plan
+  from the same start; `build` keeps one only if the engine shows the mechanic with
+  the plan and not the control, and its readers can see it. Readers turn any frame,
+  engine's or model's, into the hero's row and facing (the camera holds the hero at
+  column 36), shots at the muzzle, lives, kills, enemy shots, ground scroll and GAME
+  OVER, by matching the world's own sprites. A scenario passes only if the model
+  matches the engine on the plan **and** the control (onsets within 1-3 frames).
+  `python -m tiny_world_model.bench CKPT [--set gunner-random] [--gif out.gif]` scores a
+  12-action or 20-key model (~90 s on MPS). Sanity: the engine passes 160/160, a
+  key-blind model 32/160 (the two no-key mechanics); readers match the engine's state
+  (hero row 100%, lives and kills 100% classic). Some random worlds draw the lives icon
+  in the sky's colour, invisible to a player too (5% of frames).
 - **MPS gotcha (fixed in `train.py`):** `.to(device, non_blocking=True)` of an unpinned
   batch on MPS hung the next `.cpu()` -- the checkpoint save -- forever. Async copies
   are now CUDA-only (pinned memory).
