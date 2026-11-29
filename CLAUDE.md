@@ -45,6 +45,8 @@ games/
     rollout.py     clip_stream: a new level per clip, entered at a random point
     dataset.py     GunnerClips
     play.py        pygame window; --bot to watch
+  controller.py    the shared controller: d-pad + A + B, 20 keys, and each game's reading
+  mixed.py         clips of both colour games in controller keys (mixed_dataset.py: torch)
 tiny_world_model/  the model (all torch)
   tokenizer.py     patchify / unpatchify clips into 2x8x8 tubelet tokens (lossless)
   dit.py           DiT: the diffusion transformer, DiTConfig
@@ -324,6 +326,37 @@ lives, then GAME OVER and the frame freezes. No model yet.
 - **MPS gotcha (fixed in `train.py`):** `.to(device, non_blocking=True)` of an unpinned
   batch on MPS hung the next `.cpu()` -- the checkpoint save -- forever. Async copies
   are now CUDA-only (pinned memory).
+
+## One model of several games (`games/controller.py`, `games/mixed.py`)
+
+The aim is a general-purpose game world model, so its input is what any game gets: a
+controller. **Keys are controller states, the same tokens in every game:** a d-pad
+(none, up, down, left, right; one at a time) and buttons A and B, `key = dpad * 4 +
+A * 2 + B`, 20 keys, `KEY_NAMES` NONE, B, A, AB, U, ... RAB. On the keyboard: arrows
+or WASD, A = Z/Space, B = X/J. What a key does is the game's business:
+
+| controller | explorer | run-and-gun |
+|---|---|---|
+| d-pad | walk | left/right run, up jumps |
+| A | nothing | jump |
+| B | nothing | shoot |
+
+- `to_explore` / `to_gunner` turn a key into the game's own action; `from_*` turn a
+  bot's action into a key (a bot's jump is A).
+- **Mixed clips** (`mixed_stream`, `MixedClips`, `TrainConfig(game="explore+gunner")`):
+  each clip from one game at random (equal by default), made like that game's own
+  clips, then 32 frames by its bot (keys read as the controller) or by random
+  controller keys -- all 20, buttons included, in both games, so "B does nothing
+  here" is seen and learned. ~101 clips/s per core. Validation (`interleaved`)
+  alternates the games. A model needs `actions=20`, 64 x 96, 4 planes.
+- **Playing:** `python -m tiny_world_model.play CKPT --game gunner` (or explore) starts
+  a 20-key model on that game's real frames; the keyboard is the controller either way.
+- A local smoke run (width 64 x 2, batch 4, 200 steps, MPS) trains, validates,
+  samples and checkpoints, and the checkpoint loads in the player.
+- How long to train: the explorer from scratch had clean sample frames by step 2,000
+  and EMA val 0.69 / 0.45 / 0.27 / 0.21 / 0.153 at 1k / 2k / 5k / 10k / 30k; dino's
+  causal fine-tune followed JUMP on time 12/16 by step 2,000. Rollouts were only
+  scored against the engine at the end, so "usable" earlier is inferred.
 
 ## Training data
 

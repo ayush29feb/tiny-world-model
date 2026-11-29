@@ -333,9 +333,93 @@ def borrowed_prompts(source: GameSpec, target: GameSpec) -> type:
     return Borrowed
 
 
-def game_for(model: DiT) -> GameSpec:
-    """Which game a model plays, from its frame shape and how many keys it has."""
+def _pad_keys(pygame):
+    """The controller on the keyboard: d-pad, A, B (games/controller.py)."""
+    from games import controller as C
+
+    dpad = {pygame.K_UP: C.UP, pygame.K_w: C.UP, pygame.K_DOWN: C.DOWN, pygame.K_s: C.DOWN,
+            pygame.K_LEFT: C.LEFT, pygame.K_a: C.LEFT, pygame.K_RIGHT: C.RIGHT,
+            pygame.K_d: C.RIGHT}
+    return dpad, (pygame.K_z, pygame.K_SPACE), (pygame.K_x, pygame.K_j)
+
+
+def _pad_held(pygame, pressed):
+    from games import controller as C
+
+    dpad, a, b = _pad_keys(pygame)
+    d = next((v for k, v in dpad.items() if pressed[k]), C.NONE)
+    k = C.key(d, any(pressed[x] for x in a), any(pressed[x] for x in b))
+    return k or None
+
+
+def _pad_tapped(pygame, key):
+    from games import controller as C
+
+    dpad, a, b = _pad_keys(pygame)
+    if key in dpad:
+        return C.key(dpad[key])
+    return C.key(a=True) if key in a else C.key(b=True) if key in b else None
+
+
+def _pad_combine(held, tapped):
+    """The d-pad held, else one tapped; a button held or tapped."""
+    from games import controller as C
+
+    hd, ha, hb = C.parts(held or 0)
+    td, ta, tb = C.parts(tapped or 0)
+    return C.key(hd or td, ha or ta, hb or tb)
+
+
+def _pad_colours():
+    from games import controller as C
+
+    base = ((130, 130, 125), (60, 170, 90), (70, 120, 220), (208, 138, 44), (176, 79, 176))
+    out = []
+    for k in range(C.NUM_KEYS):
+        d, a, b = C.parts(k)
+        c = np.array(base[d], float)
+        if a:
+            c = 0.55 * c + 0.45 * np.array((235, 235, 230))
+        if b:
+            c = 0.6 * c + 0.4 * np.array((242, 209, 74))
+        out.append(tuple(int(v) for v in c))
+    return tuple(out)
+
+
+def controller_spec(game: str) -> GameSpec:
+    """A model of several games (games.mixed) reads the shared controller: the same
+    keyboard keys in every game. `game` picks the real frames it starts from."""
+    from games import controller as C
+
+    source = {"explore": EXPLORE, "gunner": GUNNER}[game]
+    translate = {"explore": C.from_explore, "gunner": C.from_gunner}[game]
+
+    class Prompts:
+        def __init__(self, rng: np.random.Generator) -> None:
+            self.inner = source.prompts(rng)
+
+        def next(self, clear: int = 0) -> tuple[np.ndarray, np.ndarray]:
+            frames, keys = self.inner.next(clear)
+            return frames, np.array([translate(int(k)) for k in keys], np.int64)
+
+    return GameSpec(
+        name=f"{game} (one model of both games)", keys=C.KEY_NAMES, colours=_pad_colours(),
+        prompts=Prompts, to_rgb=_explore_rgb, crashed=_gunner_crashed, held=_pad_held,
+        tapped=_pad_tapped, combine=_pad_combine,
+    )
+
+
+def game_for(model: DiT, choice: str | None = None) -> GameSpec:
+    """Which game a model plays, from its frame shape and how many keys it has. A
+    model of several games (20 controller keys) starts on `choice`, the explorer by
+    default."""
+    from games.controller import NUM_KEYS
+
     c = model.config
+    if c.channels == 4 and c.actions == NUM_KEYS:
+        return controller_spec(choice or "explore")
+    if choice is not None:
+        raise SystemExit("--game is for a model trained on several games")
     if c.channels == 4:
         return GUNNER if c.actions == len(GUNNER.keys) else EXPLORE
     return DINO
@@ -744,6 +828,8 @@ def main() -> None:
     parser.add_argument("--scale", type=int, default=4, help="screen pixels per game pixel")
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--game", choices=("explore", "gunner"),
+                        help="which game to play, for a model trained on both")
     parser.add_argument("--prompts", choices=("explore", "gunner"),
                         help="start from another game's real frames (keys translated): "
                              "e.g. an explorer model on the run-and-gun")
@@ -756,7 +842,7 @@ def main() -> None:
                              "python -m tiny_world_model.explore_eval")
         record(model, args.record, args.frames, args.steps, args.seed, args.keys, args.scale)
     else:
-        spec = game_for(model)
+        spec = game_for(model, args.game)
         if args.prompts and args.prompts != spec.name:
             source = {"explore": EXPLORE, "gunner": GUNNER}[args.prompts]
             if (source.name, spec.name) not in KEY_TRANSLATIONS:

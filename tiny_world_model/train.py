@@ -79,8 +79,9 @@ class TrainConfig:
     random_keys: float = 0.0
 
     # Which game's clips to train on: "dino" (48 x 128, black and white, 3 actions),
-    # "explore" (64 x 96, 16 colours, 5 actions) or "gunner" (64 x 96, 16 colours, 12
-    # key combinations). The model must match; see GAMES.
+    # "explore" (64 x 96, 16 colours, 5 actions), "gunner" (64 x 96, 16 colours, 12
+    # key combinations) or "explore+gunner" (both, keys from one shared controller, 20
+    # combinations). The model must match; see GAMES.
     game: str = "dino"
     data_seed: int = 0
     num_workers: int = 2
@@ -163,6 +164,9 @@ GAMES = {
     "dino": {"height": 48, "width": 128, "channels": 1, "actions": 3},
     "explore": {"height": 64, "width": 96, "channels": 4, "actions": 5},
     "gunner": {"height": 64, "width": 96, "channels": 4, "actions": 12},
+    # Both at once, one model, its keys the shared controller (games/controller.py):
+    # a d-pad and buttons A and B, 20 combinations, the same tokens in every game.
+    "explore+gunner": {"height": 64, "width": 96, "channels": 4, "actions": 20},
 }
 
 
@@ -183,6 +187,10 @@ def game_dataset(cfg: TrainConfig, seed: int):
         from games.explore.dataset import ExploreClips
 
         return ExploreClips(seed=seed, clip_len=cfg.model.frames - 1, random_keys=cfg.random_keys)
+    if cfg.game == "explore+gunner":
+        from games.mixed_dataset import MixedClips
+
+        return MixedClips(seed=seed, clip_len=cfg.model.frames - 1, random_keys=cfg.random_keys)
     if cfg.game == "gunner":
         from games.gunner.dataset import GunnerClips
 
@@ -196,6 +204,10 @@ def game_clips(cfg: TrainConfig, seed: int, n: int) -> list:
     """The first `n` clips of cfg.game's stream for `seed`: fixed validation clips and
     the keys the sample GIFs ask for. Dino's are bot-only; the explorer's are its
     usual half-random mix (its data has no bot-only past to stay comparable with)."""
+    if cfg.game == "explore+gunner":
+        from games.mixed import interleaved  # half each, in turn
+
+        return list(itertools.islice(interleaved(seed, clip_len=cfg.model.frames - 1), n))
     if cfg.game == "explore":
         from games.explore.rollout import clip_stream
     elif cfg.game == "gunner":

@@ -67,7 +67,8 @@ def build_overrides(
     compile: bool = False,  # noqa: A002 - named after TrainConfig.compile
     num_workers: int = 2,
     config: str = "{}",
-    game: str = "dino",  # "explore" or "gunner": also sets the frame size and colours
+    game: str = "dino",  # "explore", "gunner" or "explore+gunner": also sets the frame
+    # size and colours
 ) -> dict:
     """TrainConfig settings from the command line: the flags, then `config` over them."""
     overrides: dict = {
@@ -94,7 +95,7 @@ def build_overrides(
         },
     }
     overrides["game"] = game
-    if game in ("explore", "gunner"):  # 64 x 96, 16 colours as 4 binary planes
+    if game in ("explore", "gunner", "explore+gunner"):  # 64 x 96, 16 colours, 4 planes
         # A 512-value colour token is wider than the model, so predict clean frames,
         # not velocity (see DiTConfig.predict).
         overrides["model"].update(height=64, width=96, channels=4, predict="data")

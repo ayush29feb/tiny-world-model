@@ -107,3 +107,11 @@ def test_game_explore_sets_the_colour_frame_shape():
     assert cfg.game == "explore"
     assert (cfg.model.height, cfg.model.width, cfg.model.channels) == (64, 96, 4)
     assert cfg.model.predict == "data"  # its tokens are wider than the model
+
+
+def test_game_explore_plus_gunner_is_one_colour_model_with_controller_keys():
+    cfg = modal_app.build_config("run11", modal_app.build_overrides(game="explore+gunner",
+                                                                    actions=20))
+    assert cfg.game == "explore+gunner"
+    assert (cfg.model.height, cfg.model.width, cfg.model.channels) == (64, 96, 4)
+    assert cfg.model.predict == "data" and cfg.model.actions == 20
