@@ -1,0 +1,133 @@
+"""The explorer: an endless colour map that has to stay the same when you come back."""
+
+import numpy as np
+import pytest
+
+from games.explore import Action, ExploreConfig, ExploreGame, Ground, terrain
+from games.explore.game import BLOCKED, STEP
+from games.palette import PALETTE, to_rgb
+
+C = ExploreConfig()
+VIEW = C.view * C.tile
+
+
+def walk(game, action, tiles=1):
+    for _ in range(tiles * C.step_frames):
+        frame = game.step(action)
+    return frame
+
+
+def open_direction(game):
+    for a in (Action.RIGHT, Action.LEFT, Action.UP, Action.DOWN):
+        dx, dy = STEP[a]
+        one, two = (game.x + dx, game.y + dy), (game.x + 2 * dx, game.y + 2 * dy)
+        if not game.blocked(*one) and not game.blocked(*two):
+            return a
+    pytest.skip("boxed in on this seed")
+
+
+def test_a_frame_is_palette_indices():
+    frame = ExploreGame(seed=0).render()
+    assert frame.shape == (64, 96) and frame.dtype == np.uint8
+    assert frame.max() < len(PALETTE)
+    assert to_rgb(frame).shape == (64, 96, 3)
+
+
+def test_same_seed_and_keys_give_the_same_frames():
+    keys = [Action.RIGHT] * 12 + [Action.DOWN] * 8 + [Action.NOOP] * 3 + [Action.LEFT] * 9
+    a, b = ExploreGame(seed=5), ExploreGame(seed=5)
+    assert all(np.array_equal(a.step(k), b.step(k)) for k in keys)
+
+
+def test_the_map_is_a_pure_function_of_seed_and_place():
+    xs, ys = np.meshgrid(np.arange(-500, -440), np.arange(9000, 9060))
+    assert np.array_equal(terrain(3, xs, ys), terrain(3, xs, ys))
+    assert not np.array_equal(terrain(3, xs, ys), terrain(4, xs, ys))
+    # Computing a tile alone or in a block gives the same answer.
+    assert int(terrain(3, -470, 9030)) == terrain(3, xs, ys)[30, 30]
+
+
+def test_the_map_has_every_kind_of_ground():
+    xs, ys = np.meshgrid(np.arange(300), np.arange(300))
+    shares = {k: (terrain(1, xs, ys) == k).mean() for k in Ground}
+    assert all(v > 0 for v in shares.values()), shares
+    assert sum(shares[k] for k in BLOCKED) < 0.5, "most of the map should be walkable"
+
+
+def test_a_step_takes_step_frames_and_moves_one_tile():
+    game = ExploreGame(seed=2)
+    a = open_direction(game)
+    x, y = game.x, game.y
+    for _ in range(C.step_frames - 1):
+        game.step(a)
+        assert (game.x, game.y) == (x, y), "still between tiles"
+    game.step(a)
+    dx, dy = STEP[a]
+    assert (game.x, game.y) == (x + dx, y + dy)
+
+
+def test_keys_pressed_mid_step_are_ignored():
+    game = ExploreGame(seed=2)
+    a = open_direction(game)
+    game.step(a)
+    turn = Action.UP if a in (Action.LEFT, Action.RIGHT) else Action.LEFT
+    for _ in range(C.step_frames - 1):
+        game.step(turn)
+    dx, dy = STEP[a]
+    assert game.facing == a and game.moving is None
+
+
+def test_walking_into_an_obstacle_turns_you_but_does_not_move_you():
+    for seed in range(50):
+        game = ExploreGame(seed=seed)
+        for a in (Action.RIGHT, Action.LEFT, Action.UP, Action.DOWN):
+            dx, dy = STEP[a]
+            if game.blocked(game.x + dx, game.y + dy):
+                before = game.render()
+                after = walk(game, a)
+                assert (game.x, game.y) == (game.x, game.y) and game.moving is None
+                assert game.facing == a
+                assert not np.array_equal(before, after), "the explorer faces the wall"
+                assert np.array_equal(before[:, VIEW:], after[:, VIEW:]), "nothing else changed"
+                return
+    pytest.fail("no seed starts next to an obstacle")
+
+
+def test_coming_back_shows_exactly_the_same_world():
+    """The property a world model's memory is checked against: walk away and back
+    and the view is identical to the pixel, though the explored count has grown."""
+    game = ExploreGame(seed=4)
+    a = open_direction(game)
+    back = {Action.RIGHT: Action.LEFT, Action.LEFT: Action.RIGHT,
+            Action.UP: Action.DOWN, Action.DOWN: Action.UP}[a]
+    start = game.render()
+    walk(game, a, tiles=2)
+    end = walk(game, back, tiles=2)
+    world = np.ones((C.height, VIEW), bool)  # everything but the explorer, who now
+    me = (C.view // 2) * C.tile               # faces the other way
+    world[me : me + C.tile, me : me + C.tile] = False
+    assert np.array_equal(start[:, :VIEW][world], end[:, :VIEW][world])
+    assert game.explored_count > ExploreGame(seed=4).explored_count
+
+
+def test_exploring_reveals_the_minimap_and_counts_up():
+    game = ExploreGame(seed=6)
+    first = game.explored_count
+    assert first == (2 * C.reveal + 1) ** 2
+    a = open_direction(game)
+    walk(game, a, tiles=2)
+    assert game.explored_count == first + 2 * (2 * C.reveal + 1)
+
+
+def test_every_game_starts_with_room_to_walk():
+    for seed in range(20):
+        game = ExploreGame(seed=seed)
+        assert not game.blocked(game.x, game.y)
+        assert any(not game.blocked(game.x + dx, game.y + dy) for dx, dy in STEP.values())
+
+
+def test_reset_without_a_seed_replays_the_same_map():
+    game = ExploreGame(seed=8)
+    first = game.render()
+    walk(game, open_direction(game), tiles=3)
+    assert np.array_equal(game.reset(), first)

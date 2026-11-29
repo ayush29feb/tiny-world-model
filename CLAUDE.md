@@ -27,6 +27,10 @@ games/
     dataset.py     DinoClips, a PyTorch IterableDataset (the only torch import)
     measure.py     read a frame back: altitude, sprite height, score, GAME OVER
     play.py        pygame window for a human (the only pygame import in games/)
+  palette.py       the 16-colour palette, letter-art colour sprites, to_rgb
+  explore/
+    tiles.py       colour tiles (grass, sand, water, trees, rocks) and the explorer
+    game.py        headless engine: ExploreGame, Action, ExploreConfig, terrain()
 tiny_world_model/  the model (all torch)
   tokenizer.py     patchify / unpatchify clips into 2x8x8 tubelet tokens (lossless)
   dit.py           DiT: the diffusion transformer, DiTConfig
@@ -49,7 +53,8 @@ tests/             engine, data, model and training tests; no pygame needed
 
 ## Rules for game code
 
-- **A frame is a 2D `bool` numpy array, `[row, column]`, True = on.** Everything visible,
+- **A frame is a 2D numpy array, `[row, column]`: `bool` (True = on) in a binary game,
+  `uint8` palette indices 0-15 in a colour game (`games/palette.py`).** Everything visible,
   including the score and any text, is drawn into it. Never add state that matters to the
   game but is not in the frame without saying so.
 - **Engines are headless and pure numpy.** `step(action)` returns the next frame. pygame
@@ -75,6 +80,29 @@ tests/             engine, data, model and training tests; no pygame needed
   pixel but hits a standing one. Birds appear from score 100.
 - Speed goes from 2 to 4 pixels per frame, reaching the top after 2000 frames.
   Peak jump height is about 18 pixels. All tuning is in `DinoConfig`.
+
+## The explorer (`games/explore/`)
+
+A top-down, 16-colour explorer on an endless map. No bots, data or model yet.
+
+- **Frame 64 x 96 `uint8`:** an 8 x 8-tile view (8 px tiles) and a 32 px panel: a
+  tiles-explored counter and a 15 x 15-tile minimap, 2 px a tile, coloured by ground
+  once explored and ink (fog) before. 64 x 96 is 8 x 12 patches: 96 tokens a frame,
+  the same as dino, so a model of the same shape fits.
+- **Actions:** NOOP, UP, DOWN, LEFT, RIGHT. Walking is tile by tile: a key pressed
+  while standing still faces that way and, if the next tile is open, starts a step of
+  4 frames (2 px a frame) during which keys are ignored. Against water, a tree or a
+  rock you only turn -- the facing is drawn, so the key still shows.
+- **The map is a pure function of `(seed, x, y)`** (`terrain`: value noise for
+  elevation and forest, a per-tile hash for rocks and flowers). It is never stored,
+  so coming back shows exactly what was there (tested to the pixel). This is the one
+  place randomness bypasses the game's `np.random.Generator`, on purpose: the map is
+  endless and must not depend on the order it is visited. The Generator picks where
+  you start, somewhere with at least 150 tiles reachable.
+- About 20% water, 10% sand, 49% grass and flowers, 19% trees, 1% rocks.
+- **~80 us a frame,** with terrain cached in a 48 x 48-tile window around you that is
+  recomputed when you are 12 tiles from its middle (computing every tile every frame
+  was ~400 us).
 
 ## Training data
 

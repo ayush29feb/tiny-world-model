@@ -1,0 +1,313 @@
+"""A top-down explorer on an endless map, as a headless engine of 16-colour frames.
+
+You walk one tile at a time with the arrow keys; the view scrolls to keep you in the
+middle. A side panel shows how many tiles you have explored and a minimap that
+fills in as you go: explored ground clears, explored obstacles turn solid, and what
+you haven't seen yet stays hatched.
+
+    game = ExploreGame(seed=0)
+    frame = game.reset()               # (64, 96) uint8 palette indices, 0..15
+    rgb = games.palette.to_rgb(frame)  # (64, 96, 3) for looking at it
+    frame = game.step(Action.RIGHT)
+    game.position, game.explored_count
+
+The map is endless in every direction and never stored: the ground at a tile is a
+pure function of (seed, x, y), layered value noise for elevation and forest cover
+plus a per-tile hash for scattered rocks and flowers. Walk away and come back and
+you find exactly the same world, which is what lets a world model's memory be
+checked against the truth. Only what you have explored is state.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import IntEnum
+
+import numpy as np
+
+from games.bitmap import draw_text, text_width
+from games.explore import tiles
+from games.palette import Color, stamp
+
+
+class Action(IntEnum):
+    NOOP = 0
+    UP = 1
+    DOWN = 2
+    LEFT = 3
+    RIGHT = 4
+
+
+STEP = {Action.UP: (0, -1), Action.DOWN: (0, 1), Action.LEFT: (-1, 0), Action.RIGHT: (1, 0)}
+FACING = {Action.UP: "up", Action.DOWN: "down", Action.LEFT: "left", Action.RIGHT: "right"}
+
+
+class Ground(IntEnum):
+    WATER = 0
+    SAND = 1
+    GRASS = 2
+    FLOWERS = 3
+    TREE = 4
+    ROCK = 5
+
+
+BLOCKED = (Ground.WATER, Ground.TREE, Ground.ROCK)
+ATLAS = np.stack([tiles.WATER, tiles.SAND, tiles.GRASS, tiles.FLOWERS, tiles.TREE, tiles.ROCK])
+# One colour per kind of ground on the minimap.
+MAP_COLOR = np.array([Color.WATER, Color.SAND, Color.GRASS, Color.GRASS, Color.FOREST,
+                      Color.ROCK], np.uint8)
+
+
+@dataclass(frozen=True)
+class ExploreConfig:
+    tile: int = 8  # pixels per tile, both ways
+    view: int = 8  # tiles across and down the view
+    panel: int = 32  # pixels of side panel to the right of the view
+    step_frames: int = 4  # frames to walk one tile: 2 pixels a frame
+    reveal: int = 4  # tiles within this distance of you count as explored
+    map_tiles: int = 15  # tiles across the minimap, centred on you
+    map_scale: int = 2  # minimap pixels per tile
+
+    # Terrain. Elevation below `water` is water, below `sand` is beach; forest
+    # cover above `forest` grows trees on land.
+    elevation_scale: float = 14.0
+    forest_scale: float = 9.0
+    water: float = 0.33
+    sand: float = 0.38
+    forest: float = 0.6
+    rock_chance: float = 0.03
+    flower_chance: float = 0.05
+
+    @property
+    def height(self) -> int:
+        return self.view * self.tile
+
+    @property
+    def width(self) -> int:
+        return self.view * self.tile + self.panel
+
+
+# --- the endless map -----------------------------------------------------------
+
+_MASK = (1 << 64) - 1
+
+
+def _hash(seed: int, x: np.ndarray, y: np.ndarray, salt: int) -> np.ndarray:
+    """A well-mixed 64-bit hash of (seed, x, y, salt) per element (splitmix64).
+    Multiplication wraps around on purpose."""
+    with np.errstate(over="ignore"):
+        return _mix(seed, x, y, salt)
+
+
+def _mix(seed: int, x, y, salt: int) -> np.ndarray:
+    h = (np.asarray(x, np.int64).astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)
+         ^ np.asarray(y, np.int64).astype(np.uint64) * np.uint64(0xC2B2AE3D27D4EB4F)
+         ^ np.uint64((seed * 0x165667B19E3779F9 + salt * 0x27D4EB2F165667C5) & _MASK))
+    h = (h ^ (h >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    h = (h ^ (h >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    return h ^ (h >> np.uint64(31))
+
+
+def _unit(seed: int, x, y, salt: int) -> np.ndarray:
+    """A uniform number in [0, 1) per tile, fixed by (seed, x, y, salt)."""
+    return (_hash(seed, x, y, salt) >> np.uint64(11)).astype(np.float64) / float(1 << 53)
+
+
+def _value_noise(seed: int, x: np.ndarray, y: np.ndarray, scale: float, salt: int) -> np.ndarray:
+    """Smooth noise in [0, 1): random values on a lattice `scale` tiles apart,
+    blended with a smoothstep between the four corners around each tile."""
+    fx, fy = x / scale, y / scale
+    x0, y0 = np.floor(fx).astype(np.int64), np.floor(fy).astype(np.int64)
+    tx, ty = fx - x0, fy - y0
+    sx, sy = tx * tx * (3 - 2 * tx), ty * ty * (3 - 2 * ty)
+    v00, v10 = _unit(seed, x0, y0, salt), _unit(seed, x0 + 1, y0, salt)
+    v01, v11 = _unit(seed, x0, y0 + 1, salt), _unit(seed, x0 + 1, y0 + 1, salt)
+    top = v00 + (v10 - v00) * sx
+    bottom = v01 + (v11 - v01) * sx
+    return top + (bottom - top) * sy
+
+
+def terrain(seed: int, x, y, config: ExploreConfig = ExploreConfig()) -> np.ndarray:
+    """The ground at tiles (x, y): a Ground per element, the same every time."""
+    x = np.asarray(x, np.float64)
+    y = np.asarray(y, np.float64)
+    c = config
+    elevation = (0.65 * _value_noise(seed, x, y, c.elevation_scale, 1)
+                 + 0.35 * _value_noise(seed, x, y, c.elevation_scale / 2.5, 2))
+    forest = _value_noise(seed, x, y, c.forest_scale, 3)
+    scatter = _unit(seed, x, y, 4)
+    ground = np.full(x.shape, Ground.GRASS, np.int8)
+    ground[scatter < c.rock_chance + c.flower_chance] = Ground.FLOWERS
+    ground[scatter < c.rock_chance] = Ground.ROCK
+    ground[(forest > c.forest) & (scatter < 0.75)] = Ground.TREE
+    ground[elevation < c.sand] = Ground.SAND
+    ground[elevation < c.water] = Ground.WATER
+    return ground
+
+
+# --- the game ------------------------------------------------------------------
+
+
+WINDOW = 48  # tiles of terrain kept around you; see ExploreGame._ground
+RECENTRE = 12  # recompute the window once you are this far from its centre
+MIN_OPEN_AREA = 150  # tiles you must be able to walk to from where you start
+
+
+class ExploreGame:
+    def __init__(self, seed: int | None = None, config: ExploreConfig | None = None) -> None:
+        self.config = config or ExploreConfig()
+        self.reset(seed)
+
+    def reset(self, seed: int | None = None) -> np.ndarray:
+        """A fresh game: a new map if `seed` is given, else the same one again.
+
+        You start on open ground near the middle of the map; `rng` picks where, so
+        two games on one map start in different places.
+        """
+        if seed is not None or not hasattr(self, "seed"):
+            self.seed = int(np.random.default_rng(seed).integers(2**31))
+        self.rng = np.random.default_rng(self.seed)
+        self._window: np.ndarray | None = None
+        self.x, self.y = self._start()
+        self.facing = Action.DOWN
+        self.moving: Action | None = None
+        self.progress = 0
+        self.tick = 0
+        self.explored: set[tuple[int, int]] = set()
+        self._reveal()
+        return self.render()
+
+    # -- rules --
+
+    def _ground(self, xs, ys) -> np.ndarray:
+        """Terrain at tiles near you, from a cached window around you.
+
+        Computing the noise for every tile of every frame cost ~400 us a frame. You
+        move one tile per `step_frames` frames, so a 48 x 48-tile window, recomputed
+        only when you are RECENTRE tiles from its middle, serves the view (5 tiles
+        each way), the minimap (7) and the next step (1) from memory.
+        """
+        half = WINDOW // 2
+        if (self._window is None or abs(self.x - self._wx - half) > RECENTRE
+                or abs(self.y - self._wy - half) > RECENTRE):
+            self._wx, self._wy = self.x - half, self.y - half
+            gx, gy = np.meshgrid(np.arange(self._wx, self._wx + WINDOW),
+                                 np.arange(self._wy, self._wy + WINDOW))
+            self._window = terrain(self.seed, gx, gy, self.config)
+        return self._window[np.asarray(ys) - self._wy, np.asarray(xs) - self._wx]
+
+    def blocked(self, x: int, y: int) -> bool:
+        return int(self._ground(x, y)) in BLOCKED
+
+    def _start(self) -> tuple[int, int]:
+        """An open tile from which at least MIN_OPEN_AREA tiles can be walked to, so
+        a game never starts boxed into a pocket of forest."""
+        r = 20
+        for _ in range(1000):
+            cx, cy = (int(v) for v in self.rng.integers(-10_000, 10_000, size=2))
+            gx, gy = np.meshgrid(np.arange(cx - r, cx + r + 1), np.arange(cy - r, cy + r + 1))
+            open_ = ~np.isin(terrain(self.seed, gx, gy, self.config), BLOCKED)
+            if not open_[r, r]:
+                continue
+            seen, frontier = {(r, r)}, [(r, r)]
+            while frontier and len(seen) < MIN_OPEN_AREA:
+                i, j = frontier.pop()
+                for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    a, b = i + di, j + dj
+                    if 0 <= a <= 2 * r and 0 <= b <= 2 * r and open_[a, b] and (a, b) not in seen:
+                        seen.add((a, b))
+                        frontier.append((a, b))
+            if len(seen) >= MIN_OPEN_AREA:
+                return cx, cy
+        raise RuntimeError("found no open start in 1000 tries")
+
+    def _reveal(self) -> None:
+        r = self.config.reveal
+        self.explored.update(
+            (self.x + dx, self.y + dy) for dx in range(-r, r + 1) for dy in range(-r, r + 1))
+
+    def step(self, action: int | Action) -> np.ndarray:
+        """Advance one frame. A key only matters when you're standing still: it turns
+        you to face that way and, if the next tile is open, starts a step there that
+        takes `step_frames` frames whatever is pressed meanwhile."""
+        action = Action(action)
+        if self.moving is None and action != Action.NOOP:
+            self.facing = action
+            dx, dy = STEP[action]
+            if not self.blocked(self.x + dx, self.y + dy):
+                self.moving, self.progress = action, 0
+        if self.moving is not None:
+            self.progress += 1
+            if self.progress == self.config.step_frames:
+                dx, dy = STEP[self.moving]
+                self.x, self.y = self.x + dx, self.y + dy
+                self.moving, self.progress = None, 0
+                self._reveal()
+        self.tick += 1
+        return self.render()
+
+    # -- state --
+
+    @property
+    def position(self) -> tuple[int, int]:
+        """Where you are in world pixels, mid-step included."""
+        c = self.config
+        px, py = self.x * c.tile, self.y * c.tile
+        if self.moving is not None:
+            dx, dy = STEP[self.moving]
+            shift = self.progress * c.tile // c.step_frames
+            px, py = px + dx * shift, py + dy * shift
+        return px, py
+
+    @property
+    def explored_count(self) -> int:
+        return len(self.explored)
+
+    # -- drawing --
+
+    def render(self) -> np.ndarray:
+        c = self.config
+        frame = np.full((c.height, c.width), Color.NAVY, dtype=np.uint8)
+        frame[:, : c.view * c.tile] = self._view()
+        self._panel(frame)
+        return frame
+
+    def _view(self) -> np.ndarray:
+        c = self.config
+        px, py = self.position
+        # You stand on the view's middle tile; the view's top-left world pixel:
+        ox, oy = px - (c.view // 2) * c.tile, py - (c.view // 2) * c.tile
+        tx0, ty0 = ox // c.tile, oy // c.tile
+        n = c.view + 1  # one extra tile each way covers a part-scrolled edge
+        xs, ys = np.meshgrid(np.arange(tx0, tx0 + n), np.arange(ty0, ty0 + n))
+        ground = self._ground(xs, ys)
+        world = ATLAS[ground].transpose(0, 2, 1, 3).reshape(n * c.tile, n * c.tile)
+        view = world[oy - ty0 * c.tile :, ox - tx0 * c.tile :][: c.view * c.tile, : c.view * c.tile]
+        view = view.copy()
+        at = (c.view // 2) * c.tile
+        stamp(view, tiles.EXPLORER[FACING[self.facing]], at, at)
+        return view
+
+    def _panel(self, frame: np.ndarray) -> None:
+        c = self.config
+        left = c.view * c.tile
+        frame[:, left] = Color.INK  # the panel's edge
+        count = f"{min(self.explored_count, 99999):05d}"
+        text = np.zeros_like(frame, dtype=bool)
+        draw_text(text, count, left + (c.panel - text_width(count)) // 2 + 1, 3)
+        frame[text] = Color.WHITE
+        # Minimap: the tiles around you, `map_scale` pixels each, in the colour of
+        # their ground once explored; fog (ink) until then.
+        n, s, half = c.map_tiles, c.map_scale, c.map_tiles // 2
+        xs, ys = np.meshgrid(np.arange(self.x - half, self.x - half + n),
+                             np.arange(self.y - half, self.y - half + n))
+        colours = MAP_COLOR[self._ground(xs, ys)]
+        seen = np.array([[(x, y) in self.explored for x, y in zip(rx, ry, strict=True)]
+                         for rx, ry in zip(xs, ys, strict=True)])
+        cells = np.where(seen, colours, np.uint8(Color.INK))
+        minimap = np.repeat(np.repeat(cells, s, axis=0), s, axis=1)
+        top, mx = 13, left + 2
+        frame[top : top + n * s, mx : mx + n * s] = minimap
+        # You: a white dot at the minimap's centre.
+        cx, cy = mx + half * s, top + half * s
+        frame[cy : cy + s, cx : cx + s] = Color.WHITE
