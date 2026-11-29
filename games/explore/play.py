@@ -1,9 +1,11 @@
 """Walk the explorer's endless map in a window.
 
-    python -m games.explore.play
+    python -m games.explore.play               # you play
+    python -m games.explore.play --bot explorer  # watch a bot (or --bot wanderer)
 
-Arrow keys walk (or WASD), N starts a new map, Esc or Q quits. The panel on the right
-is the minimap: it fills in as you explore.
+Arrow keys walk (or WASD), N starts a new map, Esc or Q quits. Find gold and
+diamonds: step on them to collect them. The panel on the right is the minimap: it
+fills in as you explore, and the tally under it counts what you've collected.
 """
 
 from __future__ import annotations
@@ -19,7 +21,10 @@ except ImportError:
     sys.exit("Playing needs pygame-ce. Install it with:  pip install -e '.[play]'")
 
 from games.explore import Action, ExploreGame
+from games.explore.bots import Explorer, Wanderer
 from games.palette import to_rgb
+
+BOTS = {"explorer": Explorer, "wanderer": Wanderer}
 
 KEYS = {
     pygame.K_UP: Action.UP, pygame.K_w: Action.UP,
@@ -40,7 +45,9 @@ def main() -> None:
     parser.add_argument("--scale", type=int, default=6, help="screen pixels per game pixel")
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--seed", type=int, default=None, help="make the first map repeatable")
+    parser.add_argument("--bot", choices=sorted(BOTS), help="watch a bot play instead")
     args = parser.parse_args()
+    bot = BOTS[args.bot](np.random.default_rng(args.seed)) if args.bot else None
 
     game = ExploreGame(seed=args.seed)
     frame = game.render()
@@ -61,11 +68,15 @@ def main() -> None:
                     running = False
                 elif event.key == pygame.K_n:
                     frame = game.reset(seed=int(np.random.default_rng().integers(2**31)))
+                    if bot is not None:
+                        bot = type(bot)(np.random.default_rng())
                 elif event.key in KEYS:
                     tapped = KEYS[event.key]
         held = pygame.key.get_pressed()
         action = next((a for k, a in KEYS.items() if held[k]), tapped or Action.NOOP)
         tapped = None
+        if bot is not None:
+            action = bot.act(game)
         frame = game.step(action)
         screen.blit(to_surface(frame, args.scale), (0, 0))
         pygame.display.flip()
