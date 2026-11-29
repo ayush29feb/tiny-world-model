@@ -49,6 +49,7 @@ tiny_world_model/  the model (all torch)
   weights.py       export playable weights; fetch the released ones (pinned SHA-256)
   web.py           export to ONNX for the browser; OnnxStream, the page's loop in Python
   explore_eval.py  score an explorer model's rollouts against the engine
+  attention.py     attention maps of a rollout, and a local viewer (attention.html)
 notebooks/
   train_dino_dit.ipynb   Colab: clone, install, train with live display
 docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-world-model
@@ -231,6 +232,33 @@ plausible terrain where it can't know.
   426 ms on the CPU (~5 fps), M-series Mac. No game over, so N restarts on a new map.
 - The window: `python -m tiny_world_model.play CKPT` picks the game from the
   checkpoint. `--record` is dino-only; use `explore_eval` for the explorer.
+
+### Attention maps (`python -m tiny_world_model.attention CKPT`)
+
+Rolls the model from a real prompt (`--keys there-and-back`: 4 tiles right, back;
+`--seed 3` is open both ways) and serves a viewer on http://localhost:8770: block,
+pass (4 Euler steps, then the caching pass), layer, head, and click query tokens.
+
+- **The maps are the rollout's own.** `record_rollout` runs `Stream`'s loop (tested:
+  same frames) keeping each block's keys and values; `block_attention` is
+  `forward_block` with the softmax written out (tested: same velocity, same keys).
+- **Don't recompute a pass as one forward over the 16-block window.** Once the window
+  slides, a cached block's keys and values from layer 2 up still carry what it saw
+  of blocks that have since left, so a fresh window forward differs (~1e-3 velocity
+  on the toy model). Through the cache the model's reach is longer than its window.
+- What the explorer model does (seed 3 and 50, `there-and-back`, pass 1 at t = 0
+  unless said): layer 1 reads furthest back (attention 4.6 blocks back on average)
+  and puts 48% of view tokens' attention on minimap tokens; layer 12 is 91% on the
+  block itself. Several heads copy the sprite: the explorer's token attends to its
+  own position in past blocks (L11H4 100%, L7H1 92%, L11H2 91% of its past attention).
+  L10H4 and L7H4 track scrolling: walking left, about half their attention goes to
+  the token one column over in the block 2 back, exactly where that content was;
+  standing still (or blocked by a tree) it stays on the same column.
+- **It does not look back at ground it saw earlier.** Walking back over ground shown
+  8-17 blocks before, left-edge tokens put ~75% of attention on the last 3 blocks and
+  ~6% on blocks 8+ back. Back at the start the view matches the engine on 76% of
+  pixels, against 93% at the far end: returning ground is redrawn mostly from the
+  minimap and recent frames. Movement itself matched the engine on every frame.
 
 ## Training data
 

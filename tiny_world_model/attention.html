@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attention · tiny-world-model</title>
+<style>
+/* Served by `python -m tiny_world_model.attention`. Layout: controls on top; the block
+   being made (click its tokens to choose queries) beside the window of blocks it
+   attends to, each darkened except where attention lands; under them, how much
+   attention every layer and head puts on each block of the window. */
+:root {
+  --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+  --rule: #32322e; --accent: #5cc98d; --hot: #f2d14a;
+  font-family: "IBM Plex Sans", system-ui, -apple-system, sans-serif; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-size: 14px; padding: 16px; }
+h1 { font-size: 18px; margin: 0 0 4px; font-weight: 600; }
+.sub { color: var(--ink-2); margin: 0 0 14px; max-width: 90ch; line-height: 1.5; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin-bottom: 14px; }
+.group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.group > span { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
+button { font: inherit; font-size: 13px; background: var(--surface); color: var(--ink-2); border: 1px solid var(--rule);
+  border-radius: 5px; padding: 3px 9px; cursor: pointer; }
+button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+button:disabled { opacity: 0.35; cursor: default; }
+input[type=range] { width: 260px; }
+.mono { font-family: "IBM Plex Mono", ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums; }
+.main { display: grid; grid-template-columns: minmax(0, 520px) minmax(0, 1fr); gap: 18px; align-items: start; }
+@media (max-width: 1100px) { .main { grid-template-columns: 1fr; } }
+.panel { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 12px; }
+.panel h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; color: var(--ink-2); }
+canvas { image-rendering: pixelated; display: block; }
+#now { cursor: crosshair; width: 100%; height: auto; }
+#reach { width: 100%; max-width: 480px; height: auto; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.tile canvas { width: 100%; height: auto; }
+.tile { display: flex; flex-direction: column; gap: 3px; }
+.tile .cap { font-size: 11.5px; color: var(--muted); display: flex; justify-content: space-between; }
+.tile .cap b { color: var(--ink); font-weight: 500; }
+.tile.self canvas { outline: 2px solid var(--accent); outline-offset: 1px; }
+.legend { font-size: 12px; color: var(--ink-2); margin-top: 8px; line-height: 1.5; max-width: 480px; }
+#reach { cursor: pointer; }
+.status { color: var(--muted); font-size: 12px; min-height: 1.4em; }
+.keytape { display: flex; gap: 2px; margin-top: 8px; flex-wrap: wrap; max-width: 480px; }
+.keytape i { width: 8px; height: 8px; display: inline-block; border-radius: 1px; }
+</style>
+</head>
+<body>
+<h1>Where the model looks</h1>
+<p class="sub">Each block of two frames is made in 4 Euler passes from noise, then one pass at t = 1 that writes its keys and values into the cache. Pick a block, a pass, a layer and a head. Then click tokens of the block on the left (8 × 8 pixels each) to see where their attention goes. The window on the right is the cache that pass read, oldest first, ending with the block itself.</p>
+
+<div class="controls">
+  <div class="group"><span>Block</span>
+    <button id="prev">◀</button><input id="block" type="range" min="0" value="0"><button id="next">▶</button>
+    <button id="play">play</button><span class="mono" id="blocklabel"></span></div>
+  <div class="group" id="passes"><span>Pass</span></div>
+  <div class="group" id="layers"><span>Layer</span></div>
+  <div class="group" id="heads"><span>Head</span></div>
+  <div class="group" id="presets"><span>Query</span></div>
+</div>
+
+<div class="main">
+  <div class="panel">
+    <h2>The block being made <span class="mono" id="nowlabel"></span></h2>
+    <canvas id="now"></canvas>
+    <div class="keytape" id="keytape"></div>
+    <p class="legend">The two frames this block became (left: first, right: second). The outlined tokens are the queries; click to choose one, shift-click to add or remove. Each token covers both frames.</p>
+    <h2 style="margin-top:14px">How far back each layer and head looks</h2>
+    <canvas id="reach"></canvas>
+    <p class="legend">Rows: layers 1–12, each split into its heads. Columns: the blocks of the window, oldest on the left, the block itself on the right. Brightness is the share of the selected queries' attention on that block, at this pass. Click a row to pick that layer and head.</p>
+  </div>
+  <div class="panel">
+    <h2>The window it attends to <span class="status" id="status"></span></h2>
+    <div class="tiles" id="tiles"></div>
+    <p class="legend">Each tile is a block's second frame, darkened except where the attention lands. The brightest token is scaled to full brightness. The number is the block's share of the attention; "view / map" splits it between the 64 × 64 view and the minimap panel.</p>
+  </div>
+</div>
+
+<script>
+(async () => {
+  const meta = await (await fetch("/meta")).json();
+  const [GT, GH, GW] = meta.grid, [PT, PH, PW] = meta.patch;
+  const H = meta.height, W = meta.width, HW = GH * GW, FR = H * W;
+  const frames = Uint8Array.from(meta.frames);
+  const palette = meta.palette || [[255, 255, 255], [40, 40, 40]];
+  const KEYC = ["#8a8a84", "#3caa5a", "#4678dc", "#d08a2c", "#b04fb0", "#444"];
+  const state = { block: meta.prompt_blocks, pass: 0, layer: -1, head: -1, queries: new Set([4 * GW + 4]) };
+  const cache = new Map();
+
+  // float16 -> float32 table
+  const F16 = new Float32Array(65536);
+  for (let i = 0; i < 65536; i++) {
+    const s = i & 0x8000 ? -1 : 1, e = (i >> 10) & 31, f = i & 1023;
+    F16[i] = e === 0 ? s * 2 ** -14 * (f / 1024) : e === 31 ? (f ? NaN : s * Infinity) : s * 2 ** (e - 15) * (1 + f / 1024);
+  }
+  async function attention(b, p) {
+    const k = b + ":" + p;
+    if (!cache.has(k)) {
+      const buf = await (await fetch(`/attn?b=${b}&p=${p}`)).arrayBuffer();
+      const head = new Int32Array(buf, 0, 2), raw = new Uint16Array(buf, 8);
+      const vals = new Float32Array(raw.length);
+      for (let i = 0; i < raw.length; i++) vals[i] = F16[raw[i]];
+      cache.set(k, { first: head[0], count: head[1], vals });
+      if (cache.size > 30) cache.delete(cache.keys().next().value);
+    }
+    return cache.get(k);
+  }
+
+  // --- drawing frames ---
+  function frameImage(f, scale) {
+    const c = document.createElement("canvas"); c.width = W; c.height = H;
+    const g = c.getContext("2d"), img = g.createImageData(W, H);
+    for (let i = 0; i < FR; i++) {
+      const p = frames[f * FR + i], rgb = meta.channels > 1 ? palette[p] : (p ? [83, 83, 83] : [247, 247, 247]);
+      img.data.set([rgb[0], rgb[1], rgb[2], 255], i * 4);
+    }
+    g.putImageData(img, 0, 0); return c;
+  }
+
+  // --- controls ---
+  const $ = (id) => document.getElementById(id);
+  const slider = $("block"); slider.max = meta.blocks - 1; slider.value = state.block;
+  function buttons(groupId, items, get, set) {
+    const g = $(groupId); g.querySelectorAll("button").forEach((b) => b.remove());
+    items.forEach(([label, value, disabled]) => {
+      const b = document.createElement("button"); b.textContent = label; b.disabled = !!disabled;
+      b.setAttribute("aria-pressed", String(get() === value));
+      b.onclick = () => { set(value); render(); }; g.appendChild(b);
+    });
+  }
+  function syncButtons() {
+    const times = meta.passes[state.block];
+    if (state.pass >= times.length) state.pass = times.length - 1;
+    buttons("passes", times.map((t, i) => [i === times.length - 1 ? `cache t=1` : `${i + 1}: t=${t.toFixed(2)}`, i]),
+      () => state.pass, (v) => (state.pass = v));
+    buttons("layers", [["all", -1], ...Array.from({ length: meta.depth }, (_, i) => [String(i + 1), i])],
+      () => state.layer, (v) => (state.layer = v));
+    buttons("heads", [["all", -1], ...Array.from({ length: meta.heads }, (_, i) => [String(i + 1), i])],
+      () => state.head, (v) => (state.head = v));
+    const presets = {
+      explorer: [4 * GW + 4],
+      view: Array.from({ length: GH * 8 }, (_, i) => Math.floor(i / 8) * GW + (i % 8)),
+      minimap: Array.from({ length: GH * (GW - 8) }, (_, i) => Math.floor(i / (GW - 8)) * GW + 8 + (i % (GW - 8))),
+      all: Array.from({ length: HW }, (_, i) => i),
+    };
+    const g = $("presets"); g.querySelectorAll("button").forEach((b) => b.remove());
+    for (const [name, qs] of Object.entries(presets)) {
+      const b = document.createElement("button"); b.textContent = name;
+      const same = qs.length === state.queries.size && qs.every((q) => state.queries.has(q));
+      b.setAttribute("aria-pressed", String(same));
+      b.onclick = () => { state.queries = new Set(qs); render(); }; g.appendChild(b);
+    }
+  }
+  slider.oninput = () => { state.block = +slider.value; render(); };
+  $("prev").onclick = () => { slider.value = Math.max(0, state.block - 1); slider.oninput(); };
+  $("next").onclick = () => { slider.value = Math.min(meta.blocks - 1, state.block + 1); slider.oninput(); };
+  let timer = null;
+  $("play").onclick = () => {
+    if (timer) { clearInterval(timer); timer = null; $("play").textContent = "play"; return; }
+    $("play").textContent = "stop";
+    timer = setInterval(() => { slider.value = (state.block + 1) % meta.blocks; slider.oninput(); }, 700);
+  };
+
+  // --- the block being made ---
+  const NOW_S = 3, now = $("now");
+  now.width = (2 * W + 8) * NOW_S; now.height = H * NOW_S;
+  now.onclick = (e) => {
+    const r = now.getBoundingClientRect();
+    let x = (e.clientX - r.left) / r.width * now.width / NOW_S, y = (e.clientY - r.top) / r.height * now.height / NOW_S;
+    if (x >= W + 8) x -= W + 8; else if (x >= W) return;
+    const q = Math.floor(y / PH) * GW + Math.floor(x / PW);
+    if (e.shiftKey) { state.queries.has(q) ? state.queries.delete(q) : state.queries.add(q); }
+    else state.queries = new Set([q]);
+    if (!state.queries.size) state.queries.add(q);
+    render();
+  };
+  function drawNow() {
+    const g = now.getContext("2d"); g.imageSmoothingEnabled = false;
+    g.fillStyle = "#151514"; g.fillRect(0, 0, now.width, now.height);
+    for (let i = 0; i < 2; i++) {
+      const ox = i * (W + 8) * NOW_S;
+      g.drawImage(frameImage(state.block * PT + i), ox, 0, W * NOW_S, H * NOW_S);
+      g.strokeStyle = "rgba(255,255,255,0.12)"; g.lineWidth = 1;
+      for (let c = 1; c < GW; c++) { g.beginPath(); g.moveTo(ox + c * PW * NOW_S + 0.5, 0); g.lineTo(ox + c * PW * NOW_S + 0.5, H * NOW_S); g.stroke(); }
+      for (let r = 1; r < GH; r++) { g.beginPath(); g.moveTo(ox, r * PH * NOW_S + 0.5); g.lineTo(ox + W * NOW_S, r * PH * NOW_S + 0.5); g.stroke(); }
+      g.strokeStyle = "#f2d14a"; g.lineWidth = 2;
+      for (const q of state.queries) {
+        g.strokeRect(ox + (q % GW) * PW * NOW_S + 1, Math.floor(q / GW) * PH * NOW_S + 1, PW * NOW_S - 2, PH * NOW_S - 2);
+      }
+    }
+    const tape = $("keytape"); tape.innerHTML = "";
+    const lo = Math.max(0, state.block * PT - 30), hi = state.block * PT + PT;
+    for (let f = lo; f < hi; f++) {
+      const i = document.createElement("i"), k = meta.per_frame[f];
+      i.style.background = KEYC[k] || KEYC[5];
+      if (f >= state.block * PT) i.style.outline = "1px solid #fff";
+      i.title = `frame ${f}: ${meta.keys[k] || "none"}`; tape.appendChild(i);
+    }
+    $("nowlabel").textContent = `#${state.block} · ${state.block < meta.prompt_blocks ? "a real prompt block" : "generated"} · keys ${meta.keys[meta.per_frame[state.block * PT]] || "none"}, ${meta.keys[meta.per_frame[state.block * PT + 1]]}`;
+  }
+
+  // --- the attention, reduced to what is selected ---
+  function selected(a, layer, head) {
+    const K = a.count * HW, out = new Float32Array(K);
+    const layers = layer < 0 ? [...Array(meta.depth).keys()] : [layer];
+    const heads = head < 0 ? [...Array(meta.heads).keys()] : [head];
+    const n = layers.length * heads.length * state.queries.size;
+    for (const l of layers) for (const h of heads) for (const q of state.queries) {
+      const base = (((l * meta.heads + h) * HW) + q) * K;
+      for (let k = 0; k < K; k++) out[k] += a.vals[base + k] / n;
+    }
+    return out;
+  }
+
+  function drawTiles(a, w) {
+    const tiles = $("tiles"); tiles.innerHTML = "";
+    let max = 0; for (const v of w) max = Math.max(max, v);
+    const S = 2;
+    for (let j = 0; j < a.count; j++) {
+      const block = a.first + j, mass = w.slice(j * HW, (j + 1) * HW);
+      let total = 0, view = 0;
+      mass.forEach((v, i) => { total += v; if (i % GW < 8) view += v; });
+      const div = document.createElement("div"); div.className = "tile" + (block === state.block ? " self" : "");
+      const c = document.createElement("canvas"); c.width = W * S; c.height = H * S;
+      const g = c.getContext("2d"); g.imageSmoothingEnabled = false;
+      g.drawImage(frameImage(block * PT + PT - 1), 0, 0, W * S, H * S);
+      for (let i = 0; i < HW; i++) {
+        const v = max > 0 ? Math.sqrt(mass[i] / max) : 0;
+        g.fillStyle = `rgba(10,10,10,${0.85 * (1 - v)})`;
+        g.fillRect((i % GW) * PW * S, Math.floor(i / GW) * PH * S, PW * S, PH * S);
+        if (v > 0.6) { g.strokeStyle = `rgba(242,209,74,${v})`; g.lineWidth = 1.5;
+          g.strokeRect((i % GW) * PW * S + 0.75, Math.floor(i / GW) * PH * S + 0.75, PW * S - 1.5, PH * S - 1.5); }
+      }
+      const cap = document.createElement("div"); cap.className = "cap";
+      const age = state.block - block;
+      cap.innerHTML = `<span>${age ? `#${block} · ${age} back` : `#${block} · itself`}</span><span><b>${(100 * total).toFixed(1)}%</b> · ${total ? Math.round(100 * view / total) : 0}/${total ? 100 - Math.round(100 * view / total) : 0}</span>`;
+      div.append(c, cap); tiles.appendChild(div);
+    }
+  }
+
+  const reach = $("reach");
+  function drawReach(a) {
+    const rows = meta.depth * meta.heads, cols = GT, cw = 26, ch = 7, L = 34;
+    reach.width = L + cols * cw; reach.height = rows * ch + meta.depth * 2 + 18;
+    const g = reach.getContext("2d");
+    g.fillStyle = "#1d1d1b"; g.fillRect(0, 0, reach.width, reach.height);
+    g.font = "10px IBM Plex Mono, monospace"; g.fillStyle = "#8d8b83";
+    const offset = cols - a.count;  // right-align: the block itself is the last column
+    for (let l = 0; l < meta.depth; l++) {
+      for (let h = 0; h < meta.heads; h++) {
+        const w = selected(a, l, h), y = l * (meta.heads * ch + 2) + h * ch;
+        for (let j = 0; j < a.count; j++) {
+          let m = 0; for (let i = 0; i < HW; i++) m += w[j * HW + i];
+          const v = Math.sqrt(m);
+          g.fillStyle = `rgb(${Math.round(30 + 212 * v)},${Math.round(30 + 179 * v)},${Math.round(28 + 46 * v)})`;
+          g.fillRect(L + (offset + j) * cw, y, cw - 1, ch - 1);
+        }
+        if ((state.layer === l || state.layer < 0) && (state.head === h || state.head < 0) && !(state.layer < 0 && state.head < 0)) {
+          g.strokeStyle = "#5cc98d"; g.strokeRect(L - 3.5, y - 0.5, cols * cw + 3, ch);
+        }
+      }
+      g.fillStyle = "#8d8b83"; g.fillText(String(l + 1), 4, l * (meta.heads * ch + 2) + meta.heads * ch / 2 + 4);
+    }
+    g.fillText("oldest", L, reach.height - 4); g.textAlign = "right"; g.fillText("itself", reach.width - 2, reach.height - 4); g.textAlign = "left";
+  }
+  reach.onclick = (e) => {
+    const r = reach.getBoundingClientRect(), y = (e.clientY - r.top) / r.height * reach.height;
+    const per = meta.heads * 7 + 2, l = Math.floor(y / per), h = Math.min(meta.heads - 1, Math.floor((y - l * per) / 7));
+    if (l >= 0 && l < meta.depth) { state.layer = l; state.head = h; render(); }
+  };
+
+  let seq = 0;
+  async function render() {
+    const my = ++seq;
+    $("blocklabel").textContent = `${state.block} / ${meta.blocks - 1}`;
+    syncButtons(); drawNow();
+    $("status").textContent = "computing…";
+    const a = await attention(state.block, state.pass);
+    if (my !== seq) return;
+    $("status").textContent = `layer ${state.layer < 0 ? "all" : state.layer + 1}, head ${state.head < 0 ? "all" : state.head + 1}, ${state.queries.size} quer${state.queries.size === 1 ? "y" : "ies"}`;
+    drawTiles(a, selected(a, state.layer, state.head));
+    drawReach(a);
+  }
+  render();
+})();
+</script>
+</body>
+</html>

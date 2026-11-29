@@ -27,6 +27,9 @@ dev = ["pytest>=8", "ruff>=0.6"]
 where = ["."]
 include = ["games*", "tiny_world_model*"]
 
+[tool.setuptools.package-data]
+tiny_world_model = ["attention.html"]  # the attention viewer's page
+
 [tool.ruff]
 line-length = 100
 target-version = "py310"
