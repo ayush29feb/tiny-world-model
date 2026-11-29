@@ -1,0 +1,206 @@
+# Findings log
+
+A dated record of what was tried, what was measured, what surprised us and what we
+changed. It is written to be turned into a tutorial on training world models, one
+short video per entry, so wrong turns are kept, with the numbers that exposed them.
+The reference manual with every current number is `CLAUDE.md`; the commits named
+here hold the code and longer explanations.
+
+Each entry: **what we did**, **what we saw** (measured), **the lesson**, and the
+commit(s).
+
+---
+
+## 2026-11-28 · Part 1: a dino game and a model that dreams it
+
+### 1. The game is the data pipeline (`a5c2571`)
+- A headless dino runner draws 48 x 128 `bool` frames; bots play it inside the
+  DataLoader workers, so nothing is ever written to disk. ~1,400 clips/s per core.
+- **Lesson:** a world model's data is a game you can run, not a dataset you store.
+  Determinism from a seed, everything visible in the frame, and a frozen frame after
+  game over are the rules that make it usable.
+- Gotcha found later: each DataLoader worker must get its own seed, or every worker
+  plays identical games and batches fill with duplicates.
+
+### 2. No VAE: tubelets of raw pixels (`06ebc1d`)
+- 2 x 8 x 8 tubelets of +-1 pixels, 1,536 tokens per 32-frame clip; lossless.
+- **Lesson:** the clips are already latent-sized; a lossy encoder would blur exactly
+  the one-pixel details the rules depend on (the gap under a high bird, score digits).
+
+### 3. Samples looked like noise for 1,000 steps -- the EMA, not the model (`b28267d`)
+- With EMA decay 0.999 from step 0, samples stayed ~50% pixels on while the loss fell
+  normally: the EMA still held 37% of the untrained, zero-output model at step 1,000.
+- **Fix:** warm the decay up, `min(0.999, (1+n)/(10+n))`.
+- **Lesson:** when samples disagree with the loss, suspect the copy you sample from.
+
+### 4. Keep the GPU busy (`86a34b0`, `fb3fbec`)
+- A per-step `.item()` stalls the CPU on the GPU every step. Running loss on device,
+  fused AdamW, one `_foreach_lerp_` for the EMA. A kernel trace showed ~63% of CUDA
+  time in elementwise ops: `torch.compile` gave 1.65x and 22% less memory.
+
+### 5. Train at high noise; compare runs by validation loss only (`9211fef`)
+- Logit-normal noise levels shifted toward noise by 3 (SD3's shift): 60% of steps
+  below t = 0.3, where a large redundant clip's layout is decided.
+- The training loss depends on the schedule, so it can't compare runs; a fixed
+  validation loss (fixed clips, fixed noise, 8 levels) can. In one run they read 0.64
+  vs 0.71 for the same model.
+
+### 6. 3D RoPE, theta 100 (`b67ba4c`)
+- Rotary positions over (time, row, column), 12/10/10 of a 32-dim head. theta 10,000
+  barely turns across a 16 x 6 x 16 grid; 100 does. Later this is what lets the KV
+  cache slide forever.
+
+### 7. One cooldown is all there is (`4595127`)
+- Warmup-stable-decay: the first cooldown cut validation 43.6%; a second, from an
+  already cooled model, 0.6%. Validation noise scales with the learning rate (29% of
+  the mean at 1e-3, 3% at 1e-4), so "has it flattened?" needs a different bar per
+  phase. We cut a still-improving flat phase short once: wrong call.
+
+### 8. A learning rate measured, not reasoned (CLAUDE.md, 11-28)
+- At width 256: 1e-3 beat 5e-4 and 3e-4 clearly (0.073 vs 0.118 vs 0.121 after 1,500
+  steps). Width-scaling rules predicted ~5e-4. Measure with a $0.40 sweep.
+
+---
+
+## 2026-11-28/29 · Part 2: making it a game you can play
+
+### 9. Action conditioning barely matters -- until you hide the future (`a177c74`, `56f374a`)
+- Adding the key as an embedding: the wrong-keys loss gap was only ~1.6%. A
+  bidirectional model sees the frames after a jump and doesn't need the key.
+- Block-causal attention (a 2-frame block sees itself and the past): gap 1.9% -> 16.4%
+  at the noisiest levels, action embedding norm grew 1.67 -> 2.71.
+- **Lesson:** conditioning only works if the model can't cheat around it.
+
+### 10. Rolling forward needs a clean past in training (`a4058f9`)
+- One flow time per 2-frame block; half the training clips get a clean prefix of 1-15
+  blocks, left out of the loss (at t = 1 the target is unpredictable).
+- Why not diffusion forcing: the shifted schedule puts 0.05% of draws above t = 0.9,
+  so independent noise per block would almost never show a clean past.
+- Result: JUMP onset exactly on time 14/16; arcs match the engine to the pixel.
+
+### 11. The model learned the bot, not the game (`a4058f9`)
+- Holding NOOP into a rock, the model jumped anyway 7/16 times -- on the bot's
+  schedule. The bot only jumps when a rock comes, so "rock" and "jump" always
+  co-occurred. Training longer made it *worse*.
+- **Fix:** half the clips with random keys on a copy of the bot's game.
+  NOOP into a rock: crashed 0/12 -> 10/12; false jumps 3/12 -> 0/12; validation on
+  bot-only clips went *down*.
+- **Lesson:** a world model trained on a competent player learns that player.
+
+### 12. Real time: an exact KV cache, 860 ms -> 50 ms per block (`c30a379`)
+- A finished block sits at t = 1 and, causally, never sees later ones, so its keys and
+  values are final: cache them. 4 Euler steps behave exactly like 20 after
+  thresholding. A cached 96-token pass is only ~5x cheaper than a full 1,536-token
+  one on a Mac: kernel launches dominate at that size.
+
+### 13. "It feels laggy": the frame rate hid it (`a27a69d`)
+- Making blocks as fast as possible kept 30 fps, but frames piled up and every key
+  landed later: 0.9 s behind after 15 s. A worker thread cost more than it saved.
+- **Fix:** start each block just after the previous one's first frame shows; latch taps.
+  Tap to visible jump: ~100-120 ms.
+- **Lesson:** measure tap-to-response, not frames per second.
+
+### 14. What drifts over a minute: the score's hundreds digit (CLAUDE.md)
+- 60 s of play, 31/31 jumps on time, clean frames; the hundreds digit failed to
+  carry 2 of 7 times -- the same rate with the slow sampler, so it's the model.
+- **Lesson for later games:** a counter tests arithmetic, not the world. The explorer
+  and run-and-gun use tallies of pixels instead of digits.
+
+### 15. In the browser (`5d3adb7`, `9b44758`)
+- ONNX on WebGPU, a fixed-size cache with a -1e9 bias for empty slots, outputs kept
+  on the GPU. ONNX Runtime Web 1.22 computed the graph wrong and drew noise; 1.31.1
+  agrees with the CPU to 1e-3. **Check a runtime against the CPU before trusting it.**
+
+---
+
+## 2026-11-29 · Part 3: colour, a second game, and attention
+
+### 16. A game designed for a model: the explorer (`24d9f11`, `f46337d`, `a02387f`)
+- Top-down, 16 colours, endless map as a pure function of (seed, x, y). The score was
+  dropped; a minimap shows what you've seen, so memory is in the frame.
+- Every clip is a new map with a random amount already explored, half random keys.
+
+### 17. Colour as bit planes (`e60dfc1`)
+- A palette index 0-15 is 4 +-1 planes; thresholding gives back an exact colour. The
+  frame was sized 64 x 96 so the token grid matches dino (96 tokens a block).
+
+### 18. Static everywhere: a token wider than the model (`98c29c0`)
+- The first explorer run drew salt-and-pepper over every frame; loss stuck at ~0.57,
+  ~0.6 even at t = 0.94. Each colour token has 512 values; the input layer is 256
+  wide and sees only 50.2% of the noise (measured). Predicting velocity means
+  predicting all of the noise -- the unseen half stays as static.
+- **Fix:** predict the clean frame; velocity = (x1_hat - x_t)/(1 - t) outside the net.
+- Per noise level at the end: the velocity run sat at ~0.55 everywhere (close to the
+  0.498 the bottleneck predicts); the data run was 20-30x lower except at t = 0.94.
+- **Lesson:** if a token has more values than the model is wide, predict the data.
+  And look at samples: the loss curve looked merely "flat".
+
+### 19. Scored against the engine (`98c29c0` and after)
+- Deterministic game => every key sequence has one true future. Over 32 frames: view
+  scrolled right 95.4% (was 82%), sprite exactly right 88% (was 0%), ground already
+  shown 97.4%, newly revealed ground 82%. Over 10 s the frames stay clean but the
+  world drifts into its own.
+
+### 20. Attention maps -- and the cache reaches past the window (`73474d2`)
+- Recomputing a step as one forward over the 16-block window *did not match* once the
+  window slid (~1e-3 velocity): cached keys from layer 2 up still carry blocks that
+  have left. The capture had to use the real cache.
+- What heads do: some copy the sprite from the previous block (99.9%); two track the
+  scroll to where content was 2 blocks back; layer 1 reads the minimap (48%). Walking
+  back over ground seen 8+ blocks earlier, only ~6% of attention goes there -- the view
+  on return matches the engine 76% vs 93% outbound. That explains the drift.
+
+---
+
+## 2026-11-29 · Part 4: more games, one model, endless variety
+
+### 21. The run-and-gun (`7c1b7cf`)
+- An original side-scroller: run, jump, shoot (12 key combinations), soldiers, bunkers,
+  pits, ledges, 3 lives. Level a pure function of (seed, column).
+- The bot died mostly in pits: after a step down it was already over the water.
+  Pits are now 2 columns inside one segment so both banks are level -- every pit can
+  be jumped, by construction.
+- **Bug found:** local MPS training hung forever at the first checkpoint save. A
+  `non_blocking=True` copy of an unpinned batch on MPS hung the next `.cpu()`. Async
+  copies are now CUDA-only.
+
+### 22. A model on a game it never saw (`bfab39f`)
+- The explorer model, started from run-and-gun frames: it redrew the scene as its own
+  top-down world within the first generated block (sky -> water, ground -> sand and
+  forest, right third -> a minimap). A one-game model has no notion of another game.
+
+### 23. One controller for every game (`4d1b776`)
+- First design gave each game its own key ids (explorer 0-4, run-and-gun 5-16).
+  Replaced: a general-purpose world model should get what any game gets -- a d-pad and
+  buttons A, B (20 states). The same press is the same token everywhere; the game
+  decides what it does (B shoots in one game, nothing in the other). Random keys press
+  all 20 in both games so "this button does nothing here" is learned.
+
+### 24. Does the data cover the game? (`a3e3d27`)
+- Measured over 1,500 run-and-gun clips: every biome ~equally, shots 72%, kills 21%,
+  deaths 13%, game over 10%... but the bot never passed 22 kills, so the tally's second
+  row (24+) never appeared. A good player would reach it; the model would invent it.
+- **Fix:** half the games start with a random HUD (0-60 kills, 1-3 lives). 28% of clips
+  now show the second row. **Lesson:** measure coverage before training; a mediocre
+  bot leaves holes exactly where good players go.
+
+### 25. How long to train? (mixed run, in progress)
+- Explorer from scratch: clean samples by step 2,000; validation 0.45 / 0.27 / 0.21 /
+  0.153 at 2k / 5k / 10k / 30k. Dino's causal fine-tune: on-time jumps by 2,000.
+- The mixed run (both games, controller keys, 12k steps, ~$2): at step 6,000, rollouts
+  from real starts stay in their own game and the run-and-gun player persists (at
+  1,000 it vanished). Its *unprompted* sample GIFs sometimes blend the games -- from
+  pure noise nothing tells it which game it's in. Prompted play is the right test.
+
+### 26. Parametric art direction (`40f56b2`, `5ee144a`)
+- Every world draws its look from its seed: colour roles with contrast rules, 12
+  texture families, 9 skyline styles, generated people/creatures/props, HUD layout,
+  and physics (gravity, jump height, speeds) -- the same rules underneath.
+- The model sees palette *indices*, not RGB: recolouring an index changes nothing it
+  sees, so variety must come from which index plays which role, shapes and textures.
+- Readability bugs found by tests over 40-60 worlds: a hero could blend into a later
+  zone's sky (zones now pick backdrops clear of the cast); a checker floor is half its
+  detail colour, so blockers must avoid *every* floor colour; the fog once equalled an
+  explored colour.
+- Trained models only know the classic look, so evaluation and the player default to
+  it; new training uses random worlds.

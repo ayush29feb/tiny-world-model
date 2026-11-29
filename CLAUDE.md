@@ -15,6 +15,12 @@ under `docs/`. Pages are static: plain HTML, no build step (`docs/.nojekyll`). T
 rerun it after changing a function the walkthrough quotes, and edit `template.html`, not
 `index.html`. New runs' losses go in `docs/assets/losses.js` for the charts.
 
+**Keep the findings log and commit messages detailed.** This project's history is
+meant to become a tutorial on training world models, a short video per detail. After
+any experiment, bug or design decision, add a dated entry to `FINDINGS.md` (what we
+did, what we measured, what surprised us, the lesson, the commit), wrong turns
+included. Commit messages explain the reasoning and the numbers, not just the change.
+
 **Keep this file current.** When the game, the data format or the data mix changes,
 update the relevant section here: shapes, dtypes, measured numbers and gotchas.
 
