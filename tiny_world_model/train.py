@@ -80,8 +80,9 @@ class TrainConfig:
 
     # Which game's clips to train on: "dino" (48 x 128, black and white, 3 actions),
     # "explore" (64 x 96, 16 colours, 5 actions), "gunner" (64 x 96, 16 colours, 12
-    # key combinations) or "explore+gunner" (both, keys from one shared controller, 20
-    # combinations). The model must match; see GAMES.
+    # key combinations), or a mix of colour games ("explore+gunner", "skyraid+glide",
+    # "all": keys from one shared controller, 20 combinations). The model must match;
+    # see GAMES and MIXED.
     game: str = "dino"
     data_seed: int = 0
     num_workers: int = 2
@@ -164,17 +165,31 @@ GAMES = {
     "dino": {"height": 48, "width": 128, "channels": 1, "actions": 3},
     "explore": {"height": 64, "width": 96, "channels": 4, "actions": 5},
     "gunner": {"height": 64, "width": 96, "channels": 4, "actions": 12},
-    # Both at once, one model, its keys the shared controller (games/controller.py):
-    # a d-pad and buttons A and B, 20 combinations, the same tokens in every game.
-    "explore+gunner": {"height": 64, "width": 96, "channels": 4, "actions": 20},
 }
+# Several at once, one model, its keys the shared controller (games/controller.py): a
+# d-pad and buttons A and B, 20 combinations, the same tokens in every game. Any
+# "+"-joined list of games.registry.MIX ("explore+gunner", "skyraid+glide"), or "all".
+MIXED = {"height": 64, "width": 96, "channels": 4, "actions": 20}
+
+
+def is_mix(game: str) -> bool:
+    return game == "all" or "+" in game
+
+
+def game_shape(game: str) -> dict:
+    if is_mix(game):
+        from games.mixed import parse
+
+        parse(game)  # unknown names fail here, before any GPU starts
+        return MIXED
+    if game not in GAMES:
+        raise ValueError(f"game must be one of {sorted(GAMES)}, a '+' mix, or 'all'; got {game!r}")
+    return GAMES[game]
 
 
 def check_game(cfg: TrainConfig) -> None:
     """Refuse a model whose frame shape or actions don't fit the game's clips."""
-    if cfg.game not in GAMES:
-        raise ValueError(f"game must be one of {sorted(GAMES)}, got {cfg.game!r}")
-    want, m = GAMES[cfg.game], cfg.model
+    want, m = game_shape(cfg.game), cfg.model
     wrong = [f"{k}={getattr(m, k)} (the game needs {v})" for k, v in want.items()
              if getattr(m, k) != v and not (k == "actions" and m.actions == 0)]
     if wrong:
@@ -187,10 +202,12 @@ def game_dataset(cfg: TrainConfig, seed: int):
         from games.explore.dataset import ExploreClips
 
         return ExploreClips(seed=seed, clip_len=cfg.model.frames - 1, random_keys=cfg.random_keys)
-    if cfg.game == "explore+gunner":
+    if is_mix(cfg.game):
+        from games.mixed import parse
         from games.mixed_dataset import MixedClips
 
-        return MixedClips(seed=seed, clip_len=cfg.model.frames - 1, random_keys=cfg.random_keys)
+        return MixedClips(seed=seed, clip_len=cfg.model.frames - 1, random_keys=cfg.random_keys,
+                          games=parse(cfg.game))
     if cfg.game == "gunner":
         from games.gunner.dataset import GunnerClips
 
@@ -204,10 +221,11 @@ def game_clips(cfg: TrainConfig, seed: int, n: int) -> list:
     """The first `n` clips of cfg.game's stream for `seed`: fixed validation clips and
     the keys the sample GIFs ask for. Dino's are bot-only; the explorer's are its
     usual half-random mix (its data has no bot-only past to stay comparable with)."""
-    if cfg.game == "explore+gunner":
-        from games.mixed import interleaved  # half each, in turn
+    if is_mix(cfg.game):
+        from games.mixed import interleaved, parse  # each game in turn
 
-        return list(itertools.islice(interleaved(seed, clip_len=cfg.model.frames - 1), n))
+        clips = interleaved(seed, clip_len=cfg.model.frames - 1, games=parse(cfg.game))
+        return list(itertools.islice(clips, n))
     if cfg.game == "explore":
         from games.explore.rollout import clip_stream
     elif cfg.game == "gunner":

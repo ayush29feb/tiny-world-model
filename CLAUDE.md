@@ -55,7 +55,13 @@ games/
     dataset.py     GunnerClips
     play.py        pygame window; --bot to watch
   controller.py    the shared controller: d-pad + A + B, 20 keys, and each game's reading
-  mixed.py         clips of both colour games in controller keys (mixed_dataset.py: torch)
+  arcade.py        base for controller games: lives, tally, respawn, GAME OVER, HUD
+  skyraid.py       vertical scrolling shooter       (SkyRaid, SkyBot)
+  glide.py         auto-scrolling flapper           (Glide, GlideBot)
+  crossing.py      lane hopper                      (Crossing, CrossingBot)
+  registry.py      every game: make, keys, bot, looks, tunable numbers, warmup
+  launcher.py      one pygame window to play and tune any game
+  mixed.py         clips of any mix of colour games in controller keys (mixed_dataset.py)
 tiny_world_model/  the model (all torch)
   tokenizer.py     patchify / unpatchify clips into 2x8x8 tubelet tokens (lossless)
   dit.py           DiT: the diffusion transformer, DiTConfig
@@ -307,6 +313,40 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
   ~6% on blocks 8+ back. Back at the start the view matches the engine on 76% of
   pixels, against 93% at the far end: returning ground is redrawn mostly from the
   minimap and recent frames. Movement itself matched the engine on every frame.
+
+## Controller games, the registry and the launcher
+
+- **`python -m games.launcher [game]`:** any game in one window. Tab switches PLAY
+  (keyboard = controller: arrows/WASD d-pad, Z/Space A, X/J B) and SETTINGS (game, look,
+  seed, bot, fps, then the world's own numbers: left/right nudges one by 10% or 1 and
+  restarts the world; Backspace restores what the seed drew). N new world, R restart.
+- **`games/arcade.py`:** new games take controller keys directly and subclass
+  `ArcadeGame` (`make_theme`, `_start`, `_update`, `_respawn`, `_draw`, optional
+  `_world_tick` for what moves while you're dying). Lives icons and a tally of points
+  in opposite top corners, a 16-frame blast on a lost life, 45 frames blinking after,
+  GAME OVER banner and frozen frame at 0 lives (`shows_game_over`). `random_hud` for
+  coverage. Theme dataclasses expose their plain numbers as the launcher's knobs.
+- **`games/registry.py`:** `GAMES[name]` = make(seed, look), looks, `to_game`, bot,
+  `bot_key`, params/set_param, warmup (how a clip enters the game), in_mix. `MIX` =
+  the 64 x 96 colour games. Dino is in the launcher but not the mix.
+- **Mixes:** `TrainConfig(game=...)` / `modal_app --game` take any "+"-joined list of
+  `MIX` ("explore+gunner", "skyraid+glide+crossing") or "all"; model 64 x 96, 4
+  planes, 20 actions, predict="data". Validation interleaves the games.
+- **Clips/s per core:** explore 134, gunner 71, skyraid 46, glide 148, crossing 154;
+  all five mixed 99 (use 8 workers on an A100).
+- **Sky Raid:** the ground (sea/shore/land/props, turrets) is a pure function of (seed,
+  tile column, map row), cached per row; air waves come when a map row appears
+  (drifters weave, divers home in, gunners shoot); turrets aim, stay wrecked. B fires,
+  A fires a spread (3x cooldown). Bot: lines up and fires, dodges; survives ~200-1,000
+  frames.
+- **Glide:** pillars a pure function of (seed, index), gaps wandering (mean of 4 hashes);
+  A or up flaps (5-frame wait), down dives. A flap's climb is capped at 55% of the gap
+  so every gap can be flown (the first version overshot). Bot never dies in 2,000
+  frames; random-key clips carry the crashes.
+- **Crossing:** lanes (safe/road/river) a pure function of (seed, lane); every car and
+  log of the lane and frame number. Hop 4 frames; logs carry you; drowning, traffic and
+  riding off-screen cost a life. Bot clones the game 5 ways and picks the longest-lived
+  (0.35 ms/frame), so clips jump to a random safe lane and moment instead of playing.
 
 ## The run-and-gun (`games/gunner/`)
 

@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 from games import controller as C
-from games.mixed import GAMES, interleaved, mixed_stream
+from games.mixed import DEFAULT as GAMES
+from games.mixed import interleaved, mixed_stream
 
 
 def test_controller_keys_are_a_dpad_and_two_buttons():

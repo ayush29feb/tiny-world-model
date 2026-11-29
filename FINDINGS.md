@@ -204,3 +204,27 @@ commit(s).
   explored colour.
 - Trained models only know the classic look, so evaluation and the player default to
   it; new training uses random worlds.
+
+### 27. A shared base, a registry, one launcher, and three new games
+- Every new game takes controller keys natively (no translation) and shares
+  `games/arcade.py`: lives, a tally, respawn blinking, GAME OVER, a theme per seed,
+  `step(key, render=False)`. `games/registry.py` lists every game with how to make
+  it, its bot, its looks and its tunable numbers; the launcher and the mixed training
+  stream both read it, so a new game is one module plus one registry entry.
+- **Sky Raid** (vertical shooter over procedural land and sea), **Glide** (auto-scrolling
+  flapper), **Crossing** (lane hopper whose traffic is a pure function of lane and
+  frame number, so it is never stored).
+- `python -m games.launcher`: one window, any game, random or classic look, any seed,
+  a bot toggle, frame rate, and every world number live (+-10%, restart the world).
+- **Bugs and fixes worth a video:**
+  - Glide's bot overshot every gap: one flap climbed 16 px of a 24 px gap. Worlds now
+    cap a flap's climb at 55% of the gap (tested on 40 worlds), and the bot flaps only
+    if the climb's top stays in the gap -- from dying in ~230 frames to 35-106 gaps in
+    2,000 frames.
+  - Speed is a data-pipeline feature. Crossing drew at 2.5 ms a frame (each lane
+    re-hashed per tile) -> 43 us with per-lane caches. Sky Raid listed on-screen
+    turrets 3+ times a frame; Glide rebuilt pillars and a collision mask every frame.
+    Fixed: a five-game mix went 43 -> 99 clips/s per core.
+  - Crossing's look-ahead bot (5 cloned futures per decision) costs 0.35 ms a frame:
+    fine for playing, too slow to skip hundreds of frames per clip, so its clips start
+    by jumping to a random safe lane at a random moment instead.

@@ -3,7 +3,7 @@
     loader = DataLoader(MixedClips(seed=0), batch_size=64, num_workers=6)
     batch["frames"]   # (64, clip_len + 1, 64, 96) uint8 palette indices
     batch["actions"]  # (64, clip_len) int64 controller keys, 0..19 (games/controller.py)
-    batch["game"]     # (64,) index into games.mixed.GAMES
+    batch["game"]     # (64,) index into the mix's games, in the order given
     batch["random"]   # (64,) bool: random keys rather than the game's bot
 """
 
@@ -13,25 +13,27 @@ import numpy as np
 import torch
 from torch.utils.data import IterableDataset, get_worker_info
 
-from games.mixed import GAMES, mixed_stream
+from games.mixed import DEFAULT, mixed_stream
 
 
 class MixedClips(IterableDataset):
     def __init__(self, seed: int = 0, clip_len: int = 32, random_keys: float = 0.5,
-                 weights: dict[str, float] | None = None) -> None:
+                 weights: dict[str, float] | None = None,
+                 games: tuple[str, ...] = DEFAULT) -> None:
         super().__init__()
         self.seed, self.clip_len = seed, clip_len
-        self.random_keys, self.weights = random_keys, weights
+        self.random_keys, self.weights, self.games = random_keys, weights, tuple(games)
 
     def __iter__(self):
         # Each worker its own stream, or every worker would play the same games.
         worker = get_worker_info()
         worker_id = worker.id if worker is not None else 0
         seed = int(np.random.SeedSequence([self.seed, worker_id]).generate_state(1)[0])
-        for clip in mixed_stream(seed, self.clip_len, self.random_keys, self.weights):
+        for clip in mixed_stream(seed, self.clip_len, self.random_keys, self.weights,
+                                 self.games):
             yield {
                 "frames": torch.from_numpy(clip.frames),
                 "actions": torch.from_numpy(clip.actions),
-                "game": GAMES.index(clip.game),
+                "game": self.games.index(clip.game),
                 "random": clip.random,
             }
