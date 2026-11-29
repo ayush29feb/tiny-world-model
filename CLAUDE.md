@@ -59,6 +59,10 @@ games/
   skyraid.py       vertical scrolling shooter       (SkyRaid, SkyBot)
   glide.py         auto-scrolling flapper           (Glide, GlideBot)
   crossing.py      lane hopper                      (Crossing, CrossingBot)
+  ascent.py        rising-camera platform climber  (Ascent, AscentBot)
+  cavern.py        thrust ship in an endless cave   (Cavern, CavernBot)
+  dungeon.py       rooms that slide in, top-down    (Dungeon, DungeonBot)
+  pixelart.py      hand-drawn sprite templates, recoloured per world
   registry.py      every game: make, keys, bot, looks, tunable numbers, warmup
   launcher.py      one pygame window to play and tune any game
   mixed.py         clips of any mix of colour games in controller keys (mixed_dataset.py)
@@ -332,8 +336,8 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
 - **Mixes:** `TrainConfig(game=...)` / `modal_app --game` take any "+"-joined list of
   `MIX` ("explore+gunner", "skyraid+glide+crossing") or "all"; model 64 x 96, 4
   planes, 20 actions, predict="data". Validation interleaves the games.
-- **Clips/s per core:** explore 134, gunner 71, skyraid 46, glide 148, crossing 154;
-  all five mixed 99 (use 8 workers on an A100).
+- **Clips/s per core:** explore 134, gunner 71, skyraid 46, glide 148, crossing 154,
+  ascent 103, cavern 63, dungeon 102; all eight mixed 93 (use 8 workers on an A100).
 - **Sky Raid:** the ground (sea/shore/land/props, turrets) is a pure function of (seed,
   tile column, map row), cached per row; air waves come when a map row appears
   (drifters weave, divers home in, gunners shoot); turrets aim, stay wrecked. B fires,
@@ -347,6 +351,21 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
   log of the lane and frame number. Hop 4 frames; logs carry you; drowning, traffic and
   riding off-screen cost a life. Bot clones the game 5 ways and picks the longest-lived
   (0.35 ms/frame), so clips jump to a random safe lane and moment instead of playing.
+
+- **Ascent:** one-way platforms; the view only rises, so falling off its bottom costs a
+  life. Row k is a function of (seed, k), its main platform drifting by noise from the
+  row below within a jump's reach; moving platforms and pacing creatures are functions
+  of the row and frame. A or up jumps. Bot: median ~1,200 frames to GAME OVER.
+- **Cavern:** left/right turn the ship (8 headings), A or up thrusts, B fires; gravity
+  and momentum. Tunnel centre and height are noise in x (`centre`, cached 256 columns
+  at a time -- per column it was most of a frame), outcrops noise per tile near the
+  walls only. Crystals and wall turrets every `item_every` px. Clips start at a random
+  x (`_cavern_warp`): bot warm-up made it 11 clips/s. Bot dies in ~360 frames.
+- **Dungeon:** rooms of 12 x 8 tiles; a doorway's slide-in takes 12 frames across, 8
+  vertically, keys ignored. B shoots the facing way, A held keeps the facing. Doorways
+  belong to the wall between two rooms; row y = 0 always open east-west. Monsters wake
+  30 frames after you enter; kills and gems stay gone (`killed`, `taken`). Floors use
+  half the usual texture detail (full detail was 25% busy). Bot survives 3,000 frames.
 
 ## The run-and-gun (`games/gunner/`)
 

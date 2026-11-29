@@ -154,6 +154,21 @@ def _arcade(module: str, cls: str, bot: str, title: str, controls: str, skip: in
                  lambda b, g: b.act(g), lambda g: _numbers(g.theme), _set_number, warmup)
 
 
+def _cavern_warp(g, rng) -> None:
+    """Start somewhere along the cave (a pure function of x) and fly 0-60 frames,
+    rather than flying there: 600 frames of warm-up made it 11 clips/s."""
+    from games.cavern import CavernBot
+    g.x = float(rng.integers(20, 6000))
+    g.tick = int(rng.integers(0, 10_000))
+    g._respawn()
+    g.vx = float(rng.uniform(0, 1.2))
+    bot = CavernBot(rng)
+    for _ in range(int(rng.integers(0, 61))):
+        if g.done:
+            return
+        g.step(bot.act(g), render=False)
+
+
 def _crossing_warp(g, rng) -> None:
     """Start on a random safe lane at a random moment, rather than playing there
     (its look-ahead bot is too slow to skip hundreds of frames per clip)."""
@@ -211,6 +226,12 @@ GAMES: dict[str, Entry] = {
                      "A or up flaps, down dives"),
     "crossing": _arcade("games.crossing", "Crossing", "CrossingBot", "Crossing",
                         "d-pad hops; dodge traffic, ride logs", warp=_crossing_warp),
+    "ascent": _arcade("games.ascent", "Ascent", "AscentBot", "Ascent",
+                      "left/right run, A or up jumps; climb"),
+    "cavern": _arcade("games.cavern", "Cavern", "CavernBot", "Cavern",
+                      "left/right turn, A or up thrusts, B fires", warp=_cavern_warp),
+    "dungeon": _arcade("games.dungeon", "Dungeon", "DungeonBot", "Dungeon",
+                       "d-pad walks, B shoots, A holds your facing"),
     "dino": Entry(
         "dino", "Dino (black and white)", "A or up jumps, down ducks",
         _dino_make, ("classic",), _dino_to_game, None, None, _dino_params, _dino_set,

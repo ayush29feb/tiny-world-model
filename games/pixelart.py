@@ -65,6 +65,31 @@ TEMPLATES: dict[str, list[list[list[str]]]] = {
          ["..aaaa..", ".aeaaea.", ".aaaaaa.", "aabbbbaa", ".aaaaaa.", "aa....aa",
           "b......b", "........"]],
     ],
+    # Seen from above (or side-on), heading up-right at 45 degrees: with the "ship"
+    # designs and quarter turns, a ship in eight headings (Cavern).
+    "ship45": [
+        [[".....aaa", "....aaea", "...aaaa.", "..aaaaa.", ".baaa...", "bbaa....",
+          ".bb.....", "........"]],
+        [["......aa", ".....aea", "....aaa.", "b..aaa..", "bbaaa...", ".baa....",
+          "..b.....", "........"]],
+        [["....aaaa", "...aeeaa", "..aaaaa.", ".aaaab..", "baaa....", "bba.....",
+          ".b......", "........"]],
+    ],
+    # Seen from above, two frames (Dungeon's monsters).
+    "crawler": [
+        [["........", "..aaaa..", ".aaaaaa.", ".eaaaea.", "aaaaaaaa", "aaaaaaaa",
+          ".bbbbbb.", "........"],
+         ["........", "........", "..aaaa..", ".eaaaea.", "aaaaaaaa", "aaaaaaaa",
+          "aabbbbaa", "........"]],
+        [["a......a", "aa.aa.aa", ".aaaaaa.", ".aeaaea.", "..aaaa..", "..abba..",
+          "........", "........"],
+         ["........", "a..aa..a", "aaaaaaaa", ".aeaaea.", "..aaaa..", "..abba..",
+          "........", "........"]],
+        [["..aaaa..", ".aaaaaa.", ".ebaabe.", ".aaaaaa.", "..aaaa..", ".a.aa.a.",
+          "a..aa..a", "........"],
+         ["..aaaa..", ".aaaaaa.", ".ebaabe.", ".aaaaaa.", "..aaaa..", "a.aaaa.a",
+          "..a..a..", "........"]],
+    ],
     # Side view, 8 x 10, facing left, two strides (the run-and-gun's enemies).
     "walker": [
         [["........", "........", "........", "..aaaa..", ".aaaaaa.", ".eaaeaa.",

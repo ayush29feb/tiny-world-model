@@ -1,4 +1,5 @@
-"""The controller games (Sky Raid, Glide, Crossing), the registry and the launcher."""
+"""The controller games (Sky Raid, Glide, Crossing, Ascent, Cavern, Dungeon), the
+registry and the launcher."""
 
 import itertools
 
@@ -9,7 +10,7 @@ from games import controller as C
 from games.arcade import shows_game_over
 from games.registry import GAMES, MIX
 
-ARCADE = ("skyraid", "glide", "crossing")
+ARCADE = ("skyraid", "glide", "crossing", "ascent", "cavern", "dungeon")
 
 
 @pytest.mark.parametrize("name", ARCADE)

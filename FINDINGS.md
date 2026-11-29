@@ -251,3 +251,48 @@ commit(s).
 - **Lesson:** "variety" and "noise" look the same to a metric that only counts
   differences, and very different to a person. Randomise inside curated, coherent
   options, and measure readability (busyness, contrast) alongside variety.
+
+### 29. Three scrolling games: Ascent, Cavern, Dungeon
+- Feedback on the first list: too many fixed cameras. This batch moves the camera
+  three new ways, each still a pure function of the seed and position:
+  - **Ascent** (`games/ascent.py`): climb one-way platforms; the view rises with you
+    and never comes back down, so falling off its bottom costs a life. Row k of
+    platforms is a function of (seed, k); moving platforms and pacing creatures are a
+    function of the row and the frame number. Each row's main platform drifts by
+    smooth noise from the row below, never further than a jump reaches.
+  - **Cavern** (`games/cavern.py`): a thrust ship in an endless winding cave, camera
+    on both axes. Eight headings (the "ship" template and a new 45-degree one, quarter
+    turns of each), gravity and momentum. The tunnel's centre line and height are 1D
+    noise in x; rock outcrops are 2D noise per 8 x 8 tile, allowed only near the walls.
+  - **Dungeon** (`games/dungeon.py`): top-down rooms; walk through a doorway and the
+    next room slides in (12 frames across, 8 vertically). Doorways belong to the wall
+    between two rooms, so both rooms agree; row y = 0 is always open east-west, so
+    there is always somewhere new. Blocks are a quarter pattern mirrored, never on the
+    cross joining the doorways; monsters (wanderer, chaser, shooter: a new "crawler"
+    template) start only on tiles reachable from the middle and away from doorways.
+    Kills and taken gems are the only state, and stay when you come back.
+- New controller readings: Ascent A or up jumps; Cavern left/right *turn* (not move),
+  A or up thrusts; Dungeon A held keeps your facing while walking (strafe). Same 20
+  keys, three more meanings for the model to learn per game.
+- **Measured** (random worlds, one core): data 103 / 63 / 102 clips/s; all eight colour
+  games mixed 93. Busyness (median of 40 worlds) 8.7% / 16.1% / 14.7%. Bots, 8 worlds,
+  up to 3,000 frames: Ascent median 1,225 frames to GAME OVER, Cavern 358 (it scores
+  2-13 and dies fairly fast -- random-key clips and the random HUD cover the rest),
+  Dungeon survives all 3,000 frames, 28-45 on the tally, 20-30 rooms.
+- **Wrong turns worth a video:**
+  - Cavern's tunnel was cached a column at a time, keyed by exact x. The bot asked
+    for fractional x every frame, so every call missed and evaluated the noise for one
+    column (~120 us). Now 256 columns are computed per call, rounded: 11 -> 24 clips/s.
+  - The warm-up was the rest: up to 600 bot frames per clip to get somewhere
+    interesting. The cave is a function of x, so a clip now starts at a random x on the
+    centre line and flies 0-60 frames: 24 -> 63 clips/s. Same trick as Crossing.
+  - Dungeon's bot got stuck forever firing at a monster behind a block: its
+    line-of-sight check traced from its centre while shots started half a pixel higher,
+    in the row of tiles above. Shots now start from the centre, and after 900 frames in
+    one room the bot gives up and leaves.
+  - Dungeon failed the readability test (25% busy against a 22% limit): the floor is
+    most of the screen, and a speckle that is calm on a small patch is noise over a
+    whole room. Half the detail on floors and blocks: 14.7%.
+- **Lesson:** a world that is a pure function of position gives you three things at
+  once -- nothing to store, coming back shows the same thing, and clips can start
+  anywhere without playing there.
