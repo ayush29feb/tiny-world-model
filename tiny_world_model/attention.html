@@ -44,10 +44,13 @@ canvas { image-rendering: pixelated; display: block; }
 #reach { cursor: pointer; }
 .status { color: var(--muted); font-size: 12px; min-height: 1.4em; }
 .keytape { display: flex; gap: 2px; margin-top: 8px; flex-wrap: wrap; max-width: 480px; }
+.back { margin: 0 0 10px; font-size: 13px; }
+.back a { color: var(--accent); }
 .keytape i { width: 8px; height: 8px; display: inline-block; border-radius: 1px; }
 </style>
 </head>
 <body>
+<!-- static -->
 <h1>Where the model looks</h1>
 <p class="sub">Each block of two frames is made in 4 Euler passes from noise, then one pass at t = 1 that writes its keys and values into the cache. Pick a block, a pass, a layer and a head. Then click tokens of the block on the left (8 × 8 pixels each) to see where their attention goes. The window on the right is the cache that pass read, oldest first, ending with the block itself.</p>
 
@@ -80,10 +83,13 @@ canvas { image-rendering: pixelated; display: block; }
 
 <script>
 (async () => {
-  const meta = await (await fetch("/meta")).json();
+  // Static on the site (window.ATTN_DATA = folder of exported files), or served live
+  // by `python -m tiny_world_model.attention`, which computes any pass on request.
+  const base = window.ATTN_DATA;
+  const meta = await (await fetch(base ? base + "meta.json" : "/meta")).json();
   const [GT, GH, GW] = meta.grid, [PT, PH, PW] = meta.patch;
   const H = meta.height, W = meta.width, HW = GH * GW, FR = H * W;
-  const frames = Uint8Array.from(meta.frames);
+  const frames = Uint8Array.from(atob(meta.frames), (ch) => ch.charCodeAt(0));
   const palette = meta.palette || [[255, 255, 255], [40, 40, 40]];
   const KEYC = ["#8a8a84", "#3caa5a", "#4678dc", "#d08a2c", "#b04fb0", "#444"];
   const state = { block: meta.prompt_blocks, pass: 0, layer: -1, head: -1, queries: new Set([4 * GW + 4]) };
@@ -97,15 +103,32 @@ canvas { image-rendering: pixelated; display: block; }
   }
   async function attention(b, p) {
     const k = b + ":" + p;
-    if (!cache.has(k)) {
-      const buf = await (await fetch(`/attn?b=${b}&p=${p}`)).arrayBuffer();
-      const head = new Int32Array(buf, 0, 2), raw = new Uint16Array(buf, 8);
-      const vals = new Float32Array(raw.length);
-      for (let i = 0; i < raw.length; i++) vals[i] = F16[raw[i]];
-      cache.set(k, { first: head[0], count: head[1], vals });
-      if (cache.size > 30) cache.delete(cache.keys().next().value);
-    }
+    if (!cache.has(k)) cache.set(k, base ? fromFile(b, p) : fromServer(b, p));
+    if (cache.size > 30) cache.delete(cache.keys().next().value);
     return cache.get(k);
+  }
+  async function fromServer(b, p) {  // exact: float16
+    const buf = await (await fetch(`/attn?b=${b}&p=${p}`)).arrayBuffer();
+    const head = new Int32Array(buf, 0, 2), raw = new Uint16Array(buf, 8);
+    const vals = new Float32Array(raw.length);
+    for (let i = 0; i < raw.length; i++) vals[i] = F16[raw[i]];
+    return { first: head[0], count: head[1], vals };
+  }
+  async function fromFile(b, p) {  // encode_maps: gzip, peaks as float16, weights as 4 bits
+    const res = await fetch(`${base}b${b}_p${p}.bin`);
+    const buf = await new Response(res.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+    const [first, count, keys] = new Int32Array(buf, 0, 3);
+    const rows = meta.depth * meta.heads * HW;
+    const peak = new Uint16Array(buf, 12, rows), packed = new Uint8Array(buf, 12 + 2 * rows);
+    const vals = new Float32Array(rows * keys), half = keys / 2;
+    for (let r = 0; r < rows; r++) {
+      const m = F16[peak[r]] / 225;  // (q / 15)^2 * peak
+      for (let j = 0; j < half; j++) {
+        const byte = packed[r * half + j], hi = byte >> 4, lo = byte & 15;
+        vals[r * keys + 2 * j] = hi * hi * m; vals[r * keys + 2 * j + 1] = lo * lo * m;
+      }
+    }
+    return { first, count, vals };
   }
 
   // --- drawing frames ---
@@ -131,9 +154,9 @@ canvas { image-rendering: pixelated; display: block; }
     });
   }
   function syncButtons() {
-    const times = meta.passes[state.block];
-    if (state.pass >= times.length) state.pass = times.length - 1;
-    buttons("passes", times.map((t, i) => [i === times.length - 1 ? `cache t=1` : `${i + 1}: t=${t.toFixed(2)}`, i]),
+    const shown = meta.passes[state.block];  // [t, pass index]; the caching pass is last
+    if (state.pass >= shown.length) state.pass = shown.length - 1;
+    buttons("passes", shown.map(([t, idx], i) => [i === shown.length - 1 ? "cache t=1" : `${idx + 1}: t=${t.toFixed(2)}`, i]),
       () => state.pass, (v) => (state.pass = v));
     buttons("layers", [["all", -1], ...Array.from({ length: meta.depth }, (_, i) => [String(i + 1), i])],
       () => state.layer, (v) => (state.layer = v));
@@ -276,8 +299,8 @@ canvas { image-rendering: pixelated; display: block; }
     const my = ++seq;
     $("blocklabel").textContent = `${state.block} / ${meta.blocks - 1}`;
     syncButtons(); drawNow();
-    $("status").textContent = "computing…";
-    const a = await attention(state.block, state.pass);
+    $("status").textContent = base ? "loading…" : "computing…";
+    const a = await attention(state.block, meta.passes[state.block][state.pass][1]);
     if (my !== seq) return;
     $("status").textContent = `layer ${state.layer < 0 ? "all" : state.layer + 1}, head ${state.head < 0 ? "all" : state.head + 1}, ${state.queries.size} quer${state.queries.size === 1 ? "y" : "ies"}`;
     drawTiles(a, selected(a, state.layer, state.head));

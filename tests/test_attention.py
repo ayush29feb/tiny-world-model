@@ -77,3 +77,43 @@ def test_the_recorded_rollout_is_the_stream_rollout(model):
             for i in range(0, 8, 2)]
     assert np.array_equal(rec.frames[4:], np.concatenate(made))
     assert rec.per_frame.tolist() == [5, *acts.tolist(), *keys.tolist()]
+
+
+def test_exported_maps_keep_each_blocks_share(model):
+    """4 bits are enough for what the viewer shows: every row's heatmap (sqrt of w over
+    its peak) to within one level, and each block's share of a row to about 1%."""
+    from tiny_world_model.attention import LEVELS, decode_maps, encode_maps
+
+    frames, acts = prompt()
+    rec = record_rollout(model, frames, acts, np.random.default_rng(3).integers(0, 5, 8),
+                         steps=3, seed=1)
+    probs, first, _ = pass_attention(model, rec, 5, 0)
+    p = probs.float().numpy()
+    hw = 96
+    back, got_first = decode_maps(encode_maps(p, first, hw))
+    assert got_first == first and back.shape == (p.size // p.shape[-1], p.shape[-1])
+    want = p.reshape(back.shape)
+    level = np.sqrt(want / want.max(-1, keepdims=True)) * LEVELS
+    # half a level, plus the float16 rounding of each row's peak
+    assert np.abs(np.sqrt(back / want.max(-1, keepdims=True)) * LEVELS - level).max() < 0.52
+    share = lambda x: (x / x.sum(-1, keepdims=True)).reshape(len(x), -1, hw).sum(-1)  # noqa: E731
+    assert np.abs(share(back) - share(want)).max() < 0.05
+
+
+def test_export_writes_the_page_meta_and_one_file_per_pass_shown(model, tmp_path):
+    import json
+
+    from tiny_world_model.attention import export
+
+    frames, acts = prompt()
+    rec = record_rollout(model, frames, acts, np.random.default_rng(4).integers(0, 5, 4),
+                         steps=3, seed=2)
+    export(model, rec, tmp_path, passes=(0, 3))
+    meta = json.loads((tmp_path / "data" / "meta.json").read_text())
+    assert meta["passes"][0] == [[1.0, 0]]  # a prompt block: only its caching pass
+    assert [i for _, i in meta["passes"][2]] == [0, 3]  # steps=3: pass 3 is the caching one
+    files = {f.name for f in (tmp_path / "data").iterdir()}
+    assert files == {"meta.json"} | {f"b{b}_p{i}.bin" for b, ps in enumerate(meta["passes"])
+                                     for _, i in ps}
+    page = (tmp_path / "index.html").read_text()
+    assert 'window.ATTN_DATA = "data/"' in page and "<!-- static -->" not in page

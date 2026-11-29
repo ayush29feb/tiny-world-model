@@ -245,9 +245,10 @@ figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background:
       <a href="#predict"><span class="n">05</span>Predict the frame</a>
       <a href="#scores"><span class="n">06</span>Against the engine</a>
       <a href="#drift"><span class="n">07</span>Ten seconds</a>
-      <a href="#browser"><span class="n">08</span>In the browser</a>
-      <a href="#lessons"><span class="n">09</span>Lessons</a>
-      <a href="#next"><span class="n">10</span>What next</a>
+      <a href="#attention"><span class="n">08</span>Where it looks</a>
+      <a href="#browser"><span class="n">09</span>In the browser</a>
+      <a href="#lessons"><span class="n">10</span>Lessons</a>
+      <a href="#next"><span class="n">11</span>What next</a>
       <a href="#appendix"><span class="n">A</span>Runs &amp; commands</a>
     </nav>
   </aside>
@@ -509,9 +510,31 @@ figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background:
       <p>Read the later columns with care. Once the model's terrain differs from the engine's, a tree in one world can be open grass in the other. Walking into it, the engine's explorer stops and turns while the model's walks on, and both are right for their own world. So falling scroll and sprite scores here are not, by themselves, evidence that the model stops following keys. Measuring that properly means judging each frame against the model's own terrain, which hasn't been done yet.</p>
     </section>
 
+    <!-- 08 Attention -->
+    <section id="attention">
+      <span class="eyebrow">08 · Where it looks</span>
+      <h2>Copying, tracking, and not looking back</h2>
+      <p class="lead">We recorded the attention of all 12 layers and 4 heads at every pass of a rollout. The explorer walks 4 tiles right, waits, and walks back to where it started. <a href="../attention/">The viewer</a> lets you click any token and see where it looks.</p>
+      <figure>
+        <div class="screen dark">
+          <div class="screen-label">QUERY (WHITE) · 1 BLOCK BACK · 2 BLOCKS BACK</div>
+          <img src="img/attention_heads.png" alt="Top row: a token over a gold coin, while walking left, attends almost entirely to the coin's position one column over two blocks earlier. Bottom row: the explorer's token attends to the explorer one block earlier." width="884" height="394" loading="lazy">
+        </div>
+        <figcaption>Block 17, walking left, first sampling pass (t = 0, the new block still pure noise). Top: layer 10, head 4, from a token over a gold coin. 93% of its attention lands two blocks back, one column to the left, which is where the coin was before the view moved. Bottom: layer 11, head 4, from the explorer's token. 99.9% lands on the explorer one block back. Both rows share one brightness scale.</figcaption>
+      </figure>
+      <ul>
+        <li><b>Some heads copy the sprite.</b> From the explorer's token, layer 11 head 4 puts 100% of its attention on the past onto the explorer's own position in earlier blocks. Layer 7 head 1 puts 92% there and layer 11 head 2 91%, against 1% if it were spread evenly.</li>
+        <li><b>Two heads track the scroll.</b> Layer 10 head 4 and layer 7 head 4 look at the token one column over in the block two back while walking: about half their attention, against 4% on the same column. Two blocks is 8 pixels, exactly one token of scroll. Standing still, they stay on the same column. That includes walking into a tree, where only the facing changes: on another prompt that was blocked on the right, the model didn't scroll either, frame for frame with the engine.</li>
+        <li><b>Layer 1 reads the minimap; layer 12 reads the block itself.</b> Layer 1 looks furthest back, 4.6 blocks on average, and its view tokens put 48% of their attention on minimap tokens. Layer 12 puts 91% on the block being made.</li>
+        <li><b>It doesn't look back at ground it saw earlier.</b> Walking back over ground shown 8 to 17 blocks before, tokens at the leading edge put about 75% of their attention on the last three blocks and about 6% on those 8 or more back. Back at the start, the view matches the engine on 76% of pixels, against 93% at the far end. Returning ground is redrawn mostly from the minimap's one pixel per tile, which is why the world drifts in <a href="#drift">chapter 07</a>.</li>
+      </ul>
+      <div class="note"><span class="label">HOW THE MAPS ARE MADE</span><p>Each pass is recomputed against the KV cache exactly as the rollout held it, and tests check the recomputed velocity matches the rollout's own. A plain forward over the 16-block window would not match once the window slides. A cached block's keys and values, from layer 2 up, still carry what it saw of blocks that have since left the window. So through the cache the model reaches further back than its window. The site stores three passes per block at 4 bits; the local viewer (<code>python -m tiny_world_model.attention CKPT</code>) computes any pass exactly.</p></div>
+      <p><a href="../attention/">Open the attention viewer →</a></p>
+    </section>
+
     <!-- 08 Browser -->
     <section id="browser">
-      <span class="eyebrow">08 · In the browser</span>
+      <span class="eyebrow">09 · In the browser</span>
       <h2>The dino page, with a palette</h2>
       <p class="lead">The export and the page loop are the ones built for dino. The model runs in ONNX Runtime Web on WebGPU, keeps its KV cache on the GPU, and reads back only finished frames.</p>
       <ul>
@@ -525,7 +548,7 @@ figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background:
 
     <!-- 09 Lessons -->
     <section id="lessons">
-      <span class="eyebrow">09 · Lessons</span>
+      <span class="eyebrow">10 · Lessons</span>
       <h2>What I'd do the same way next time</h2>
       <div class="grid-2">
         <div class="note lesson"><span class="label">CHECK THE TOKEN WIDTH</span><p>Before training, compare the values per token with the model width. If the token is wider, predict the clean frame. It costs nothing to check: measure how much noise variance falls inside the input layer's view.</p></div>
@@ -537,7 +560,7 @@ figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background:
 
     <!-- 10 Next -->
     <section id="next">
-      <span class="eyebrow">10 · What next</span>
+      <span class="eyebrow">11 · What next</span>
       <h2>Open threads</h2>
       <div class="grid-2">
         <div class="note"><span class="label">COMING BACK</span><p>Walk away and come back: does the model redraw the same ground? The minimap keeps one pixel per tile, and the view needs the full 8 × 8 tile. This is the test the game was built for, and it hasn't been run.</p></div>

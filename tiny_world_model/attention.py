@@ -1,6 +1,7 @@
 """Attention maps of a rollout: where the model looks when it makes each block.
 
     python -m tiny_world_model.attention CHECKPOINT [--keys there-and-back] [--port 8770]
+    python -m tiny_world_model.attention CHECKPOINT --export docs/attention
 
 rolls the model forward from a real prompt (`record_rollout`), then serves a viewer
 at http://localhost:8770: pick a block, a sampling pass, a layer and a head, click a
@@ -187,27 +188,106 @@ PRESETS = {
 }
 
 
-def serve(model: DiT, rec: Rollout, port: int) -> None:
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    from urllib.parse import parse_qs, urlparse
+STATIC_PASSES = (0, 3, 4)  # exported: the first Euler step, the last, the caching pass
+LEVELS = 15  # 4-bit values in exported maps
+
+
+def viewer_meta(model: DiT, rec: Rollout, passes: tuple[int, ...] | None = None) -> dict:
+    """What the viewer needs besides the maps. passes[k] lists [t, pass index] for each
+    pass of tubelet-frame k the viewer can show: all of them, or those in `passes`
+    (a prompt block has only its caching pass, the last)."""
+    import base64
 
     c = model.config
-    page = Path(__file__).parent / "attention.html"  # read per request: edits show on reload
+
+    def shown(ps: list) -> list:
+        last = len(ps) - 1
+        keep = range(len(ps)) if passes is None else sorted(
+            {i if i < last else last for i in passes if i <= last} | {last})
+        return [[ps[i][0], i] for i in keep]
+
     meta = {
         "height": c.height, "width": c.width, "channels": c.channels,
         "grid": list(c.grid), "patch": [c.patching.patch_t, c.patching.patch_h,
                                           c.patching.patch_w],
         "depth": c.depth, "heads": c.heads, "prompt_blocks": rec.prompt_blocks,
-        "blocks": len(rec.passes), "frames": rec.frames.astype(np.uint8).ravel().tolist(),
+        "blocks": len(rec.passes),
+        "frames": base64.b64encode(rec.frames.astype(np.uint8).tobytes()).decode(),
         "per_frame": rec.per_frame.tolist(),
-        "passes": [[p[0] for p in ps] for ps in rec.passes],
+        "passes": [shown(ps) for ps in rec.passes],
         "keys": ["NOOP", "UP", "DOWN", "LEFT", "RIGHT"] if c.actions == 5
         else ["NOOP", "JUMP", "DUCK"][: c.actions],
     }
     if c.channels > 1:
         from games.palette import PALETTE
         meta["palette"] = PALETTE.tolist()
-    meta_bytes = json.dumps(meta).encode()
+    return meta
+
+
+def encode_maps(probs: np.ndarray, first: int, hw: int) -> bytes:
+    """A pass's maps for the static viewer, gzipped: int32 first, count, keys; float16
+    each row's largest weight; then each weight as 4 bits, sqrt(w / row max) * 15,
+    two to a byte. 4 bits keep what the viewer draws (it shows sqrt(w / max)) and get
+    each block's share of a row right to ~1% (99th percentile), at ~1/12 the size of
+    8 bits gzipped -- the maps are too spread out for keeping only the top keys."""
+    import gzip
+
+    depth, heads, rows, keys = probs.shape
+    peak = probs.max(axis=-1, keepdims=True)
+    q = np.round(LEVELS * np.sqrt(probs / peak)).astype(np.uint8)
+    packed = (q[..., 0::2] << 4) | q[..., 1::2]
+    head = np.array([first, keys // hw, keys], np.int32).tobytes()
+    return gzip.compress(head + peak.astype(np.float16).tobytes() + packed.tobytes(), 9)
+
+
+def decode_maps(data: bytes) -> tuple[np.ndarray, int]:
+    """The inverse of `encode_maps`, up to the 4-bit rounding; used by the tests."""
+    import gzip
+
+    raw = gzip.decompress(data)
+    first, _, keys = np.frombuffer(raw[:12], np.int32)
+    rest = raw[12:]
+    rows = len(rest) // (2 + keys // 2)
+    peak = np.frombuffer(rest[: 2 * rows], np.float16).astype(np.float32)
+    packed = np.frombuffer(rest[2 * rows :], np.uint8).reshape(rows, keys // 2)
+    q = np.empty((rows, keys), np.float32)
+    q[:, 0::2], q[:, 1::2] = packed >> 4, packed & 15
+    return (q / LEVELS) ** 2 * peak[:, None], int(first)
+
+
+def export(model: DiT, rec: Rollout, out: Path, passes: tuple[int, ...] = STATIC_PASSES) -> None:
+    """Write the viewer as static files for the site: index.html, data/meta.json and
+    one data/b<block>_p<pass>.bin per pass shown, fetched only when looked at."""
+    out = Path(out)
+    (out / "data").mkdir(parents=True, exist_ok=True)
+    meta = viewer_meta(model, rec, passes)
+    hw = model.config.grid[1] * model.config.grid[2]
+    total = 0
+    for block, shown in enumerate(meta["passes"]):
+        for _, i in shown:
+            probs, first, _ = pass_attention(model, rec, block, i)
+            data = encode_maps(probs.float().cpu().numpy(), first, hw)
+            (out / "data" / f"b{block}_p{i}.bin").write_bytes(data)
+            total += len(data)
+    (out / "data" / "meta.json").write_text(json.dumps(meta))
+    page = (Path(__file__).parent / "attention.html").read_text()
+    marker = "<!-- static -->"
+    if marker not in page:
+        raise RuntimeError(f"attention.html has lost its {marker} marker")
+    page = page.replace(marker, '<script>window.ATTN_DATA = "data/";</script>\n'
+                        '<p class="back"><a href="../">&larr; tiny-world-model</a> · '
+                        '<a href="../explore-notes/#attention">what these show</a></p>')
+    (out / "index.html").write_text(page)
+    print(f"wrote {out}: {sum(len(s) for s in meta['passes'])} maps, {total / 1e6:.1f} MB")
+
+
+def serve(model: DiT, rec: Rollout, port: int) -> None:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlparse
+
+    c = model.config
+    page = Path(__file__).parent / "attention.html"  # read per request: edits show on reload
+    meta_bytes = json.dumps(viewer_meta(model, rec)).encode()
     cache: dict[tuple[int, int], bytes] = {}
 
     def attention_bytes(block: int, step: int) -> bytes:
@@ -257,6 +337,8 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=3,
                         help="which real prompt to start from (3: open both ways)")
     parser.add_argument("--port", type=int, default=8770)
+    parser.add_argument("--export", type=Path,
+                        help="write a static viewer here (e.g. docs/attention) instead")
     parser.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
     args = parser.parse_args()
     model = load(args.checkpoint, args.device)
@@ -272,7 +354,10 @@ def main() -> None:
     else:
         keys = np.array(PRESETS[args.keys], np.int64)
     rec = record_rollout(model, shown, prompt_keys, keys, seed=args.seed)
-    serve(model, rec, args.port)
+    if args.export:
+        export(model, rec, args.export)
+    else:
+        serve(model, rec, args.port)
 
 
 if __name__ == "__main__":

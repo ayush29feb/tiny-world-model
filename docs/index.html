@@ -175,7 +175,7 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
           <div class="stat"><b>95%</b><span>of frames scroll the way the real game does</span></div>
           <div class="stat"><b>97%</b><span>of ground already shown is redrawn right</span></div>
         </div>
-        <div class="links"><a class="primary" href="explore/">Play</a><a href="explore-notes/">Notes</a></div>
+        <div class="links"><a class="primary" href="explore/">Play</a><a href="explore-notes/">Notes</a><a href="attention/">Attention maps</a></div>
       </article>
     </div>
   </section>
@@ -191,7 +191,14 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       <li>
         <time datetime="2026-11-29">29 Nov 2026</time>
         <div>
-          <h3><span class="tag">EXPLORER</span>A model of the explorer, playable in the browser<span class="latest">LATEST</span></h3>
+          <h3><span class="tag">EXPLORER</span>Where the model looks: attention maps<span class="latest">LATEST</span></h3>
+          <p>A viewer for every layer and head at every pass of a rollout, recomputed exactly against the KV cache. Some heads copy the explorer's sprite from the block before. Two heads follow the scroll to where content was two blocks back. Layer 1 reads the minimap. And walking back over ground seen 8+ blocks earlier, the model barely looks at those blocks, which is why returning ground comes back only 76% right. <a href="explore-notes/#attention">Notes</a> · <a href="attention/">Open the viewer</a></p>
+        </div>
+      </li>
+      <li>
+        <time datetime="2026-11-29">29 Nov 2026</time>
+        <div>
+          <h3><span class="tag">EXPLORER</span>A model of the explorer, playable in the browser</h3>
           <p>The first run drew static over everything. Each colour token holds 512 values but the model is 256 wide, so it could see only half the noise it was asked to predict. Predicting the clean frame instead fixed it. Scored against the real game over 32 frames, it scrolls the right way on 95% of frames and draws the explorer exactly right on 88%, up from 82% and 0%. Over 10 seconds the frames stay clean while the world slowly becomes its own. <a href="explore-notes/">Notes</a> · <a href="explore/">Play it</a></p>
         </div>
       </li>
@@ -258,7 +265,7 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
         <span class="go">Read the notes →</span>
       </a>
       <a class="card" href="explore-notes/">
-        <span class="meta">29 Nov 2026 · 11 chapters</span>
+        <span class="meta">29 Nov 2026 · 12 chapters</span>
         <span class="title">Explorer World Model Notes</span>
         <span class="desc">A 16-colour world designed for a model to learn, why the first model drew static over everything, the one-line fix, and how well the result follows its keys against the real game.</span>
         <span class="go">Read the notes →</span>

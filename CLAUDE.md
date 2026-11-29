@@ -57,6 +57,7 @@ docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-worl
   session-notes/   learning notes on the dino work (action conditioning to real time)
   explore-notes/   learning notes on the explorer: the game, colour tokens, data prediction
   code/            code walkthrough; index.html is built by build.py from template.html
+  attention/       the attention viewer, static: one rollout's maps (made by --export)
   assets/          losses.js (every run's losses) and lossplot.js (the charts)
   play/            the dino model in the browser (index.html) and its ONNX files (model/)
   explore/         the explorer model in the browser, the same way
@@ -238,6 +239,12 @@ plausible terrain where it can't know.
 Rolls the model from a real prompt (`--keys there-and-back`: 4 tiles right, back;
 `--seed 3` is open both ways) and serves a viewer on http://localhost:8770: block,
 pass (4 Euler steps, then the caching pass), layer, head, and click query tokens.
+`--export docs/attention` writes the same page as static files for the site instead:
+the first Euler step, the last and the caching pass of each block (`STATIC_PASSES`),
+gzipped at 4 bits a weight (sqrt of weight over its row's peak, peaks in float16),
+28.7 MB for the default rollout, fetched per block. The maps are too spread out to keep
+only the top keys (the top 32 of up to 1,536 hold ~80%); 4 bits keep each block's share
+of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
 
 - **The maps are the rollout's own.** `record_rollout` runs `Stream`'s loop (tested:
   same frames) keeping each block's keys and values; `block_attention` is
