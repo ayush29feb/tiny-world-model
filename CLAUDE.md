@@ -7,6 +7,11 @@ bots playing the games inside PyTorch DataLoader workers; nothing is recorded to
 disk. Training runs on Colab GPUs (`notebooks/train_dino_dit.ipynb`) or on Modal
 (`modal_app.py`).
 
+**Keep the site current too.** `docs/` is served by GitHub Pages from `main`. After a
+session that changes what the model can do, update "Where it stands" and add a dated
+entry to the progress log in `docs/index.html`; a long story gets its own notes page
+under `docs/`. Pages are static: plain HTML, no build step (`docs/.nojekyll`).
+
 **Keep this file current.** When the game, the data format or the data mix changes,
 update the relevant section here: shapes, dtypes, measured numbers and gotchas.
 
@@ -32,8 +37,9 @@ tiny_world_model/  the model (all torch)
   play.py          play the model in a window, or record long rollouts with a key bar
 notebooks/
   train_dino_dit.ipynb   Colab: clone, install, train with live display
-docs/
-  session-notes/   learning notes on the action-conditioning work: open index.html
+docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-world-model
+  index.html       landing page: where things stand, a dated progress log, notes
+  session-notes/   learning notes on the action-conditioning work
 modal_app.py       submit a training run to a GPU on Modal (the other way to train)
 tests/             engine, data, model and training tests; no pygame needed
 ```

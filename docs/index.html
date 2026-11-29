@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>tiny-world-model</title>
+<meta name="description" content="Tiny pixel games, and diffusion models that learn to play them. Progress log and notes.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Silkscreen&display=swap">
+<style>
+/* Layout: one reading column, newest first: where things stand, then the dated log,
+   then notes, how to try it and what's next. Same identity as the session notes. */
+:root {
+  --bg: #f4f4f1; --surface: #ffffff; --ink: #262624; --ink-2: #57564f; --muted: #84827a;
+  --rule: #dcdbd3; --accent: #237447; --accent-mark: #2e9455; --accent-soft: rgba(46, 148, 85, 0.12);
+  --screen: #f7f7f7; --screen-ink: #535353;
+  --font-pixel: "Silkscreen", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+    --rule: #32322e; --accent: #5cc98d; --accent-mark: #4cbb7e; --accent-soft: rgba(76, 187, 126, 0.14);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+  --rule: #32322e; --accent: #5cc98d; --accent-mark: #4cbb7e; --accent-soft: rgba(76, 187, 126, 0.14);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-body);
+  font-size: 1rem; line-height: 1.62;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: calc(env(safe-area-inset-top, 0px) + 2.5rem) calc(env(safe-area-inset-bottom, 0px) + 4rem);
+}
+img { max-width: 100%; }
+a { color: var(--accent); text-underline-offset: 3px; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--accent-soft); padding: 0.05em 0.35em; border-radius: 3px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.2; margin: 0; }
+p { margin: 0; max-width: 68ch; }
+.wrap { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 4rem; }
+section { display: flex; flex-direction: column; gap: 1rem; }
+.eyebrow { font-family: var(--font-pixel); font-size: 0.8rem; letter-spacing: 0.08em; color: var(--accent); text-transform: uppercase; }
+h2 { font-size: 1.6rem; font-weight: 600; letter-spacing: -0.01em; }
+
+header { display: flex; flex-direction: column; gap: 1rem; }
+.wordmark { display: flex; align-items: flex-end; gap: 0.9rem; }
+.wordmark canvas { width: 55px; height: 60px; image-rendering: pixelated; flex: none; }
+h1 { font-family: var(--font-pixel); font-weight: 400; font-size: clamp(2rem, 6vw, 3.1rem); line-height: 1; }
+.tagline { font-size: 1.2rem; color: var(--ink-2); line-height: 1.5; }
+.links { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.links a {
+  text-decoration: none; border: 1px solid var(--rule); background: var(--surface); color: var(--ink);
+  padding: 0.35rem 0.8rem; border-radius: 6px; font-size: 0.92rem;
+}
+.links a.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+
+.now { display: grid; grid-template-columns: 1fr; gap: 1.5rem; align-items: start; }
+@media (min-width: 720px) { .now { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); } }
+.now-text { display: flex; flex-direction: column; gap: 0.9rem; min-width: 0; }
+.stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+.stat { border-top: 2px solid var(--ink); padding-top: 0.45rem; display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
+.stat b { font-family: var(--font-mono); font-size: 1.25rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+.stat span { font-size: 0.84rem; color: var(--ink-2); line-height: 1.35; }
+figure { margin: 0; display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+figcaption { font-size: 0.86rem; color: var(--ink-2); }
+.screen { background: var(--screen); border: 1px solid var(--rule); border-radius: 6px; padding: 10px; }
+.screen img { display: block; margin: 0 auto; image-rendering: pixelated; height: auto; }
+
+.log { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.log li { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 1rem; padding: 1rem 0; border-top: 1px solid var(--rule); }
+.log li:last-child { border-bottom: 1px solid var(--rule); }
+@media (max-width: 520px) { .log li { grid-template-columns: 1fr; gap: 0.3rem; } }
+.log time { font-family: var(--font-mono); font-size: 0.85rem; color: var(--muted); padding-top: 0.15rem; font-variant-numeric: tabular-nums; }
+.log h3 { font-size: 1.05rem; font-weight: 600; }
+.log p { color: var(--ink-2); font-size: 0.95rem; margin-top: 0.25rem; }
+.log .latest { font-family: var(--font-pixel); font-size: 0.65rem; letter-spacing: 0.06em; color: var(--accent); margin-left: 0.5rem; vertical-align: 2px; }
+
+.notes { display: grid; grid-template-columns: 1fr; gap: 0.8rem; }
+.card {
+  display: flex; flex-direction: column; gap: 0.35rem; text-decoration: none; color: var(--ink);
+  background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 1rem 1.1rem;
+}
+.card:hover { border-color: var(--accent-mark); }
+.card .meta { font-family: var(--font-mono); font-size: 0.8rem; color: var(--muted); }
+.card .title { font-weight: 600; font-size: 1.1rem; }
+.card .desc { color: var(--ink-2); font-size: 0.95rem; }
+.card .go { color: var(--accent); font-size: 0.9rem; margin-top: 0.2rem; }
+
+pre { margin: 0; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 0.9rem 1rem; overflow-x: auto; font-family: var(--font-mono); font-size: 0.86rem; line-height: 1.55; }
+pre .c { color: var(--muted); }
+ul.next { margin: 0; padding-left: 1.2rem; display: flex; flex-direction: column; gap: 0.45rem; }
+ul.next li { max-width: 68ch; }
+footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--rule); padding-top: 1rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="wordmark">
+      <canvas id="dino" width="11" height="12" aria-hidden="true"></canvas>
+      <h1>tiny-world-model</h1>
+    </div>
+    <p class="tagline">Tiny pixel games whose frames are binary bitmaps, and diffusion models that learn to play them: dreaming clips first, then following your keys in real time.</p>
+    <div class="links">
+      <a class="primary" href="session-notes/">Latest notes</a>
+      <a href="https://github.com/ayush29feb/tiny-world-model">Code on GitHub</a>
+      <a href="#try">Try it</a>
+    </div>
+  </header>
+
+  <section id="now">
+    <span class="eyebrow">Where it stands · 29 Nov 2026</span>
+    <div class="now">
+      <div class="now-text">
+        <h2>A dino game you can play inside the model</h2>
+        <p>The current model is a 14.5M-parameter diffusion transformer with block-causal attention, conditioned on the key pressed each frame. It generates the game two frames at a time from 8 real frames of a bot's play, fast enough to play on a laptop.</p>
+        <div class="stats">
+          <div class="stat"><b>24/24</b><span>jumps lift off on the exact frame the real game would</span></div>
+          <div class="stat"><b>10/12</b><span>crashes drawn when NOOP is held into a rock (was 0)</span></div>
+          <div class="stat"><b>30 fps</b><span>on an M-series Mac, about 110 ms from a key to the screen</span></div>
+          <div class="stat"><b>60 s</b><span>of unbroken play; the score's hundreds digit is what drifts</span></div>
+        </div>
+      </div>
+      <figure>
+        <div class="screen"><img src="session-notes/img/long600.gif" width="512" height="240" alt="A generated dino game: the dino jumps and ducks as the key bar below shows JUMP and DUCK presses."></div>
+        <figcaption>Every frame is generated by the model. The bar shows the key held now and a tape of recent keys.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section id="log">
+    <span class="eyebrow">Progress log</span>
+    <h2>How it got here</h2>
+    <ol class="log">
+      <li>
+        <time datetime="2026-11-29">29 Nov 2026</time>
+        <div>
+          <h3>Playable in real time<span class="latest">LATEST</span></h3>
+          <p>A KV cache and sliding window cut a 2-frame block from ~860 ms to ~50 ms, and 4 sampling steps turned out to be enough. Random-key training data broke the bot confound: holding NOOP into a rock now crashes. A pygame window plays the model at 30 fps. <a href="session-notes/#realtime">Notes, chapters 5–7</a></p>
+        </div>
+      </li>
+      <li>
+        <time datetime="2026-11-28">28 Nov 2026</time>
+        <div>
+          <h3>Action-conditioned, causal, rolled forward</h3>
+          <p>Each frame is conditioned on its key. Block-causal attention made the keys matter: the wrong-keys gap went from 1.9% to 16.4%. A flow time per 2-frame block, trained with a clean past, made the model roll forward one block at a time. <a href="session-notes/#actions">Notes, chapters 2–4</a></p>
+        </div>
+      </li>
+      <li>
+        <time datetime="2026-11-28">28 Nov 2026</time>
+        <div>
+          <h3>Bigger model, longer runs, on A100s</h3>
+          <p>3D RoPE, a noise schedule shifted toward high noise, warmup-stable-decay learning rates and a busier GPU loop. Runs on Modal grew to width 256 × 12 and 47,500 steps; the first cooldown cut validation loss by 43.6%, the second by 0.6%. <a href="session-notes/#training">Notes, chapter 1</a></p>
+        </div>
+      </li>
+      <li>
+        <time datetime="2026-11-28">28 Nov 2026</time>
+        <div>
+          <h3>The dino game and the first model</h3>
+          <p>A headless, deterministic dino game drawn as 48 × 128 binary bitmaps, played by bots inside the data loader so nothing is stored on disk. A flow-matching diffusion transformer over 2 × 8 × 8 tubelets learned to dream 32-frame clips, trained from a Colab notebook.</p>
+        </div>
+      </li>
+      <li>
+        <time datetime="2026-11-27">27 Nov 2026</time>
+        <div>
+          <h3>Repo scaffolding</h3>
+          <p>A project set up to develop locally and train on Colab GPUs.</p>
+        </div>
+      </li>
+    </ol>
+  </section>
+
+  <section id="notes">
+    <span class="eyebrow">Notes</span>
+    <h2>Write-ups</h2>
+    <div class="notes">
+      <a class="card" href="session-notes/">
+        <span class="meta">28–29 Nov 2026 · 10 chapters</span>
+        <span class="title">Dino World Model Notes</span>
+        <span class="desc">From a clip-dreaming diffusion model to a dino game you can play: training longer, action tokens, causal attention, rolling forward, the bot confound, real time, and every mistake along the way.</span>
+        <span class="go">Read the notes →</span>
+      </a>
+    </div>
+  </section>
+
+  <section id="try">
+    <span class="eyebrow">Try it</span>
+    <h2>Run it yourself</h2>
+    <pre><span class="c"># set up</span>
+git clone https://github.com/ayush29feb/tiny-world-model
+cd tiny-world-model
+uv venv &amp;&amp; source .venv/bin/activate
+uv pip install -e ".[play,train,modal,notebook,dev]"
+
+<span class="c"># play the real game</span>
+python -m games.dino.play
+
+<span class="c"># play the model (needs a trained checkpoint; see CLAUDE.md, "Modal")</span>
+python -m tiny_world_model.play artifacts/dino-dit256x12-causal-rk/checkpoint_step5000.pt</pre>
+    <p>Space or Up jumps, Down ducks, Space after a crash starts over. Checkpoints aren't in the repo; training runs on Colab (<code>notebooks/train_dino_dit.ipynb</code>) or on Modal (<code>modal_app.py</code>).</p>
+  </section>
+
+  <section id="next">
+    <span class="eyebrow">What's next</span>
+    <h2>Open threads</h2>
+    <ul class="next">
+      <li><b>Self forcing.</b> Train on the model's own rollouts so it learns to recover from its own mistakes over long play.</li>
+      <li><b>The hundreds carry.</b> About 1 in 6 to 1 in 20 crossings of a hundred go wrong, with any sampler.</li>
+      <li><b>A bigger world.</b> A Mario-like side-scroller on an infinite procedurally generated map, recorded with random keys from the start.</li>
+    </ul>
+  </section>
+
+  <footer>Updated 29 Nov 2026. Each work session adds an entry to the log and, when there's a story to tell, a notes page under <code>docs/</code>.</footer>
+</div>
+<script>
+  // The real 11 x 12 standing sprite from games/dino/sprites.py
+  const DINO = ["......#####", ".....##.###", ".....######", ".....###...", ".....#####.", "#...####...",
+    "##.######..", "#######.#..", ".######....", "..####.....", "..#..#.....", "..##.##...."];
+  function drawDino() {
+    const c = document.getElementById("dino"), g = c.getContext("2d");
+    g.clearRect(0, 0, 11, 12);
+    g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--ink").trim();
+    DINO.forEach((row, y) => [...row].forEach((ch, x) => { if (ch === "#") g.fillRect(x, y, 1, 1); }));
+  }
+  drawDino();
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawDino);
+</script>
+</body>
+</html>
