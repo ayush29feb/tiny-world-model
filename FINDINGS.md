@@ -572,3 +572,14 @@ commit(s).
   have started to grow since, so this may still come: the run is at full lr to 48k.
   **Lesson so far:** training on the one game alone did not make the small-sprite keys
   come sooner; the mix was not what held them back.
+- **The loss doesn't care about jump or shoot at all (step 14k).** 48 validation clips
+  (seed 1, 23 with random keys), 4 clean tubelet-frames, the same noise; loss with the
+  recorded keys against the same keys with one part changed, per noise level
+  t = 0.0625 / 0.25 / 0.5 / 0.75 / 0.94: jump bit flipped +0.3 / +0.1 / 0 / 0 / 0%,
+  shoot flipped +0.2 / 0 / 0 / 0 / 0%, left and right swapped +109 / +32 / +3.0 / +1.0 /
+  +0.8%, another clip's keys +52 / +20 / +3.1 / +1.0 / +0.6%. The signal is small: in the
+  benchmark's own plan/control pairs a jump changes 0.9-1.3% of a clip's pixels, a shot
+  0.02%, running 13-17%. Training is otherwise healthy (train loss 0.18 / 0.115 / 0.098 /
+  0.092 / 0.084 at 2k / 6k / 10k / 14k / 18k, EMA val 1.40 / 0.83 / 0.68 / 0.64 / 0.61,
+  no spikes); from scratch, the action embedding trains at the base rate with no weight
+  decay (`fresh_param_lr_mult` applies only to warm starts).
