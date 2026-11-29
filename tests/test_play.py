@@ -46,3 +46,17 @@ def test_a_recorded_run_writes_its_gif_and_timeline(tmp_path):
     record(DiT(config).eval(), tmp_path / "run", frames=8, steps=1, seed=0, scale=1)
     assert (tmp_path / "run.gif").stat().st_size > 0
     assert (tmp_path / "run_timeline.png").stat().st_size > 0
+
+
+def test_the_explorer_gets_its_own_keys_prompts_and_colours():
+    from tiny_world_model.play import DINO, EXPLORE, ExplorePrompts, game_for
+
+    colour = DiTConfig(frames=8, height=64, width=96, channels=4, dim=32, depth=1, heads=2,
+                       causal=True, actions=5)
+    assert game_for(DiT(colour)) is EXPLORE
+    assert game_for(DiT(DiTConfig(frames=8, dim=32, depth=1, heads=2, causal=True,
+                                  actions=3))) is DINO
+    frames, actions = ExplorePrompts(np.random.default_rng(0)).next()
+    assert frames.shape == (8, 64, 96) and frames.dtype == np.uint8 and actions.shape == (7,)
+    rgb = picture(frames[-1], [(4, False)], "note", scale=2, spec=EXPLORE)
+    assert rgb.shape == (64 * 2 + 12 * 2, 96 * 2, 3)

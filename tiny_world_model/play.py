@@ -1,4 +1,8 @@
-"""Play the dino world model: the game as the model imagines it, driven by your keys.
+"""Play a world model: the game as the model imagines it, driven by your keys.
+
+The game -- dino or the explorer -- comes from the checkpoint. In the explorer, arrows
+or WASD walk and R or N starts over from a new real prompt; the rest of this page
+describes dino.
 
     python -m tiny_world_model.play                            # released weights, a window
     python -m tiny_world_model.play CHECKPOINT                 # your own checkpoint
@@ -121,6 +125,98 @@ class Prompts:
                 return clip.frames, clip.actions
 
 
+class ExplorePrompts:
+    """Real starting points for the explorer, made like its training clips: a new map,
+    a random amount already explored, then 8 frames of the Explorer bot walking."""
+
+    def __init__(self, rng: np.random.Generator) -> None:
+        self.rng = rng
+
+    def next(self, clear: int = 0) -> tuple[np.ndarray, np.ndarray]:
+        from games.explore.bots import Explorer
+        from games.explore.game import ExploreGame
+        from games.explore.rollout import walk
+
+        game = ExploreGame(seed=int(self.rng.integers(2**31)))
+        walk(game, self.rng, int(self.rng.integers(0, 601)))
+        player = Explorer(np.random.default_rng(int(self.rng.integers(2**31))))
+        frames, keys = [game.render()], []
+        for _ in range(PROMPT_FRAMES - 1):
+            key = int(player.act(game))
+            frames.append(game.step(key))
+            keys.append(key)
+        return np.stack(frames), np.array(keys, np.int64)
+
+
+@dataclasses.dataclass(frozen=True)
+class GameSpec:
+    """What the window needs to know about a game: its keys and their colours, how to
+    make a real prompt, how to read the keyboard, how to colour a frame, and what a
+    crash looks like."""
+
+    name: str
+    keys: tuple[str, ...]  # one name per action index
+    colours: tuple[tuple[int, int, int], ...]
+    prompts: type
+    to_rgb: object  # frame -> (H, W, 3) uint8
+    crashed: object  # frame -> bool
+    held: object  # (pygame, pressed) -> action or None
+    tapped: object  # (pygame, key) -> action or None
+    clear: int = 0  # px of open ground ahead a window prompt needs (dino only)
+
+
+def _dino_rgb(frame):
+    return np.where(frame[..., None], FOREGROUND, BACKGROUND).astype(np.uint8)
+
+
+def _dino_held(pygame, pressed):
+    if pressed[pygame.K_DOWN]:
+        return Action.DUCK
+    return Action.JUMP if pressed[pygame.K_SPACE] or pressed[pygame.K_UP] else None
+
+
+def _dino_tapped(pygame, key):
+    return Action.JUMP if key in (pygame.K_SPACE, pygame.K_UP) else None
+
+
+def _explore_keys(pygame):
+    return {pygame.K_UP: 1, pygame.K_w: 1, pygame.K_DOWN: 2, pygame.K_s: 2,
+            pygame.K_LEFT: 3, pygame.K_a: 3, pygame.K_RIGHT: 4, pygame.K_d: 4}
+
+
+def _explore_held(pygame, pressed):
+    return next((a for k, a in _explore_keys(pygame).items() if pressed[k]), None)
+
+
+def _explore_tapped(pygame, key):
+    return _explore_keys(pygame).get(key)
+
+
+def _explore_rgb(frame):
+    from games.palette import to_rgb
+
+    return to_rgb(frame)
+
+
+DINO = GameSpec(
+    name="dino", keys=("NOOP", "JUMP", "DUCK"),
+    colours=(KEY_COLORS[Action.NOOP], KEY_COLORS[Action.JUMP], KEY_COLORS[Action.DUCK]),
+    prompts=Prompts, to_rgb=_dino_rgb, crashed=shows_game_over,
+    held=_dino_held, tapped=_dino_tapped, clear=64,
+)
+EXPLORE = GameSpec(
+    name="explore", keys=("NOOP", "UP", "DOWN", "LEFT", "RIGHT"),
+    colours=((215, 215, 215), (60, 170, 90), (70, 120, 220), (230, 150, 50), (170, 90, 200)),
+    prompts=ExplorePrompts, to_rgb=_explore_rgb, crashed=lambda frame: False,
+    held=_explore_held, tapped=_explore_tapped,
+)
+
+
+def game_for(model: DiT) -> GameSpec:
+    """Which game a model plays, from its frame shape."""
+    return EXPLORE if model.config.channels == 4 else DINO
+
+
 def scripted_keys(rng: np.random.Generator, n: int) -> np.ndarray:
     """Mostly nothing, with jumps (held 8-14 frames) and ducks (held 12-30) between."""
     keys = np.zeros(n, dtype=np.int64)
@@ -182,29 +278,31 @@ class Watcher:
 
 
 def picture(
-    frame: np.ndarray, tape: list[tuple[int, bool]], note: str, scale: int = 4
+    frame: np.ndarray, tape: list[tuple[int, bool]], note: str, scale: int = 4,
+    spec: GameSpec | None = None,
 ) -> np.ndarray:
     """The frame, enlarged, over a key bar. tape: (key, restart here) per frame so far."""
+    spec = spec or DINO
     h, w = frame.shape
-    game = np.where(frame[..., None], FOREGROUND, BACKGROUND).astype(np.uint8)
-    game = game.repeat(scale, axis=0).repeat(scale, axis=1)
+    game = spec.to_rgb(frame).repeat(scale, axis=0).repeat(scale, axis=1)
     bar = Image.new("RGB", (w * scale, 12 * scale), BACKGROUND)
     draw = ImageDraw.Draw(bar)
     font = ImageFont.load_default()
-    key = tape[-1][0] if tape else Action.NOOP
-    for i, action in enumerate((Action.NOOP, Action.JUMP, Action.DUCK)):
-        x0, y0 = 4 + i * 16 * scale, scale
-        box = (x0, y0, x0 + 14 * scale, y0 + 5 * scale)
-        lit = action == key
-        draw.rectangle(box, fill=KEY_COLORS[action] if lit else BACKGROUND,
-                       outline=KEY_COLORS[action] if not lit else FOREGROUND)
-        draw.text((x0 + 3 * scale, y0 + scale), action.name, fill=FOREGROUND, font=font)
-    draw.text((52 * scale, 2 * scale), note, fill=FOREGROUND, font=font)
+    key = tape[-1][0] if tape else 0
+    chip = 16 if len(spec.keys) <= 3 else 14
+    for i, name in enumerate(spec.keys):
+        x0, y0 = 4 + i * chip * scale, scale
+        box = (x0, y0, x0 + (chip - 2) * scale, y0 + 5 * scale)
+        lit = i == key
+        draw.rectangle(box, fill=spec.colours[i] if lit else BACKGROUND,
+                       outline=spec.colours[i] if not lit else FOREGROUND)
+        draw.text((x0 + 2 * scale, y0 + scale), name, fill=FOREGROUND, font=font)
+    draw.text(((len(spec.keys) * chip + 4) * scale, 2 * scale), note, fill=FOREGROUND, font=font)
     top = 7 * scale
     recent = tape[-w:]
     for i, (k, restart) in enumerate(recent):
         x = (w - len(recent) + i) * scale
-        draw.rectangle((x, top, x + scale - 1, top + 4 * scale), fill=KEY_COLORS[Action(k)])
+        draw.rectangle((x, top, x + scale - 1, top + 4 * scale), fill=spec.colours[k])
         if restart:
             draw.rectangle((x, top - scale, x + scale - 1, top + 4 * scale), fill=RESTART_COLOR)
     return np.concatenate([game, np.asarray(bar)], axis=0)
@@ -386,7 +484,8 @@ RESTART_DELAY_FRAMES = 12  # as in games.dino.play: a jump held as you die won't
 CLEAR_RUNWAY = 64  # px in front of the dino a window prompt starts empty: ~1 s at speed 2
 
 
-def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int) -> None:
+def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int,
+                spec: GameSpec | None = None) -> None:
     """The window, in one thread.
 
     Each block is started just after the previous block's first frame goes up, with
@@ -405,28 +504,26 @@ def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int) -> None
     except ImportError:
         sys.exit("Playing needs pygame-ce. Install it with:  pip install -e '.[play]'")
 
-    jump_keys = (pygame.K_SPACE, pygame.K_UP)
-    tapped = False  # a jump pressed since the last block began, even if already let go
+    spec = spec or game_for(model)
+    tapped = None  # a key pressed since the last block began, even if already let go
 
     def read_key() -> int:
         nonlocal tapped
-        pressed = pygame.key.get_pressed()
-        jump = tapped or pressed[pygame.K_SPACE] or pressed[pygame.K_UP]
-        tapped = False
-        if pressed[pygame.K_DOWN]:
-            return Action.DUCK
-        return Action.JUMP if jump else Action.NOOP
+        key = spec.held(pygame, pygame.key.get_pressed())
+        key = int(key if key is not None else tapped if tapped is not None else 0)
+        tapped = None
+        return key
 
     rng = np.random.default_rng(seed)
-    prompts = Prompts(rng)
+    prompts = spec.prompts(rng)
     pygame.init()
     clock = pygame.time.Clock()
     runs = 0
-    stream, prompt = new_stream(model, prompts, steps, seed, CLEAR_RUNWAY)
+    stream, prompt = new_stream(model, prompts, steps, seed, spec.clear)
     tape: list[tuple[int, bool]] = []
-    first = picture(prompt[-1], [(Action.NOOP, False)], "", scale)
+    first = picture(prompt[-1], [(0, False)], "", scale, spec)
     screen = pygame.display.set_mode((first.shape[1], first.shape[0]))
-    pygame.display.set_caption("dino, as the model imagines it")
+    pygame.display.set_caption(f"{spec.name}, as the model imagines it")
 
     def show(rgb):
         screen.blit(pygame.surfarray.make_surface(rgb.swapaxes(0, 1)), (0, 0))
@@ -434,15 +531,15 @@ def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int) -> None
 
     def play_prompt():
         for i, f in enumerate(prompt):
-            tape.append((Action.NOOP, i == 0))
-            show(picture(f, tape, "real prompt", scale))
+            tape.append((0, i == 0))
+            show(picture(f, tape, "real prompt", scale, spec))
             clock.tick(fps)
 
     frame_time = 1 / fps
     play_prompt()
     queue: list[tuple[np.ndarray, int]] = []  # frames made, waiting for their moment
     job = None
-    job_key, job_start, took = Action.NOOP, 0.0, 0.0
+    job_key, job_start, took = 0, 0.0, 0.0
     over = 0  # frames of GAME OVER shown in a row
     next_show = time.perf_counter()
     running = True
@@ -454,29 +551,28 @@ def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int) -> None
             elif event.type == pygame.KEYDOWN:
                 if event.key in (pygame.K_ESCAPE, pygame.K_q):
                     running = False
-                elif event.key == pygame.K_r:
+                elif event.key in (pygame.K_r, pygame.K_n) or (
+                        over >= RESTART_DELAY_FRAMES
+                        and event.key in (pygame.K_SPACE, pygame.K_UP, pygame.K_RETURN)):
                     restart = True
-                elif event.key in (*jump_keys, pygame.K_RETURN):
-                    if over >= RESTART_DELAY_FRAMES:
-                        restart = True
-                    elif event.key in jump_keys:
-                        tapped = True
+                elif spec.tapped(pygame, event.key) is not None:
+                    tapped = spec.tapped(pygame, event.key)
         if restart:
             runs += 1
-            stream, prompt = new_stream(model, prompts, steps, seed + runs, CLEAR_RUNWAY)
+            stream, prompt = new_stream(model, prompts, steps, seed + runs, spec.clear)
             play_prompt()
             queue.clear()
-            job, over, tapped = None, 0, False
+            job, over, tapped = None, 0, None
             next_show = time.perf_counter()
             continue
         now = time.perf_counter()
         if queue and now >= next_show:
             frame, key = queue.pop(0)
             tape.append((key, False))
-            over = over + 1 if shows_game_over(frame) else 0
+            over = over + 1 if spec.crashed(frame) else 0
             note = ("GAME OVER: Space to restart" if over >= RESTART_DELAY_FRAMES
                     else f"{took:.0f} ms / 2 frames   R: restart")
-            show(picture(frame, tape, note, scale))
+            show(picture(frame, tape, note, scale, spec))
             next_show = max(next_show + frame_time, now)
             continue
         if job is None and len(queue) <= 1:
@@ -497,7 +593,7 @@ def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int) -> None
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Play the dino world model.")
+    parser = argparse.ArgumentParser(description="Play a world model: dino or the explorer.")
     parser.add_argument("checkpoint", nargs="?", default=None,
                         help="a checkpoint, exported weights or URL; default: the released weights")
     parser.add_argument("--record", type=Path, help="write <name>.gif and a timeline; no window")
@@ -517,6 +613,9 @@ def main() -> None:
 
     model = load(args.checkpoint, args.device)
     if args.record:
+        if game_for(model) is not DINO:
+            raise SystemExit("--record measures dino; for the explorer use "
+                             "python -m tiny_world_model.explore_eval")
         record(model, args.record, args.frames, args.steps, args.seed, args.keys, args.scale)
     else:
         interactive(model, args.steps, args.scale, args.fps, args.seed)
