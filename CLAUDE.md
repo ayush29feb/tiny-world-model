@@ -383,6 +383,14 @@ lives, then GAME OVER and the frame freezes. No model yet.
 - **Classic** (`theme="classic"`, and 1 world in 10 at random): the hand-made jungle,
   desert, snow and fortress (`CLASSIC_BIOMES`): desert flatter with more soldiers,
   snow the most pits, fortress the most ledges and bunkers.
+- **Art directions, not random colours** (`games/theme.py` STYLES, weighted to daytime):
+  meadow, forest, desert, beach, snow, dusk, night, cave, volcano. Each lists the
+  sensible colours for sky, far layers, earth and its surface, the top-down floor,
+  liquid, obstacles and hazards, plus its skylines, props, stars and sun. Large areas
+  use calm textures only (`calm`, `liquid`); sprites are hand-drawn templates
+  recoloured per world (`games/pixelart.py`); detail is always a near shade. Fully
+  random colours and patterns were 2-3x busier than the classic looks and hard to
+  read (FINDINGS 28); tests keep every game's median busyness under 22%.
 - **The model sees palette indices, not RGB**, so variety comes from which index plays
   which part and from shapes, textures and layouts; recolouring an index would change
   nothing it sees. 16 colours = 4 bit planes; 32 would be one more plane.

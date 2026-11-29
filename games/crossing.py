@@ -53,34 +53,33 @@ class Crossing(ArcadeGame):
     name = "crossing"
 
     def make_theme(self, rng: np.random.Generator) -> World:
+        from games import pixelart
+
         r = K.roles(rng)
-        grass = K.tile(rng, K.TEXTURES[int(rng.integers(len(K.TEXTURES)))], r["ground"],
-                       r["ground2"], r["ground3"])
-        road_c = K.pick(rng, [r["ground"]], 70)
+        grass = K.calm(rng, r["floor"], r["floor2"])
+        road_c = K.pick(rng, [r["floor"]], 70, among=[11, 0, 1, 10, 6, 2])
         road = np.full((8, 8), road_c, np.uint8)
-        road[0] = K.near(rng, road_c, 20, 90)
-        road[4, ::4] = K.pick(rng, [road_c], 80)  # lane markings
-        water_c = K.pick(rng, [r["ground"], road_c], 70)
-        water = K.tile(rng, ("waves", "dither", "plain")[int(rng.integers(3))], water_c,
-                       K.near(rng, water_c, 20, 90))
-        log_c = K.pick(rng, [water_c], 80)
-        log = K.tile(rng, ("stripes", "grain", "bricks")[int(rng.integers(3))], log_c,
-                     K.near(rng, log_c, 20, 90))
-        log[[0, 7]] = K.near(rng, log_c, 20, 90)
+        road[3, 1::4] = road[3, 2::4] = K.pick(rng, [road_c], 80, among=[15, 14, 12])  # dashes
+        water_c = K.pick(rng, [r["floor"], road_c], 70, among=[r["liquid"], 2, 3])
+        water = K.liquid(rng, water_c, K.near(rng, water_c, 20, 90))
+        log_c = K.pick(rng, [water_c], 80, among=[10, 6, 11, 12, 5])
+        log = K.tile(rng, "grain", log_c, K.near(rng, log_c, 20, 70))
+        log[[0, 7]] = K.near(rng, log_c, 20, 70)
         cars = []
         for _ in range(3):
-            c = K.pick(rng, [road_c, r["ground"]], 80)
+            c = K.pick(rng, [road_c, r["floor"]], 80, among=[13, 14, 15, 3, 4, 12, 7, 5])
             car = np.full((8, 8), TRANSPARENT, np.uint8)
             car[1:7, :] = c
-            car[2:6, 5:7] = K.pick(rng, [c], 70)  # windscreen at the front
+            car[2:6, 5:7] = K.pick(rng, [c], 70, among=[4, 2, 0, 15])  # windscreen at the front
             car[[1, 6], 1] = car[[1, 6], 6] = 0  # wheels
             cars.append(car)
-        prop = K.prop(rng, str(rng.choice(["tree", "rock", "crystal", "bush"])),
-                      K.pick(rng, [r["ground"]], 60), r["mid"], r["ground3"])
+        prop = K.prop(rng, str(rng.choice(list(r["props"]))), r["obstacle"], r["obstacle2"],
+                      r["ground2"])
         prop = prop[-8:] if len(prop) >= 8 else np.concatenate(
             [np.full((8 - len(prop), 8), TRANSPARENT, np.uint8), prop])
-        hero = K.pick(rng, [r["ground"], road_c, water_c, log_c], 80)
-        hopper = K.creature(rng, 8, 8, hero, K.pick(rng, [hero], 60), frames=2, density=0.6)
+        hero = K.pick(rng, [r["floor"], road_c, water_c, log_c], 80, among=K.HEROES)
+        hopper = pixelart.make("hopper", rng, hero, K.pick(rng, [hero], 60, among=K.HEROES + [8]),
+                               eye=0 if K._LUMA[hero] > 100 else 15, outline=None)
         return World(grass=grass, road=road, water=water, log=log, cars=cars, prop=prop,
                      hopper=hopper, road_share=float(rng.uniform(0.25, 0.45)),
                      river_share=float(rng.uniform(0.15, 0.35)),

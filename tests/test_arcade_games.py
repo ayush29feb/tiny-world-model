@@ -154,3 +154,36 @@ def test_the_launcher_drives_every_game(monkeypatch):
         frame = launcher.game.step(GAMES[name].to_game(C.key(C.RIGHT)))
         launcher.draw(screen, frame, font, font, 576, 384)
     pygame.quit()
+
+
+def busyness(frame: np.ndarray) -> float:
+    """Share of neighbouring pixel pairs that differ: high reads as noise."""
+    return float(((frame[:, 1:] != frame[:, :-1]).mean() + (frame[1:] != frame[:-1]).mean()) / 2)
+
+
+@pytest.mark.parametrize("name", MIX)
+def test_random_worlds_are_about_as_calm_as_hand_made_ones(name):
+    """The first random worlds were 2-3x busier than the classic looks (neighbouring
+    pixels differing 27-38% of the time against 11-13%) and hard to read. Curated art
+    directions, calm textures and drawn sprites brought them back; keep them there."""
+    e = GAMES[name]
+    busy = []
+    for s in range(12):
+        g = e.make(300 + s, "random")
+        for _ in range(30):
+            g.step(e.to_game(C.key(C.RIGHT)))
+        busy.append(busyness(g.render()))
+    assert np.median(busy) < 0.22, busy
+
+
+def test_colours_come_from_a_real_art_direction():
+    from games import theme as K
+
+    for s in range(200):
+        r = K.roles(np.random.default_rng(s))
+        st = K.STYLES[r["style"]]
+        for part in ("sky", "far", "mid", "ground", "lip", "floor", "liquid"):
+            assert r[part] in st[part], (s, part)
+        for base, detail in (("floor", "floor2"), ("ground", "ground2"), ("liquid", "liquid2")):
+            assert K._DIST[r[base], r[detail]] <= 110  # detail is a shade, not a contrast
+        assert K.distinct(r["hero"], r["sky"], 60) and K.distinct(r["hero"], r["floor"], 60)

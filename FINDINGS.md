@@ -228,3 +228,26 @@ commit(s).
   - Crossing's look-ahead bot (5 cloned futures per decision) costs 0.35 ms a frame:
     fine for playing, too slow to skip hundreds of frames per clip, so its clips start
     by jumping to a random safe lane at a random moment instead.
+
+### 28. "Too weird to read": constrain the random space to places that make sense
+- Feedback after playing: random worlds were hard to read. Measured with a simple
+  number -- the share of neighbouring pixel pairs that differ ("busyness") -- random
+  worlds were 2-3x busier than the hand-made looks: explorer 27%, Crossing 33%, Sky
+  Raid 38% (60% at the 90th percentile), against 11-13% for classic.
+- Four causes: (1) colours assigned to parts at random -- red skies, white ground, green
+  water; (2) busy textures (stripes, checkers, diagonals) over whole floors and walls;
+  (3) heroes and enemies as random mirrored blobs; (4) detail shades picked
+  independently of their base -- bright specks on a dark floor.
+- **Fixes:** curated art directions (`games/theme.py` STYLES: meadow, forest, desert,
+  beach, snow, dusk, night, cave, volcano -- daytime weighted up), each listing the
+  colours that make sense for each part, its skylines and props, whether it has stars
+  or a sun; calm textures only for large areas (plain, light speckle, grain; bricks for
+  stone); hand-drawn sprite templates recoloured per world (`games/pixelart.py`: ships,
+  raiders, birds, hoppers, walkers); detail always a near shade of its base.
+- **After:** explorer 15% (classic 13%), run-and-gun 8% (11%), Sky Raid 16%, Glide 8%,
+  Crossing 19%. Tests keep every game's random worlds under 22% and check colours come
+  from a real art direction (200 worlds). The data stream got faster too: 99 -> 112
+  clips/s per core for the five-game mix.
+- **Lesson:** "variety" and "noise" look the same to a metric that only counts
+  differences, and very different to a person. Randomise inside curated, coherent
+  options, and measure readability (busyness, contrast) alongside variety.

@@ -86,37 +86,33 @@ def _recolour(spr: np.ndarray, mapping: dict[int, int]) -> np.ndarray:
 def _look(rng: np.random.Generator, seed: int, index: int,
           cast: dict[str, int] | None) -> tuple[Look, dict]:
     r = K.roles(rng, cast)
-    dark = K._LUMA[r["sky"]] < 90
-    stars = r["star"] if dark and rng.random() < 0.6 else -1
-    sun = None
-    if rng.random() < 0.35:
-        sun = (K.pick(rng, [r["sky"]], 100), int(rng.integers(8, 88)), int(rng.integers(6, 20)),
-               int(rng.integers(2, 6)))
-    split = 64 if r["sky2"] == r["sky"] else int(rng.integers(20, 44))
-    n = int(rng.integers(1, 4))
-    colours = [r["far"], r["mid"], K.near(rng, r["mid"], 25, 110)]
+    stars, sun = K.sky_and_sun(rng, r)
+    split = 64 if r["sky2"] == r["sky"] else int(rng.integers(30, 46))
+    n = int(rng.integers(1, 3))  # one or two far layers: depth without clutter
+    colours = [r["far"], r["mid"]]
     layers = []
     for i in range(n):
-        style = K.SKYLINES[int(rng.integers(len(K.SKYLINES)))]
-        speed = (0.25, 0.5, 0.75)[i if n == 3 else int(rng.integers(i, 3)) if n > 1 else 1]
+        style = r["skylines"][int(rng.integers(len(r["skylines"])))]
+        speed = (0.25, 0.5)[i] if n == 2 else 0.5
         base = int(rng.integers(10, 24)) - 5 * i  # back layers taller, never past mid-sky
         amp = int(rng.integers(4, 14)) - 2 * i
         layers.append((style, colours[i], speed, max(base, 4), max(amp, 3), 100 * index + 10 * i))
     layers.sort(key=lambda layer: layer[2])  # back to front
     top, body = K.ground_tiles(rng, r)
-    lk = K.TEXTURES[int(rng.integers(len(K.TEXTURES)))]
-    ledge = K.tile(rng, lk, r["ground3"], r["ground2"], r["lip"])[:4].copy()
+    ledge = K.calm(rng, r["ground2"], r["ground"])[:4].copy()
     ledge[0] = r["lip"]
     ledge[3] = TRANSPARENT
     ledge[3, [1, 6]] = r["ground2"]
-    kinds = [K.PROPS[int(i)] for i in rng.choice(len(K.PROPS), size=2, replace=False)]
-    decor = [K.prop(rng, k, K.pick(rng, [r["sky"], r["ground"]], 60), r["mid"], r["ground3"])
-             for k in kinds]
-    pit_kind = int(rng.integers(3))  # liquid, void, spikes
+    kinds = [r["props"][int(i)] for i in rng.choice(len(r["props"]),
+                                                     size=min(2, len(r["props"])), replace=False)]
+    decor = [K.prop(rng, k, r["obstacle"], r["obstacle2"], r["ground2"]) for k in kinds]
+    # Pits hold the place's liquid (water, or lava in a volcano), or are a dark drop,
+    # or spikes.
+    pit_kind = int(rng.choice(3, p=[0.6, 0.25, 0.15]))
     if pit_kind == 0:
-        pit = np.full((2, 8), r["hazard"], np.uint8)
-        pit[0, (np.arange(8) + int(rng.integers(8))) % 4 == 0] = r["hazard2"]
-        fill = r["hazard"]
+        pit = np.full((2, 8), r["liquid"], np.uint8)
+        pit[0, (np.arange(8) + int(rng.integers(8))) % 4 == 0] = r["liquid2"]
+        fill = r["liquid"]
     elif pit_kind == 1:
         pit = np.full((2, 8), int(Color.INK), np.uint8)
         pit[0, ::3] = r["ground2"]
@@ -149,12 +145,15 @@ def gunner_theme(seed: int) -> GunnerTheme:
     # every other zone's backdrop is chosen to stand clear of them
     hero = K.humanoid(rng, r["hero"], r["hero2"], r["skin"], r["shot"],
                       outline_color=r["outline"] if rng.random() < 0.5 else None)
-    if rng.random() < 0.5:
+    if rng.random() < 0.5:  # soldiers, or a hand-drawn walker (slime, robot, beetle)
         e = K.humanoid(rng, r["enemy"], r["enemy2"], r["skin"], r["enemy2"])
         enemy = [np.ascontiguousarray(e["run0"][:, ::-1]), np.ascontiguousarray(e["run1"][:, ::-1])]
     else:
-        enemy = K.creature(rng, 8, 10, r["enemy"], r["enemy2"])
-    bunker = K.bunker(rng, K.pick(rng, [r["ground"], r["sky"]], 60), r["hazard"], r["pickup"])
+        from games import pixelart
+
+        enemy = pixelart.make("walker", rng, r["enemy"], r["enemy2"], outline=None)
+    bunker = K.bunker(rng, K.pick(rng, [r["ground"], r["sky"]], 60, among=[11, 12, 10, 1, 2, 0]),
+                      r["hazard"], r["pickup"])
     shot_shape = ["yyW", "yWy", "WWW", "yyy"][int(rng.integers(4))]
     shot = np.array([[r["shot"] if ch == "y" else r["ui"] for ch in shot_shape]], np.uint8)
     es = r["enemy_shot"]

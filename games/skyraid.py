@@ -66,40 +66,44 @@ class SkyRaid(ArcadeGame):
     name = "skyraid"
 
     def make_theme(self, rng: np.random.Generator) -> World:
+        from games import pixelart
+
         r = K.roles(rng)
-        sea_c = r["sky"]
-        land = K.tile(rng, K.TEXTURES[int(rng.integers(len(K.TEXTURES)))], r["ground"],
-                      r["ground2"], r["ground3"])
-        sea = K.tile(rng, ("waves", "dither", "stripes", "plain")[int(rng.integers(4))], sea_c,
-                     K.near(rng, sea_c, 20, 90))
-        shore_c = K.pick(rng, [r["ground"], sea_c], 50)
-        shore = K.tile(rng, "speckle", shore_c, K.near(rng, shore_c, 20, 80))
+        # Seen from above: the floor of the place over its liquid, calm textures.
+        land = K.calm(rng, r["floor"], r["floor2"])
+        sea_c = r["liquid"] if r["liquid"] != r["floor"] else 2
+        sea = K.liquid(rng, sea_c, r["liquid2"])
+        shore_c = K.pick(rng, [r["floor"], sea_c], 50, among=[5, 6, 12, 4, 10, 15])
+        shore = K.calm(rng, shore_c, K.near(rng, shore_c, 20, 70))
         props = []
-        for kind in rng.choice(["tree", "rock", "crystal", "mushroom", "bush"], 2, replace=False):
-            p = K.prop(rng, str(kind), K.pick(rng, [r["ground"]], 60), r["mid"], r["ground3"])
+        for kind in rng.choice(list(r["props"]), 2, replace=len(r["props"]) < 2):
+            p = K.prop(rng, str(kind), r["obstacle"], r["obstacle2"], r["ground2"])
             spr = land.copy()
             top = p[-8:] if len(p) >= 8 else np.concatenate(
                 [np.full((8 - len(p), 8), TRANSPARENT, np.uint8), p])
             spr[top != TRANSPARENT] = top[top != TRANSPARENT]
             props.append(spr)
         atlas = np.stack([sea, shore, land, *props]).astype(np.uint8)
-        backdrop = [sea_c, r["ground"], shore_c]
-        hero = K.pick(rng, backdrop, 90)
-        ship = K.creature(rng, 8, 8, hero, K.pick(rng, [hero], 60), eye=r["shot"], frames=1,
-                          density=0.6)[0]
-        enemy_c = K.pick(rng, backdrop + [hero], 80)
-        enemies = [K.creature(rng, 8, 8, enemy_c, K.near(rng, enemy_c, 25, 120), frames=1,
-                              density=0.5)[0][::-1] for _ in range(3)]  # facing down
-        bunker = K.bunker(rng, K.pick(rng, [r["ground"]], 60), r["hazard"], r["pickup"])
-        shot_c = K.pick(rng, backdrop + [enemy_c], 100)
+        backdrop = [sea_c, r["floor"], shore_c]
+        hero = K.pick(rng, backdrop, 90, among=K.HEROES)
+        ship = pixelart.make("ship", rng, hero, K.pick(rng, [hero], 60, among=K.HEROES + [11]),
+                             eye=r["ui"], outline=None)[0]
+        enemy_c = K.pick(rng, backdrop + [hero], 80, among=K.ENEMIES)
+        enemy2 = K.pick(rng, [enemy_c], 60, among=K.ENEMIES + [12, 15])
+        enemies = [pixelart.make("raider", rng, enemy_c, enemy2, eye=r["hazard2"], outline=None,
+                                 design=i)[0] for i in range(3)]
+        bunker = K.bunker(rng, K.pick(rng, [r["floor"]], 60, among=[11, 12, 10, 0, 1]),
+                          r["hazard"], r["pickup"])
+        shot_c = K.pick(rng, backdrop + [enemy_c], 100, among=K.SHOTS, avoid=[enemy_c])
         shot = np.array([[shot_c], [shot_c], [r["ui"]]], np.uint8)
-        es = K.pick(rng, backdrop + [shot_c], 90)
+        es = K.pick(rng, backdrop + [shot_c], 90, among=K.SHOTS + [12], avoid=[shot_c])
         enemy_shot = np.array([[es, es], [es, es]], np.uint8)
+        clouds = not r["dark"] and rng.random() < 0.5
         return World(
-            atlas=atlas, sea=float(rng.uniform(0.3, 0.6)), scale=float(rng.uniform(4, 10)),
+            atlas=atlas, sea=float(rng.uniform(0.3, 0.6)), scale=float(rng.uniform(5, 10)),
             scroll=int(rng.choice([1, 1, 2])), ship=ship, enemies=enemies,
             turret=bunker["whole"], wreck=bunker["rubble"], shot=shot, enemy_shot=enemy_shot,
-            cloud=K.pick(rng, backdrop, 60) if rng.random() < 0.5 else -1,
+            cloud=K.pick(rng, backdrop, 60, among=[15, 4, 12]) if clouds else -1,
             ship_speed=int(rng.integers(2, 4)), shot_speed=int(rng.integers(4, 7)),
             cooldown=int(rng.integers(4, 9)), wave_chance=float(rng.uniform(0.15, 0.4)),
             turret_chance=float(rng.uniform(0.01, 0.05)),

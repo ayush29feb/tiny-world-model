@@ -39,10 +39,13 @@ def pick(rng: np.random.Generator, away_from: list[int] = (), by: float = 90.0,
          among: list[int] = ALL, avoid: list[int] = ()) -> int:
     """A colour at least `by` from every colour in `away_from`, never one in `avoid`."""
     options = [c for c in among if c not in avoid and all(distinct(c, o, by) for o in away_from)]
-    if not options:  # relax rather than fail: the nearest thing to what was asked
-        options = sorted((c for c in among if c not in avoid),
-                         key=lambda c: -min([_DIST[c, o] for o in away_from] or [0]))[:3]
-    return int(options[int(rng.integers(len(options)))])
+    if options:
+        return int(options[int(rng.integers(len(options)))])
+    # Nothing clears the bar: relax rather than fail, to the option that stands
+    # furthest from everything it should, and never one of those colours itself.
+    pool = [c for c in among if c not in avoid and c not in away_from] or \
+        [c for c in ALL if c not in avoid and c not in away_from] or list(among)
+    return int(max(pool, key=lambda c: min([_DIST[c, o] for o in away_from] or [0])))
 
 
 def near(rng: np.random.Generator, c: int, lo: float = 25.0, hi: float = 110.0) -> int:
@@ -53,74 +56,165 @@ def near(rng: np.random.Generator, c: int, lo: float = 25.0, hi: float = 110.0) 
 
 CAST_ROLES = ("hero", "hero2", "skin", "enemy", "enemy2", "shot", "enemy_shot", "ui", "ui2")
 
+# Art directions: coherent places, so a world reads at a glance. Each lists the
+# colours that make sense for each part (sky, far layers, earth and its surface, the
+# floor seen from above, liquid, obstacles, hazards); a world picks within them.
+# Fully random colours gave red skies, white ground and green water -- legible to no
+# one. Palette indices: 0 ink, 1 navy, 2 deep, 3 water, 4 foam, 5 sand, 6 sand dark,
+# 7 grass, 8 grass dark, 9 forest, 10 trunk, 11 rock, 12 rock light, 13 red,
+# 14 yellow, 15 white.
+STYLES = {
+    "meadow": dict(sky=[3, 4], sky2=[4, 15], far=[12, 4, 8], mid=[8, 9], ground=[10, 6],
+                   ground2=[6, 10], lip=[7], floor=[7], floor2=[8], liquid=[2, 3], liquid2=[4],
+                   obstacle=[9, 8], obstacle2=[11, 10], hazard=[13], hazard2=[14],
+                   skylines=("hills", "forest"), dark=False, sun=0.5),
+    "forest": dict(sky=[4, 3], sky2=[4], far=[8, 12], mid=[9], ground=[10], ground2=[6],
+                   lip=[8, 7], floor=[8, 7], floor2=[9, 7], liquid=[2], liquid2=[3],
+                   obstacle=[9], obstacle2=[10, 11], hazard=[13], hazard2=[14],
+                   skylines=("forest", "hills"), dark=False, sun=0.2),
+    "desert": dict(sky=[3, 4], sky2=[4, 14], far=[6, 12], mid=[6, 10], ground=[6],
+                   ground2=[10, 5], lip=[5], floor=[5], floor2=[6], liquid=[3, 2], liquid2=[4],
+                   obstacle=[8, 9], obstacle2=[11, 10], hazard=[13], hazard2=[14],
+                   skylines=("dunes", "mesas"), dark=False, sun=0.8),
+    "beach": dict(sky=[3, 4], sky2=[4], far=[2, 3], mid=[7, 8], ground=[5, 6], ground2=[6, 5],
+                  lip=[5, 7], floor=[5], floor2=[6], liquid=[3, 2], liquid2=[4],
+                  obstacle=[7, 8], obstacle2=[11], hazard=[13], hazard2=[14],
+                  skylines=("waves", "hills"), dark=False, sun=0.7),
+    "snow": dict(sky=[4, 3, 1], sky2=[4, 15], far=[12, 15], mid=[11, 12], ground=[11],
+                 ground2=[12], lip=[15], floor=[15, 12], floor2=[12, 4], liquid=[3, 2],
+                 liquid2=[4], obstacle=[9, 8], obstacle2=[11], hazard=[13], hazard2=[14],
+                 skylines=("peaks", "hills"), dark=False, sun=0.3),
+    "dusk": dict(sky=[1, 2], sky2=[13, 6], far=[2, 1], mid=[0, 9], ground=[10], ground2=[6],
+                 lip=[8, 9], floor=[8], floor2=[9], liquid=[2], liquid2=[3], obstacle=[9, 0],
+                 obstacle2=[11], hazard=[13], hazard2=[14],
+                 skylines=("hills", "forest", "city"), dark=True, sun=0.6),
+    "night": dict(sky=[0, 1], sky2=[1, 0], far=[1, 2], mid=[0, 2], ground=[11, 10],
+                  ground2=[12, 6], lip=[8, 7, 12], floor=[8, 9], floor2=[9, 7], liquid=[2],
+                  liquid2=[3], obstacle=[9, 11], obstacle2=[12], hazard=[13], hazard2=[14],
+                  skylines=("city", "hills", "peaks", "battlements"), dark=True, sun=0.4),
+    "cave": dict(sky=[0], sky2=[0, 10], far=[10, 1], mid=[11, 10], ground=[11], ground2=[12],
+                 lip=[12, 6], floor=[11, 10], floor2=[12, 0], liquid=[2, 13], liquid2=[3, 14],
+                 obstacle=[12, 10], obstacle2=[6], hazard=[13], hazard2=[14],
+                 skylines=("spires", "battlements"), dark=True, sun=0.0),
+    "volcano": dict(sky=[0, 10], sky2=[13, 10], far=[10, 0], mid=[0], ground=[10, 0],
+                    ground2=[11], lip=[11, 6], floor=[10, 11], floor2=[0, 6], liquid=[13],
+                    liquid2=[14], obstacle=[0, 11], obstacle2=[12], hazard=[13], hazard2=[14],
+                    skylines=("peaks", "spires"), dark=True, sun=0.0),
+}
+# How often each comes up: daytime places most, since they read most easily.
+STYLE_WEIGHTS = {"meadow": 3.0, "forest": 2.0, "desert": 2.0, "beach": 2.0, "snow": 2.0,
+                 "dusk": 1.0, "night": 1.5, "cave": 1.0, "volcano": 0.7}
+# Decorations that belong in each place (games/theme.py `prop` kinds).
+PROPS_FOR = {"meadow": ("tree", "bush", "flower"), "forest": ("tree", "bush", "mushroom"),
+             "desert": ("stalk", "rock"), "beach": ("tree", "rock", "bush"),
+             "snow": ("tree", "rock", "crystal"), "dusk": ("tree", "bush", "post"),
+             "night": ("tree", "post", "rock"), "cave": ("crystal", "mushroom", "rock"),
+             "volcano": ("rock", "crystal", "stalk")}
+HEROES = [13, 14, 15, 4, 3, 5, 7, 12]  # bright, readable character colours
+ENEMIES = [13, 10, 8, 2, 11, 0, 9, 1, 6, 14]
+SHOTS = [14, 15, 13, 4]
 
-def roles(rng: np.random.Generator, cast: dict[str, int] | None = None) -> dict[str, int]:
-    """A colour for every part of a side-on or top-down scene. Backdrop colours sit
-    close together; the hero, enemies, shots and hazards stand out from them.
 
-    `cast`: colours already given to the characters (another zone of the same world,
-    say). They are kept, and this scene's backdrop is chosen to stand clear of them.
+def _choose(rng: np.random.Generator, options: list[int]) -> int:
+    return int(options[int(rng.integers(len(options)))])
+
+
+def roles(rng: np.random.Generator, cast: dict[str, int] | None = None,
+          style: str | None = None) -> dict:
+    """A colour for every part of a scene, from one art direction (STYLES): sky,
+    far layers, earth and its surface (`ground`, `ground2`, `lip`), the floor seen from
+    above (`floor`, `floor2`), `liquid`, `obstacle`s, `hazard`s -- then characters,
+    shots and HUD in bright colours that stand out from all of it.
+
+    `cast`: colours already given to the characters (another zone of the same world).
+    They are kept, and the scene is drawn from a direction whose backdrop stands clear
+    of them. Also returns the direction's name, its skyline styles, and whether it's
+    dark (stars) and how likely a sun or moon is.
     """
-    r: dict[str, int] = {}
     keep_clear = [cast[k] for k in ("hero", "enemy", "shot", "enemy_shot")] if cast else []
-
-    def backdrop(c: int) -> bool:
-        return all(distinct(c, o, 60) for o in keep_clear)
-
-    for _ in range(50):
-        r["sky"] = int(rng.integers(16))
-        r["sky2"] = near(rng, r["sky"], 20, 90)  # a band low in the sky, or the same
-        if rng.random() < 0.4:
+    names = list(STYLES) if style is None else [style]
+    weights = np.array([STYLE_WEIGHTS[n] for n in names])
+    for _ in range(80):
+        name = names[int(rng.choice(len(names), p=weights / weights.sum()))]
+        st = STYLES[name]
+        r: dict = {k: _choose(rng, st[k]) for k in (
+            "sky", "sky2", "far", "mid", "ground", "ground2", "lip", "floor", "floor2", "liquid",
+            "liquid2", "obstacle", "obstacle2", "hazard", "hazard2")}
+        if rng.random() < 0.5:
             r["sky2"] = r["sky"]
-        r["far"] = near(rng, r["sky"], 30, 120)
-        r["mid"] = near(rng, r["far"], 30, 120)
-        if all(backdrop(r[k]) for k in ("sky", "sky2", "far", "mid")):
+        backdrop = [r[k] for k in ("sky", "sky2", "far", "mid", "floor", "lip")]
+        if all(distinct(c, o, 60) for c in keep_clear for o in backdrop):
             break
-    back = [r["sky"], r["far"]]
-    r["ground"] = pick(rng, back + keep_clear, 70)
-    r["ground2"] = near(rng, r["ground"], 25, 110)
-    r["ground3"] = near(rng, r["ground"], 25, 140)
-    r["lip"] = pick(rng, [r["sky"]], 60)  # the surface line of the ground
-    scene = [r["sky"], r["sky2"], r["far"], r["mid"], r["ground"]]
-    r["hero"] = pick(rng, scene, 90)
-    r["hero2"] = pick(rng, [r["hero"], r["sky"]], 70)
-    r["skin"] = pick(rng, [r["hero"], r["sky"]], 50)
-    r["enemy"] = pick(rng, scene + [r["hero"]], 80, avoid=[r["hero2"]])
-    r["enemy2"] = pick(rng, [r["enemy"], r["sky"]], 70)
-    r["hazard"] = pick(rng, [r["ground"], r["sky"]], 70)
-    r["hazard2"] = near(rng, r["hazard"], 25, 120)
-    r["shot"] = pick(rng, [r["sky"], r["far"], r["mid"]], 110)
-    r["enemy_shot"] = pick(rng, [r["sky"], r["far"], r["shot"]], 90)
-    r["pickup"] = pick(rng, scene, 90)
-    r["ui"] = pick(rng, [r["sky"]], 120)
-    r["ui2"] = pick(rng, [r["ui"]], 60)
-    r["star"] = pick(rng, [r["sky"]], 100)
+    # Detail is a shade of its base, never a contrast: specks of a far colour made
+    # floors noisy (bright dots on a dark cave floor).
+    for base, detail in (("floor", "floor2"), ("ground", "ground2"), ("liquid", "liquid2")):
+        if not 15 < _DIST[r[base], r[detail]] <= 110:
+            r[detail] = near(rng, r[base], 20, 100)
+    r["ground3"] = r["ground2"]
+    r["style"], r["skylines"], r["props"] = name, st["skylines"], PROPS_FOR[name]
+    r["dark"], r["sun_chance"] = st["dark"], st["sun"]
+    scene = [r[k] for k in ("sky", "sky2", "far", "mid", "ground", "lip", "floor", "liquid")]
     if cast:
         r.update({k: cast[k] for k in CAST_ROLES})
-    r["outline"] = int(Color.INK) if _LUMA[r["sky"]] > 70 or rng.random() < 0.7 else r["far"]
+    else:
+        r["hero"] = pick(rng, scene, 90, among=HEROES)
+        r["hero2"] = pick(rng, [r["hero"], r["sky"]], 70, among=HEROES + [1, 10, 2])
+        r["skin"] = pick(rng, [r["hero"]], 40, among=[5, 6, 12, 10])
+        r["enemy"] = pick(rng, scene + [r["hero"]], 80, among=ENEMIES, avoid=[r["hero2"]])
+        r["enemy2"] = pick(rng, [r["enemy"]], 60, among=ENEMIES + [12, 15])
+        r["shot"] = pick(rng, scene + [r["enemy"]], 100, among=SHOTS, avoid=[r["enemy"]])
+        r["enemy_shot"] = pick(rng, scene + [r["shot"]], 80, among=SHOTS + [12],
+                               avoid=[r["shot"]])
+        r["ui"] = pick(rng, [r["sky"]], 120, among=[15, 14, 4, 0])
+        r["ui2"] = pick(rng, [r["ui"]], 60, among=[13, 14, 2, 0])
+    r["pickup"] = pick(rng, scene + [r["hero"], r["enemy"]], 70, among=[14, 4, 15, 13])
+    r["star"] = pick(rng, [r["sky"]], 100, among=[15, 4, 14])
+    r["outline"] = int(Color.INK) if _LUMA[r["sky"]] > 60 else r["far"]
     return r
+
+
+def sky_and_sun(rng: np.random.Generator, r: dict) -> tuple[int, tuple | None]:
+    """Stars (their colour, or -1) in a dark sky, and a sun or moon (colour, x, y,
+    radius) where the art direction has one."""
+    stars = r["star"] if r["dark"] and rng.random() < 0.7 else -1
+    sun = None
+    if rng.random() < r["sun_chance"]:
+        colour = (15 if r["dark"] else 14) if _LUMA[r["sky"]] < 150 else 15
+        sun = (colour, int(rng.integers(10, 86)), int(rng.integers(6, 18)),
+               int(rng.integers(2, 5)))
+    return stars, sun
 
 
 # --- textures ------------------------------------------------------------------
 
 TEXTURES = ("speckle", "dither", "bricks", "stripes", "diagonal", "dots", "waves", "blocks",
             "scales", "grain", "checker", "plain")
+# What large areas (floors, earth, water, walls) may use: busy patterns made whole
+# screens hard to read -- neighbouring pixels differed 27-38% of the time against
+# 11-13% in the hand-made looks.
+CALM = ("plain", "speckle", "grain")
+STONE = ("bricks", "plain", "speckle")
+LIQUID = ("waves", "plain")
 
 
-def tile(rng: np.random.Generator, kind: str, a: int, b: int, c: int | None = None) -> np.ndarray:
-    """An 8 x 8 tile of `kind` in base colour `a` with detail `b` (and `c`)."""
+def tile(rng: np.random.Generator, kind: str, a: int, b: int, c: int | None = None,
+         density: float = 1.0) -> np.ndarray:
+    """An 8 x 8 tile of `kind` in base colour `a` with detail `b` (and `c`). `density`
+    scales how much detail a speckled or grained tile gets."""
     c = b if c is None else c
     y, x = np.mgrid[0:8, 0:8]
     t = np.full((8, 8), a, np.uint8)
     phase = int(rng.integers(8))
     if kind == "speckle":
-        t[rng.random((8, 8)) < 0.18] = b
+        t[rng.random((8, 8)) < 0.12 * density] = b
+    elif kind == "plain":
+        t[rng.random((8, 8)) < 0.04 * density] = b
     elif kind == "dither":
         t[(x + y) % 2 == 0] = b
         t[(rng.random((8, 8)) < 0.15)] = c
     elif kind == "bricks":
-        row = y // 3
-        mortar = (y % 3 == 2) | ((x + 4 * (row % 2) + phase) % 8 == 0)
+        row = y // 4
+        mortar = (y % 4 == 3) | ((x + 4 * (row % 2) + phase) % 8 == 0)
         t[mortar] = b
     elif kind == "stripes":
         t[(y + phase) % 4 < 1] = b
@@ -130,32 +224,41 @@ def tile(rng: np.random.Generator, kind: str, a: int, b: int, c: int | None = No
         t[((x + phase) % 4 == 1) & (y % 4 == 1)] = b
         t[((x + phase) % 4 == 3) & (y % 4 == 3)] = c
     elif kind == "waves":
-        t[(y + np.round(np.sin((x + phase) / 8 * 2 * np.pi)).astype(int)) % 4 == 0] = b
+        crest = (y % 4 == 1) & (((x + phase + 2 * (y // 4)) % 8) < 3)
+        t[crest] = b
     elif kind == "blocks":
         t[(x % 4 == 0) | (y % 4 == 0)] = b
         t[(x % 4 == 2) & (y % 4 == 2)] = c
     elif kind == "scales":
         t[((y % 4 == 0) & (x % 4 != 2)) | ((y % 4 == 2) & (x % 4 == 2))] = b
     elif kind == "grain":
-        t[(rng.random((8, 8)) < 0.35) & (y % 2 == 0)] = b
+        t[(rng.random((8, 8)) < 0.2 * density) & (y % 2 == 0)] = b
     elif kind == "checker":
         t[((x // 2) + (y // 2)) % 2 == 0] = b
     return t
 
 
-def ground_tiles(rng: np.random.Generator, colors: dict[str, int]) -> tuple[np.ndarray, np.ndarray]:
-    """(top, body) tiles for solid ground: the top with a surface lip 1-2 rows deep."""
-    kind = TEXTURES[int(rng.integers(len(TEXTURES)))]
-    body = tile(rng, kind, colors["ground"], colors["ground2"], colors["ground3"])
-    top = tile(rng, kind, colors["ground"], colors["ground2"], colors["ground3"])
+def calm(rng: np.random.Generator, a: int, b: int, stone: bool = False) -> np.ndarray:
+    """A tile for a large area: base colour with a little quiet detail."""
+    kinds = STONE if stone else CALM
+    return tile(rng, kinds[int(rng.integers(len(kinds)))], a, b)
+
+
+def liquid(rng: np.random.Generator, a: int, b: int) -> np.ndarray:
+    return tile(rng, LIQUID[int(rng.integers(len(LIQUID)))], a, b)
+
+
+def ground_tiles(rng: np.random.Generator, colors: dict) -> tuple[np.ndarray, np.ndarray]:
+    """(top, body) tiles for solid ground seen side-on: earth in a calm texture (stone
+    in caves and volcanoes), its surface a lip of 1-2 rows (grass, sand, snow, ...)."""
+    stone = colors.get("style") in ("cave", "volcano", "night")
+    body = calm(rng, colors["ground"], colors["ground2"], stone=stone)
+    top = body.copy()
     depth = int(rng.integers(1, 3))
     top[:depth] = colors["lip"]
-    style = int(rng.integers(3))
-    if style == 1:  # a ragged edge
-        drop = rng.random(8) < 0.4
+    if rng.random() < 0.5:  # a ragged edge
+        drop = rng.random(8) < 0.35
         top[depth, drop] = colors["lip"]
-    elif style == 2:  # tufts above the lip are drawn as decor; here a second shade
-        top[depth] = colors["ground2"]
     return top, body
 
 

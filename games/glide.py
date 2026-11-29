@@ -54,26 +54,29 @@ class Glide(ArcadeGame):
     name = "glide"
 
     def make_theme(self, rng: np.random.Generator) -> World:
+        from games import pixelart
+
         r = K.roles(rng)
         layers = []
         for i in range(int(rng.integers(1, 3))):
-            style = K.SKYLINES[int(rng.integers(len(K.SKYLINES)))]
+            style = r["skylines"][int(rng.integers(len(r["skylines"])))]
             layers.append((style, [r["far"], r["mid"]][i], (0.25, 0.5)[i],
-                           int(rng.integers(12, 26)) - 6 * i, int(rng.integers(4, 12)), 60 + i))
-        _, ground = K.ground_tiles(rng, r)
+                           int(rng.integers(12, 24)) - 6 * i, int(rng.integers(4, 10)), 60 + i))
         top, _ = K.ground_tiles(rng, r)
-        pc = K.pick(rng, [r["sky"], r["far"], r["mid"]], 80)
-        pillar = K.tile(rng, K.TEXTURES[int(rng.integers(len(K.TEXTURES)))], pc,
-                        K.near(rng, pc, 20, 100))
-        cap = np.full((3, 8), K.pick(rng, [pc, r["sky"]], 50), np.uint8)
-        cap[1, ::2] = K.near(rng, int(cap[0, 0]), 20, 90)
-        hero = K.pick(rng, [r["sky"], r["far"], r["mid"], pc], 90)
-        flyer = K.creature(rng, 8, 8, hero, K.pick(rng, [hero], 60), frames=2, density=0.6)
+        pc = K.pick(rng, [r["sky"], r["sky2"], r["far"], r["mid"]], 80,
+                    among=[r["obstacle"], r["obstacle2"], r["ground"], 11, 12, 10, 8, 9, 6])
+        pillar = K.calm(rng, pc, K.near(rng, pc, 20, 70), stone=True)
+        cap = np.full((3, 8), K.pick(rng, [pc, r["sky"]], 50, among=[r["lip"], 12, 15, 5, 7, 14]),
+                      np.uint8)
+        cap[2] = K.near(rng, int(cap[0, 0]), 20, 90)
+        hero = K.pick(rng, [r["sky"], r["sky2"], r["far"], r["mid"], pc], 90, among=K.HEROES)
+        flyer = pixelart.make("flyer", rng, hero, K.pick(rng, [hero], 60, among=K.HEROES + [11]),
+                              eye=0 if K._LUMA[hero] > 100 else 15, outline=None)
         g = float(rng.uniform(0.18, 0.32))
         gap = int(rng.integers(20, 29))
         rise = float(rng.uniform(8, 0.55 * gap))  # one flap's climb: always under the gap
         return World(
-            sky=r["sky"], sky2=r["sky2"], split=int(rng.integers(24, 48)), layers=layers,
+            sky=r["sky"], sky2=r["sky2"], split=int(rng.integers(30, 48)), layers=layers,
             ground=top, pillar=pillar, cap=cap, flyer=flyer, gravity=g,
             flap=float(np.sqrt(2 * g * rise)), dive=2 * g, pace=int(rng.choice([1, 1, 2])),
             gap=gap, spacing=int(rng.integers(36, 56)), hud=Hud(rng, r))
