@@ -283,10 +283,22 @@ class ExploreGame:
                 return cx, cy
         raise RuntimeError("found no open start in 1000 tries")
 
-    def _reveal(self) -> None:
+    def _reveal(self, moved: Action | None = None) -> None:
+        """Mark the square of tiles within `reveal` of you explored. After a step only
+        its leading edge can be new (9 tiles, not 81), so only that is added -- which
+        is most of what a step costs when setting up maps with `warp`."""
         r = self.config.reveal
-        self.explored.update(
-            (self.x + dx, self.y + dy) for dx in range(-r, r + 1) for dy in range(-r, r + 1))
+        if moved is None:
+            self.explored.update(
+                (self.x + dx, self.y + dy) for dx in range(-r, r + 1) for dy in range(-r, r + 1))
+        else:
+            dx, dy = STEP[moved]
+            if dx:
+                edge = self.x + dx * r
+                self.explored.update((edge, self.y + k) for k in range(-r, r + 1))
+            else:
+                edge = self.y + dy * r
+                self.explored.update((self.x + k, edge) for k in range(-r, r + 1))
         self._ensure_window()
         i, j = self.y - self._wy, self.x - self._wx
         self._seen[i - r : i + r + 1, j - r : j + r + 1] = True
@@ -306,11 +318,29 @@ class ExploreGame:
             if self.progress == self.config.step_frames:
                 dx, dy = STEP[self.moving]
                 self.x, self.y = self.x + dx, self.y + dy
-                self.moving, self.progress = None, 0
-                self._reveal()
+                moved, self.moving, self.progress = self.moving, None, 0
+                self._reveal(moved)
                 self._collect()
         self.tick += 1
         return self.render()
+
+    def warp(self, action: int | Action) -> bool:
+        """A whole step at once, drawing nothing: for setting up a map that has
+        already been explored. The same rules as `step` -- you face `action`, move a
+        tile if it's open, explore and collect there -- without the frames between.
+        Returns whether you moved."""
+        action = Action(action)
+        if action == Action.NOOP or self.moving is not None:
+            return False
+        self.facing = action
+        dx, dy = STEP[action]
+        if self.blocked(self.x + dx, self.y + dy):
+            return False
+        self.x, self.y = self.x + dx, self.y + dy
+        self.tick += self.config.step_frames
+        self._reveal(action)
+        self._collect()
+        return True
 
     # -- state --
 

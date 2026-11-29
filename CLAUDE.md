@@ -31,7 +31,10 @@ games/
   explore/
     tiles.py       colour tiles (grass, sand, water, trees, rocks) and the explorer
     game.py        headless engine: ExploreGame, Action, ExploreConfig, terrain()
-    play.py        pygame window: arrows or WASD walk, N new map
+    bots.py        Explorer (seeks treasure and fog) and Wanderer (random held keys)
+    rollout.py     clip_stream: a new map per clip, randomly pre-explored (numpy only)
+    dataset.py     ExploreClips, a PyTorch IterableDataset
+    play.py        pygame window: arrows or WASD walk, N new map, --bot to watch
 tiny_world_model/  the model (all torch)
   tokenizer.py     patchify / unpatchify clips into 2x8x8 tubelet tokens (lossless)
   dit.py           DiT: the diffusion transformer, DiTConfig
@@ -85,7 +88,7 @@ tests/             engine, data, model and training tests; no pygame needed
 ## The explorer (`games/explore/`)
 
 A top-down, 16-colour explorer on an endless map, looking for gold and diamonds.
-Bots exist (`bots.py`); no data pipeline or model yet.
+Bots (`bots.py`) and a clip stream (`rollout.py`, `dataset.py`) exist; no model yet.
 
 - **Treasure:** gold on 2% of open tiles, diamonds on 0.25%, placed like the terrain
   by `treasure(seed, x, y)`. Step on it to collect it and it is gone for good:
@@ -122,6 +125,29 @@ Bots exist (`bots.py`); no data pipeline or model yet.
 - **~27 us a frame,** with terrain and explored-ness kept as arrays over a 96 x 96-tile
   window around you, rebuilt when you are 16 tiles from its middle (computing every
   tile every frame was ~400 us; the explored set is the record, the array a cache).
+
+### Explorer clips (`ExploreClips`)
+
+`DataLoader(ExploreClips(seed=0), batch_size=64)` gives `frames` (64, 33, 64, 96)
+`uint8`, `actions` (64, 32) `int64` (0 NOOP, 1 UP, 2 DOWN, 3 LEFT, 4 RIGHT),
+`explored`, `random` and `map_seed` per clip.
+
+- **Every clip is a new map with a random amount already explored.** A walker holding
+  random directions takes 0-600 steps with `ExploreGame.warp` (a whole tile, nothing
+  drawn, ~11 us; it collects what it crosses), then 32 frames are recorded. At clip
+  start the minimap is 11% / 29% / 52% explored (5th / 50th / 95th percentile);
+  raise `max_walk` for fuller ones. More steps only reveal ground off screen: the
+  frame shows the 31 x 57 tiles around you.
+- **Half the clips have random keys** (a direction or nothing, held ~8 frames,
+  ignoring the screen); the other half the Explorer plays, holding its key through
+  each step like a person. Nothing in this game punishes random play, so unlike
+  dino's branches these play on the clip's own game.
+- **159 clips/s per core** (201 with `clips_per_map=4`, which walks on between clips
+  of one map). An A100 trains a dino-sized model at ~360 clips/s, so use 3-4
+  DataLoader workers, not dino's 2.
+- Revealing a step adds only the 9 tiles on its leading edge (tested equal to
+  re-adding the whole square), and `clone()` shares the terrain windows (0.03 ms;
+  deepcopy 2.1 ms).
 
 ## Training data
 

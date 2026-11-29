@@ -1,23 +1,29 @@
-"""Clips of the explorer, grabbed from bots that are always playing.
+"""Clips of the explorer: every clip a new map, with a random amount already explored.
 
-The same shape as games/dino/rollout.py: a room of bots, each exploring its own
-endless map; asking for a clip picks a bot at random and records its next
-`clip_len` frames, so clips start at every point of a game and neighbouring clips
-come from different maps. Pure numpy; games.explore.dataset wraps it for PyTorch.
+    for clip in clip_stream(seed=0):
+        clip.frames   # (33, 64, 96) uint8 palette indices
+        clip.actions  # (32,) int64: frame[t] --actions[t]--> frame[t + 1]
 
-A clip is `clip_len` actions and the `clip_len + 1` frames around them:
-frame[t] --action[t]--> frame[t + 1].
+How a clip is made:
 
-Two kinds of clip, as dino needed:
+1. **A new map** from a fresh seed.
+2. **A random amount already explored:** a walker holds a random direction for a few
+   tiles at a time, turning at obstacles, for 0 to `max_walk` steps -- taken with
+   `ExploreGame.warp`, a whole tile at once with nothing drawn, so it costs ~11 us a
+   step, not a frame's worth of drawing for every frame walked. It collects any
+   treasure it walks over, as a player would. The frame shows the 31 x 57 tiles of
+   the minimap around you; a few hundred steps range from an almost empty minimap to
+   a mostly full one, and more would only reveal ground off screen.
+3. **32 frames recorded,** either:
+   - **the Explorer playing** (walks to treasure and unexplored ground; its keys
+     follow the screen), or
+   - **random keys** (share `random_keys`): a random direction or nothing, held for a
+     geometric number of frames, ignoring the screen. Without these a model can learn
+     to predict the bot from the frame instead of reading the keys -- in dino that
+     taught it the bot never crashes.
 
-- **The bot's own play** (the Explorer): walks to treasure and unexplored ground,
-  sometimes back to where it has been. Its keys follow the screen.
-- **Random keys** (share `random_keys`): played on a clone of a bot's game with keys
-  that ignore the screen -- a random direction (or nothing) held for a geometric
-  number of frames. Without these, a model can learn to predict the bot from the
-  frame instead of reading the keys; in dino that taught it the bot never crashes.
-  The clip starts wherever the bot has got to, and the bot's own game carries on
-  unrecorded, so random play never costs it its progress.
+`clips_per_map` > 1 records several clips from each map, walking on a random amount
+more between them: cheaper per clip, at the cost of clips that aren't independent.
 """
 
 from __future__ import annotations
@@ -27,7 +33,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from games.explore.bots import Explorer
+from games.explore.bots import DIRECTIONS, Explorer
 from games.explore.game import Action, ExploreGame
 
 
@@ -43,76 +49,57 @@ def random_keys(rng: np.random.Generator, n: int, mean_hold: float) -> np.ndarra
     return keys
 
 
+def walk(game: ExploreGame, rng: np.random.Generator, steps: int, mean_tiles: float = 6.0) -> None:
+    """Explore by walking `steps` tiles without drawing: hold a random direction for a
+    geometric number of tiles (mean `mean_tiles`), and pick another when blocked."""
+    key, left = DIRECTIONS[0], 0
+    for _ in range(steps):
+        if left <= 0:
+            key, left = DIRECTIONS[int(rng.integers(4))], int(rng.geometric(1 / mean_tiles))
+        if not game.warp(key):
+            left = 0
+        left -= 1
+
+
 @dataclass(frozen=True)
 class Clip:
     frames: np.ndarray  # (clip_len + 1, 64, 96) uint8 palette indices
     actions: np.ndarray  # (clip_len,) int64, values from games.explore.Action
-    start_tick: int  # frames into its map the clip starts
-    explored: int  # tiles explored when the clip starts: how full the minimap is
-    random: bool  # True if the keys came from random_keys, not the bot
+    start_tick: int  # frames into its map the clip starts (walked tiles count 4 each)
+    explored: int  # tiles explored when the clip starts
+    random: bool  # True if the keys came from random_keys, not the Explorer
+    map_seed: int  # the map it was recorded on
 
 
-class Bot:
-    """One Explorer, on one map after another (a new one every `max_episode_frames`)."""
-
-    def __init__(self, rng: np.random.Generator, max_episode_frames: int, random_keys: float,
-                 mean_hold: float):
-        self.rng = rng
-        self.max_episode_frames = max_episode_frames
-        self.random_keys = random_keys
-        self.mean_hold = mean_hold
-        self.game = ExploreGame(seed=int(rng.integers(2**31)))
-        self.player = Explorer(np.random.default_rng(int(rng.integers(2**31))))
-        self.frame = self.game.render()
-
-    def _new_map(self) -> None:
-        self.frame = self.game.reset(seed=int(self.rng.integers(2**31)))
-        self.player = Explorer(np.random.default_rng(int(self.rng.integers(2**31))))
-
-    def fast_forward(self, frames: int) -> None:
-        for _ in range(frames):
-            if self.game.tick >= self.max_episode_frames:
-                self._new_map()
-            self.frame = self.game.step(self.player.act(self.game))
-
-    def record(self, clip_len: int) -> Clip:
-        if self.game.tick >= self.max_episode_frames:
-            self._new_map()
-        start = (self.game.tick, self.game.explored_count)
-        frames = [self.frame]
-        if self.random_keys and self.rng.random() < self.random_keys:
-            branch = self.game.clone()
-            keys = random_keys(self.rng, clip_len, self.mean_hold)
-            frames += [branch.step(int(k)) for k in keys]
-            self.fast_forward(clip_len)  # the bot's own game goes on, unrecorded
-            return Clip(np.stack(frames), keys, *start, random=True)
-        keys = []
-        for _ in range(clip_len):
-            key = self.player.act(self.game)
-            self.frame = self.game.step(key)
-            frames.append(self.frame)
-            keys.append(int(key))
-        return Clip(np.stack(frames), np.array(keys, np.int64), *start, random=False)
+def record(game: ExploreGame, player: Explorer, rng: np.random.Generator, clip_len: int,
+           random_share: float, mean_hold: float) -> Clip:
+    """The next `clip_len` frames of `game`, with random keys or `player`'s."""
+    start = (game.tick, game.explored_count)
+    random = bool(rng.random() < random_share)
+    keys = random_keys(rng, clip_len, mean_hold) if random else None
+    frames, actions = [game.render()], []
+    for t in range(clip_len):
+        key = int(keys[t]) if random else int(player.act(game))
+        frames.append(game.step(key))
+        actions.append(key)
+    return Clip(np.stack(frames), np.array(actions, np.int64), *start, random=random,
+                map_seed=game.seed)
 
 
 def clip_stream(
     seed: int,
     clip_len: int = 32,
-    num_bots: int = 64,
-    max_episode_frames: int = 3000,
+    max_walk: int = 600,
     random_keys: float = 0.5,
     mean_hold: float = 8.0,
+    clips_per_map: int = 1,
 ) -> Iterator[Clip]:
-    """Clips forever, each from a randomly chosen bot. Deterministic from `seed`.
-
-    At startup every bot plays a random number of frames up to `max_episode_frames`,
-    so the room starts spread across every stage of exploring a map -- empty
-    minimaps and full ones -- from the first clip. `mean_hold` is in frames; a step
-    takes 4, so the default holds a random key for about two tiles.
-    """
+    """Clips forever, deterministic from `seed`. See the module docstring."""
     rng = np.random.default_rng(seed)
-    bots = [Bot(rng, max_episode_frames, random_keys, mean_hold) for _ in range(num_bots)]
-    for bot in bots:
-        bot.fast_forward(int(rng.integers(max_episode_frames)))
     while True:
-        yield bots[int(rng.integers(num_bots))].record(clip_len)
+        game = ExploreGame(seed=int(rng.integers(2**31)))
+        player = Explorer(np.random.default_rng(int(rng.integers(2**31))))
+        for _ in range(clips_per_map):
+            walk(game, rng, int(rng.integers(max_walk + 1)))
+            player.path = []  # whatever it planned is stale after the walk
+            yield record(game, player, rng, clip_len, random_keys, mean_hold)
