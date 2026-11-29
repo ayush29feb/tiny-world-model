@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>tiny-world-model</title>
-<meta name="description" content="Tiny pixel games, and diffusion models that learn to play them. Progress log and notes.">
+<meta name="description" content="Tiny pixel games, and diffusion models that learn to play them: a dino runner and a 16-colour world to explore, both playable in your browser.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Silkscreen&display=swap">
@@ -100,42 +100,68 @@ pre .c { color: var(--muted); }
 ul.next { margin: 0; padding-left: 1.2rem; display: flex; flex-direction: column; gap: 0.45rem; }
 ul.next li { max-width: 68ch; }
 footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--rule); padding-top: 1rem; }
+
+.screen.dark { background: #10121c; border-color: #2a2c38; }
+.wordmark .sprites { display: flex; align-items: flex-end; gap: 0.5rem; flex: none; }
+.wordmark canvas#explorer { width: 52px; height: 52px; }
+.games { display: grid; grid-template-columns: 1fr; gap: 1.25rem; }
+@media (min-width: 720px) { .games { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.game { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 1rem; display: flex; flex-direction: column; gap: 0.8rem; min-width: 0; }
+.game h3 { font-size: 1.2rem; font-weight: 600; }
+.game p { color: var(--ink-2); font-size: 0.95rem; }
+.game .screen { padding: 8px; }
+.game .screen img { width: 100%; }
+.game .stats { margin-top: auto; }
+.game .links a { font-size: 0.88rem; }
+.tag { font-family: var(--font-pixel); font-size: 0.62rem; letter-spacing: 0.06em; border: 1px solid var(--rule); border-radius: 3px; padding: 0 0.3rem; margin-right: 0.45rem; color: var(--muted); vertical-align: 2px; }
+.notes { grid-template-columns: 1fr; }
+@media (min-width: 720px) { .notes { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <div class="wordmark">
-      <canvas id="dino" width="11" height="12" aria-hidden="true"></canvas>
+      <span class="sprites">
+        <canvas id="dino" width="11" height="12" aria-hidden="true"></canvas>
+        <canvas id="explorer" width="8" height="8" aria-hidden="true"></canvas>
+      </span>
       <h1>tiny-world-model</h1>
     </div>
-    <p class="tagline">Tiny pixel games whose frames are binary bitmaps, and diffusion models that learn to play them: dreaming clips first, then following your keys in real time.</p>
+    <p class="tagline">Tiny pixel games, and diffusion models that learn to play them. There are two so far: a black-and-white dino runner and a 16-colour world to explore. Both run in your browser, with every frame generated on your own GPU as you press the keys.</p>
     <div class="links">
-      <a class="primary" href="play/">Play in your browser</a>
-      <a href="session-notes/">Latest notes</a>
+      <a class="primary" href="play/">Play dino</a>
+      <a class="primary" href="explore/">Play the explorer</a>
+      <a href="#notes">Notes</a>
       <a href="https://github.com/ayush29feb/tiny-world-model">Code on GitHub</a>
-      <a href="#try">Try it</a>
     </div>
   </header>
 
   <section id="now">
     <span class="eyebrow">Where it stands · 29 Nov 2026</span>
-    <div class="now">
-      <div class="now-text">
-        <h2>Two games you can play inside the model</h2>
-        <p>The current model is a 14.5M-parameter diffusion transformer with block-causal attention, conditioned on the key pressed each frame. It generates the game two frames at a time from 8 real frames of a bot's play, fast enough to <a href="play/">play in your browser</a>, on your own GPU.</p>
-        <p>A second model of the same size dreams a 16-colour, top-down world with gold and diamonds to find. <a href="explore/">Walk around in it</a>. Against the real game it scrolls the right way on 95% of frames and keeps 97% of the ground it has already shown. Where you walk somewhere new, it makes up the terrain.</p>
-        <div class="stats">
-          <div class="stat"><b>24/24</b><span>jumps lift off on the exact frame the real game would</span></div>
-          <div class="stat"><b>10/12</b><span>crashes drawn when NOOP is held into a rock (was 0)</span></div>
-          <div class="stat"><b>30 fps</b><span>on an M-series Mac, about 110 ms from a key to the screen</span></div>
-          <div class="stat"><b>60 s</b><span>of unbroken play; the score's hundreds digit is what drifts</span></div>
-        </div>
-      </div>
-      <figure>
+    <h2>Two games you can play inside a model</h2>
+    <p>Each model is a diffusion transformer of about 15M parameters with block-causal attention and a KV cache. Given 8 real frames and the key you hold, it makes the next two frames, then the next two, as fast as you play. No game engine runs while you play: the model is the game. Both models share one recipe and one browser player.</p>
+    <div class="games">
+      <article class="game">
+        <h3>Dino</h3>
         <div class="screen"><img src="session-notes/img/long600.gif" width="512" height="240" alt="A generated dino game: the dino jumps and ducks as the key bar below shows JUMP and DUCK presses."></div>
-        <figcaption>Every frame is generated by the model. The bar shows the key held now and a tape of recent keys.</figcaption>
-      </figure>
+        <p>A 48 × 128 black-and-white runner. Jump the rocks, duck the high birds. The model jumps on the exact frame the real game would, and crashes when you don't jump. Over a minute of play, the only thing that drifts is the score's hundreds digit.</p>
+        <div class="stats">
+          <div class="stat"><b>24/24</b><span>jumps lift off on the exact frame</span></div>
+          <div class="stat"><b>10/12</b><span>crashes drawn when NOOP is held into a rock</span></div>
+        </div>
+        <div class="links"><a class="primary" href="play/">Play</a><a href="session-notes/">Notes</a></div>
+      </article>
+      <article class="game">
+        <h3>Explorer</h3>
+        <div class="screen dark"><img src="explore-notes/img/hero.gif" width="288" height="213" alt="A generated top-down world: an explorer walks between a lake and a forest while the minimap on the right fills in."></div>
+        <p>A 64 × 96 top-down world in 16 colours, endless in every direction, with gold and diamonds to find and a minimap that remembers where you've been. The model scrolls the world the way your keys say, and makes up new ground as you reach it.</p>
+        <div class="stats">
+          <div class="stat"><b>95%</b><span>of frames scroll the way the real game does</span></div>
+          <div class="stat"><b>97%</b><span>of ground already shown is redrawn right</span></div>
+        </div>
+        <div class="links"><a class="primary" href="explore/">Play</a><a href="explore-notes/">Notes</a></div>
+      </article>
     </div>
   </section>
 
@@ -146,42 +172,49 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       <li>
         <time datetime="2026-11-29">29 Nov 2026</time>
         <div>
-          <h3>A second world: the explorer<span class="latest">LATEST</span></h3>
-          <p>A causal model of the 16-colour explorer was trained from scratch (30k steps, about $4 on an A100). The first try drew static over everything. Each colour token holds 512 values, but the model is 256 wide, so it could see only half the noise it was asked to predict. Switching it to predict the clean frame fixed that. Over 32 generated frames it now scrolls the right way on 95% of frames and draws the explorer exactly right on 88%, up from 82% and 0%. Over 10 seconds the frames stay clean, but the world slowly becomes its own. <a href="explore/">Play it</a></p>
+          <h3><span class="tag">EXPLORER</span>A model of the explorer, playable in the browser<span class="latest">LATEST</span></h3>
+          <p>The first run drew static over everything. Each colour token holds 512 values but the model is 256 wide, so it could see only half the noise it was asked to predict. Predicting the clean frame instead fixed it. Scored against the real game over 32 frames, it scrolls the right way on 95% of frames and draws the explorer exactly right on 88%, up from 82% and 0%. Over 10 seconds the frames stay clean while the world slowly becomes its own. <a href="explore-notes/">Notes</a> · <a href="explore/">Play it</a></p>
         </div>
       </li>
       <li>
         <time datetime="2026-11-29">29 Nov 2026</time>
         <div>
-          <h3>Playable in the browser</h3>
+          <h3><span class="tag">EXPLORER</span>A second game: a 16-colour world to explore</h3>
+          <p>A top-down map that is a pure function of the seed and a tile's position, so it never ends and is never stored. It has gold and diamonds that stay collected, a minimap that keeps what you've seen on screen, and no score. Bots play it in the data loader, on a new partly explored map every clip, half of them with random keys from the start. <a href="explore-notes/#game">Notes, chapters 1–3</a></p>
+        </div>
+      </li>
+      <li>
+        <time datetime="2026-11-29">29 Nov 2026</time>
+        <div>
+          <h3><span class="tag">DINO</span>Playable in the browser</h3>
           <p>The model exported to ONNX runs on the visitor's GPU through WebGPU: 65 ms per 2-frame block, 29 fps on an M-series Mac in Chromium, about 110 ms from a key to the screen. The KV cache never leaves the GPU. Weights are also on a <a href="https://github.com/ayush29feb/tiny-world-model/releases/tag/dino-v1">GitHub release</a> for the Python version. <a href="play/">Play it</a></p>
         </div>
       </li>
       <li>
         <time datetime="2026-11-29">29 Nov 2026</time>
         <div>
-          <h3>Playable in real time</h3>
+          <h3><span class="tag">DINO</span>Playable in real time</h3>
           <p>A KV cache and sliding window cut a 2-frame block from ~860 ms to ~50 ms, and 4 sampling steps turned out to be enough. Random-key training data broke the bot confound: holding NOOP into a rock now crashes. A pygame window plays the model at 30 fps. <a href="session-notes/#realtime">Notes, chapters 5–7</a></p>
         </div>
       </li>
       <li>
         <time datetime="2026-11-28">28 Nov 2026</time>
         <div>
-          <h3>Action-conditioned, causal, rolled forward</h3>
+          <h3><span class="tag">DINO</span>Action-conditioned, causal, rolled forward</h3>
           <p>Each frame is conditioned on its key. Block-causal attention made the keys matter: the wrong-keys gap went from 1.9% to 16.4%. A flow time per 2-frame block, trained with a clean past, made the model roll forward one block at a time. <a href="session-notes/#actions">Notes, chapters 2–4</a></p>
         </div>
       </li>
       <li>
         <time datetime="2026-11-28">28 Nov 2026</time>
         <div>
-          <h3>Bigger model, longer runs, on A100s</h3>
+          <h3><span class="tag">DINO</span>Bigger model, longer runs, on A100s</h3>
           <p>3D RoPE, a noise schedule shifted toward high noise, warmup-stable-decay learning rates and a busier GPU loop. Runs on Modal grew to width 256 × 12 and 47,500 steps; the first cooldown cut validation loss by 43.6%, the second by 0.6%. <a href="session-notes/#training">Notes, chapter 1</a></p>
         </div>
       </li>
       <li>
         <time datetime="2026-11-28">28 Nov 2026</time>
         <div>
-          <h3>The dino game and the first model</h3>
+          <h3><span class="tag">DINO</span>The dino game and the first model</h3>
           <p>A headless, deterministic dino game drawn as 48 × 128 binary bitmaps, played by bots inside the data loader so nothing is stored on disk. A flow-matching diffusion transformer over 2 × 8 × 8 tubelets learned to dream 32-frame clips, trained from a Colab notebook.</p>
         </div>
       </li>
@@ -202,7 +235,13 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       <a class="card" href="session-notes/">
         <span class="meta">28–29 Nov 2026 · 10 chapters</span>
         <span class="title">Dino World Model Notes</span>
-        <span class="desc">From a clip-dreaming diffusion model to a dino game you can play: training longer, action tokens, causal attention, rolling forward, the bot confound, real time, and every mistake along the way.</span>
+        <span class="desc">From a clip-dreaming diffusion model to a dino game you can play. Covers training longer, action tokens, causal attention, rolling forward, the bot confound, real time, and every mistake along the way.</span>
+        <span class="go">Read the notes →</span>
+      </a>
+      <a class="card" href="explore-notes/">
+        <span class="meta">29 Nov 2026 · 11 chapters</span>
+        <span class="title">Explorer World Model Notes</span>
+        <span class="desc">A 16-colour world designed for a model to learn, why the first model drew static over everything, the one-line fix, and how well the result follows its keys against the real game.</span>
         <span class="go">Read the notes →</span>
       </a>
     </div>
@@ -211,43 +250,56 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
   <section id="try">
     <span class="eyebrow">Try it</span>
     <h2>Run it yourself</h2>
-    <p>The quickest way is the <a href="play/">browser version</a>: nothing to install, 30 MB to download, and it needs WebGPU (recent Chrome or Edge; without it the model runs on the CPU at a few frames a second). To run it in Python:</p>
+    <p>The quickest way is the browser: <a href="play/">dino</a> or <a href="explore/">the explorer</a>. There's nothing to install and about 30 MB to download. It needs WebGPU (recent Chrome or Edge); without it, the model runs on the CPU at a few frames a second. To run it in Python:</p>
     <pre><span class="c"># set up</span>
 git clone https://github.com/ayush29feb/tiny-world-model
 cd tiny-world-model
 uv venv &amp;&amp; source .venv/bin/activate
 uv pip install -e ".[play,train,modal,notebook,dev]"
 
-<span class="c"># play the real game</span>
+<span class="c"># play the real games</span>
 python -m games.dino.play
+python -m games.explore.play
 
-<span class="c"># play the model: downloads the weights (29 MB) on the first run</span>
-python -m tiny_world_model.play</pre>
-    <p>Space or Up jumps, Down ducks, Space after a crash starts over. The weights come from the <a href="https://github.com/ayush29feb/tiny-world-model/releases/tag/dino-v1">dino-v1 release</a> and are checked against a pinned SHA-256 before use. It keeps 30 fps on an M-series Mac. To train your own, use Colab (<code>notebooks/train_dino_dit.ipynb</code>) or Modal (<code>modal_app.py</code>).</p>
+<span class="c"># play the dino model: downloads the weights (29 MB) on the first run</span>
+python -m tiny_world_model.play
+
+<span class="c"># play any checkpoint; the game comes from the checkpoint</span>
+python -m tiny_world_model.play CKPT</pre>
+    <p>In dino, Space or Up jumps, Down ducks, and Space after a crash starts over. In the explorer, arrows or WASD walk and N starts a new map. The dino weights come from the <a href="https://github.com/ayush29feb/tiny-world-model/releases/tag/dino-v1">dino-v1 release</a> and are checked against a pinned SHA-256 before use. To train your own, use Colab (<code>notebooks/train_dino_dit.ipynb</code>) or Modal (<code>modal_app.py</code>, with <code>--game explore</code> for the explorer).</p>
   </section>
 
   <section id="next">
     <span class="eyebrow">What's next</span>
     <h2>Open threads</h2>
     <ul class="next">
-      <li><b>Self forcing.</b> Train on the model's own rollouts so it learns to recover from its own mistakes over long play.</li>
-      <li><b>The hundreds carry.</b> About 1 in 6 to 1 in 20 crossings of a hundred go wrong, with any sampler.</li>
-      <li><b>A bigger world.</b> A Mario-like side-scroller on an infinite procedurally generated map, recorded with random keys from the start.</li>
+      <li><b>Coming back.</b> Walk away from a spot in the explorer and return: does the model redraw the same ground, and does a collected diamond stay gone? The game was built to test this, and the test hasn't been run.</li>
+      <li><b>Self forcing.</b> Train on the model's own rollouts so it learns to recover from its own mistakes over long play. That could help both games: dino's score, and the explorer's slow drift into a world of its own.</li>
+      <li><b>The hundreds carry.</b> In dino, about 1 in 6 to 1 in 20 crossings of a hundred go wrong, with any sampler.</li>
+      <li><b>A side-scroller.</b> A Mario-like game on an infinite procedurally generated map, with gravity and enemies, recorded with random keys from the start.</li>
     </ul>
   </section>
 
   <footer>Updated 29 Nov 2026. Each work session adds an entry to the log and, when there's a story to tell, a notes page under <code>docs/</code>.</footer>
 </div>
 <script>
-  // The real 11 x 12 standing sprite from games/dino/sprites.py
+  // The real sprites: the 11 x 12 standing dino (games/dino/sprites.py) and the
+  // 8 x 8 explorer facing down (games/explore/tiles.py), in its own palette.
   const DINO = ["......#####", ".....##.###", ".....######", ".....###...", ".....#####.", "#...####...",
     "##.######..", "#######.#..", ".######....", "..####.....", "..#..#.....", "..##.##...."];
+  const EXPLORER = ["..aaaa..", ".aaaaaa.", ".505505.", ".555555.", ".dddddd.", "5dddddd5", ".111111.", ".11..11."];
+  const PALETTE = ["#10121c", "#1f2a4a", "#2454a0", "#3f86d4", "#a5d6f0", "#e3c98b", "#b89a5c", "#56a03e",
+    "#3c7a2c", "#22552a", "#6b4426", "#8a8d93", "#c4c7cc", "#d04a3c", "#f2d14a", "#f4f4f0"];
   function drawDino() {
     const c = document.getElementById("dino"), g = c.getContext("2d");
     g.clearRect(0, 0, 11, 12);
     g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--ink").trim();
     DINO.forEach((row, y) => [...row].forEach((ch, x) => { if (ch === "#") g.fillRect(x, y, 1, 1); }));
   }
+  const ge = document.getElementById("explorer").getContext("2d");
+  EXPLORER.forEach((row, y) => [...row].forEach((ch, x) => {
+    if (ch !== ".") { ge.fillStyle = PALETTE[parseInt(ch, 16)]; ge.fillRect(x, y, 1, 1); }
+  }));
   drawDino();
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawDino);
 </script>

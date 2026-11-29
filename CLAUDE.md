@@ -50,7 +50,8 @@ notebooks/
   train_dino_dit.ipynb   Colab: clone, install, train with live display
 docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-world-model
   index.html       landing page: where things stand, a dated progress log, notes
-  session-notes/   learning notes on the action-conditioning work
+  session-notes/   learning notes on the dino work (action conditioning to real time)
+  explore-notes/   learning notes on the explorer: the game, colour tokens, data prediction
   play/            the dino model in the browser (index.html) and its ONNX files (model/)
   explore/         the explorer model in the browser, the same way
 modal_app.py       submit a training run to a GPU on Modal (the other way to train)

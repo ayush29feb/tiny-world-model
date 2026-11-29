@@ -1,0 +1,597 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Explorer World Model Notes</title>
+<meta name="description" content="A diffusion model of a 16-colour top-down explorer: the static it drew at first, the fix, and how well it follows the keys.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Silkscreen&display=swap">
+<style>
+/* What the artifact host adds around the page, so this copy opens the same from disk. */
+:root { color-scheme: light; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+body { margin: 0; font-size: 14px; }
+img { max-width: 100%; }
+[hidden] { display: none !important; }
+.screen.dark { background: #10121c; border-color: #2a2c38; }
+.screen.dark .screen-label { color: #a5a8b8; }
+.keys { display: flex; flex-wrap: wrap; gap: 0.9rem; font-size: 0.8rem; color: var(--ink-2); }
+.keys span { display: inline-flex; align-items: center; gap: 0.35rem; }
+.keys i { width: 14px; height: 6px; border-radius: 1px; display: inline-block; }
+figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 0.7rem 1rem; overflow-x: auto; }
+.toggle-fig { display: flex; flex-direction: column; gap: 0.6rem; }
+</style>
+<style>
+/* Layout: a reading column beside a sticky chapter rail; chapters run in the order the
+   work happened; figures sit in a "screen" frame that keeps the game's own colours. */
+:root {
+  --bg: #f4f4f1;
+  --surface: #ffffff;
+  --ink: #262624;
+  --ink-2: #57564f;
+  --muted: #84827a;
+  --rule: #dcdbd3;
+  --accent: #237447;
+  --accent-mark: #2e9455;
+  --accent-soft: rgba(46, 148, 85, 0.12);
+  --duck: #3f6fd1;
+  --warn: #a8501f;
+  --warn-soft: rgba(196, 98, 40, 0.10);
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --grid: #e6e5de;
+  --screen: #f7f7f7;
+  --screen-ink: #535353;
+  --font-pixel: "Silkscreen", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --step--1: 0.84rem;
+  --step-0: 1rem;
+  --step-1: 1.2rem;
+  --step-2: 1.55rem;
+  --step-3: 2.1rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+    --rule: #32322e; --accent: #5cc98d; --accent-mark: #4cbb7e; --accent-soft: rgba(76, 187, 126, 0.14);
+    --duck: #7397ea; --warn: #e58a55; --warn-soft: rgba(229, 138, 85, 0.12);
+    --series-1: #3987e5; --series-2: #d95926; --grid: #2a2a27;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+  --rule: #32322e; --accent: #5cc98d; --accent-mark: #4cbb7e; --accent-soft: rgba(76, 187, 126, 0.14);
+  --duck: #7397ea; --warn: #e58a55; --warn-soft: rgba(229, 138, 85, 0.12);
+  --series-1: #3987e5; --series-2: #d95926; --grid: #2a2a27;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: var(--step-0);
+  line-height: 1.62;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 4rem;
+}
+a { color: var(--accent); text-underline-offset: 3px; }
+a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+code, .mono { font-family: var(--font-mono); font-size: 0.9em; }
+code { background: var(--accent-soft); padding: 0.05em 0.35em; border-radius: 3px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.2; }
+p, li { max-width: 68ch; }
+.num { font-variant-numeric: tabular-nums; }
+
+.page {
+  max-width: 1120px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 2.5rem;
+}
+@media (min-width: 1000px) {
+  .page { grid-template-columns: 200px minmax(0, 1fr); gap: 3.5rem; }
+}
+
+/* Chapter rail */
+.rail { padding-top: 2rem; min-width: 0; }
+.rail nav { display: flex; flex-direction: column; gap: 0.15rem; }
+@media (min-width: 1000px) {
+  .rail nav { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 1.5rem); }
+}
+@media (max-width: 999px) {
+  .rail nav { flex-direction: row; flex-wrap: nowrap; gap: 0.35rem; overflow-x: auto; padding-bottom: 0.4rem; }
+  .rail nav a { flex: none; }
+  .rail .rail-title { display: none; }
+}
+.rail-title { font-family: var(--font-pixel); font-size: 0.75rem; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 0.6rem; }
+.rail a {
+  color: var(--ink-2); text-decoration: none; font-size: 0.9rem; padding: 0.3rem 0.6rem;
+  border-left: 2px solid transparent; display: flex; gap: 0.55rem; align-items: baseline;
+}
+.rail a .n { font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); min-width: 1.4em; }
+.rail a:hover { color: var(--ink); }
+.rail a.active { color: var(--ink); border-left-color: var(--accent-mark); background: var(--accent-soft); }
+@media (max-width: 999px) {
+  .rail a { border-left: none; border: 1px solid var(--rule); border-radius: 999px; padding: 0.15rem 0.7rem; font-size: 0.82rem; }
+  .rail a.active { border-color: var(--accent-mark); }
+}
+
+main { min-width: 0; display: flex; flex-direction: column; gap: 4.5rem; padding-top: 2rem; }
+section { display: flex; flex-direction: column; gap: 1.1rem; scroll-margin-top: calc(env(safe-area-inset-top, 0px) + 1rem); }
+.eyebrow { font-family: var(--font-pixel); font-size: 0.8rem; letter-spacing: 0.08em; color: var(--accent); text-transform: uppercase; }
+h2 { font-size: var(--step-3); font-weight: 600; letter-spacing: -0.015em; margin: 0; }
+h3 { font-size: var(--step-1); font-weight: 600; margin: 0.8rem 0 0; }
+.lead { font-size: var(--step-1); color: var(--ink-2); line-height: 1.5; margin: 0; }
+section p { margin: 0; }
+section ul, section ol { margin: 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: 0.4rem; }
+
+/* Hero */
+.hero { display: grid; grid-template-columns: 1fr; gap: 2rem; align-items: center; }
+@media (min-width: 760px) { .hero { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); } }
+.hero-text { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
+.wordmark { display: flex; align-items: flex-end; gap: 1rem; }
+.wordmark canvas { width: 66px; height: 72px; image-rendering: pixelated; flex: none; }
+h1 { font-family: var(--font-pixel); font-weight: 400; font-size: clamp(1.9rem, 5vw, 2.9rem); line-height: 1.05; margin: 0; letter-spacing: 0.01em; }
+.stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; margin-top: 0.5rem; }
+.stat { border-top: 2px solid var(--ink); padding-top: 0.5rem; display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
+.stat b { font-family: var(--font-mono); font-size: 1.35rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+.stat span { font-size: 0.85rem; color: var(--ink-2); line-height: 1.35; }
+
+/* Screen frame for game images */
+figure { margin: 0; display: flex; flex-direction: column; gap: 0.55rem; min-width: 0; }
+figcaption { font-size: 0.88rem; color: var(--ink-2); line-height: 1.5; max-width: 70ch; }
+.screen { background: var(--screen); border: 1px solid var(--rule); border-radius: 6px; padding: 10px; overflow-x: auto; }
+.screen img { display: block; max-width: 100%; height: auto; margin: 0 auto; image-rendering: pixelated; }
+.screen img.smooth { image-rendering: auto; }
+.screen-label { font-family: var(--font-pixel); font-size: 0.68rem; color: var(--screen-ink); letter-spacing: 0.06em; margin-bottom: 6px; }
+
+/* Journey */
+.journey { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.75rem; counter-reset: step; }
+.journey li { max-width: none; }
+.journey a {
+  display: flex; flex-direction: column; gap: 0.3rem; height: 100%;
+  text-decoration: none; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 6px; padding: 0.8rem 0.9rem;
+}
+.journey a:hover { border-color: var(--accent-mark); }
+.journey .step { font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); }
+.journey .t { font-weight: 600; }
+.journey .r { font-size: 0.85rem; color: var(--ink-2); line-height: 1.4; }
+.journey .k { font-family: var(--font-mono); font-size: 0.82rem; color: var(--accent); margin-top: auto; padding-top: 0.3rem; }
+
+/* Tables */
+.table-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; padding: 0.55rem 0.8rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font-weight: 600; color: var(--ink-2); font-size: 0.8rem; letter-spacing: 0.02em; }
+tr:last-child td { border-bottom: none; }
+td.v, th.v { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.good { color: var(--accent); font-weight: 500; }
+td.bad { color: var(--warn); font-weight: 500; }
+
+/* Callouts */
+.note { border: 1px solid var(--rule); background: var(--surface); border-radius: 6px; padding: 0.9rem 1rem; display: flex; flex-direction: column; gap: 0.45rem; }
+.note.lesson { border-color: var(--accent-mark); background: var(--accent-soft); }
+.note .label { font-family: var(--font-pixel); font-size: 0.7rem; letter-spacing: 0.08em; color: var(--accent); }
+details.mistake { border: 1px solid var(--rule); border-radius: 6px; background: var(--warn-soft); }
+details.mistake summary { cursor: pointer; padding: 0.7rem 1rem; font-weight: 500; list-style: none; display: flex; gap: 0.6rem; align-items: baseline; }
+details.mistake summary::-webkit-details-marker { display: none; }
+details.mistake summary::before { content: "+"; font-family: var(--font-mono); color: var(--warn); width: 1ch; }
+details.mistake[open] summary::before { content: "\2212"; }
+details.mistake summary .tag { font-family: var(--font-pixel); font-size: 0.68rem; color: var(--warn); letter-spacing: 0.06em; }
+details.mistake > div { padding: 0 1rem 0.9rem 2.2rem; display: flex; flex-direction: column; gap: 0.5rem; }
+
+/* Toggles */
+.toggle { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; background: var(--surface); flex-wrap: wrap; }
+.toggle button {
+  font: inherit; font-size: 0.85rem; border: 0; background: transparent; color: var(--ink-2);
+  padding: 0.4rem 0.8rem; cursor: pointer;
+}
+.toggle button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+
+/* Diagrams and charts */
+.diagram { color: var(--ink); background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 12px; overflow-x: auto; }
+.diagram svg { display: block; width: 100%; height: auto; min-width: 520px; }
+.chart { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 14px 14px 10px; position: relative; min-width: 0; overflow-x: auto; }
+.chart svg { min-width: 540px; }
+.chart h4 { margin: 0 0 0.2rem; font-size: 0.95rem; font-weight: 600; }
+.chart .sub { margin: 0 0 0.6rem; font-size: 0.82rem; color: var(--ink-2); }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart text { font-family: var(--font-body); }
+.legend { display: flex; flex-wrap: wrap; gap: 1rem; font-size: 0.8rem; color: var(--ink-2); margin-bottom: 0.4rem; }
+.legend span { display: inline-flex; align-items: center; gap: 0.4rem; }
+.legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.tip {
+  position: absolute; pointer-events: none; background: var(--ink); color: var(--bg);
+  font-size: 0.8rem; padding: 0.35rem 0.55rem; border-radius: 4px; white-space: nowrap;
+  transform: translate(-50%, calc(-100% - 10px)); z-index: 2;
+}
+.mask-readout { font-family: var(--font-mono); font-size: 0.85rem; color: var(--ink-2); min-height: 1.5em; }
+
+.grid-2 { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+@media (min-width: 760px) { .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--rule); padding-top: 1rem; }
+.screen.dark { background: #10121c; border-color: #2a2c38; }
+.screen.dark .screen-label { color: #a5a8b8; }
+.keys { display: flex; flex-wrap: wrap; gap: 0.9rem; font-size: 0.8rem; color: var(--ink-2); }
+.keys span { display: inline-flex; align-items: center; gap: 0.35rem; }
+.keys i { width: 14px; height: 6px; border-radius: 1px; display: inline-block; }
+figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 0.7rem 1rem; overflow-x: auto; }
+.toggle-fig { display: flex; flex-direction: column; gap: 0.6rem; }
+</style>
+<body>
+<div class="page">
+  <aside class="rail">
+    <nav aria-label="Chapters" id="rail">
+      <a href="../" style="font-family: var(--font-pixel); font-size: 0.78rem; margin-bottom: 0.6rem;">&larr; tiny-world-model</a>
+      <div class="rail-title">CHAPTERS</div>
+      <a href="#start"><span class="n">00</span>Overview</a>
+      <a href="#game"><span class="n">01</span>The game</a>
+      <a href="#data"><span class="n">02</span>The data</a>
+      <a href="#tokens"><span class="n">03</span>Colour tokens</a>
+      <a href="#static"><span class="n">04</span>Static everywhere</a>
+      <a href="#predict"><span class="n">05</span>Predict the frame</a>
+      <a href="#scores"><span class="n">06</span>Against the engine</a>
+      <a href="#drift"><span class="n">07</span>Ten seconds</a>
+      <a href="#browser"><span class="n">08</span>In the browser</a>
+      <a href="#lessons"><span class="n">09</span>Lessons</a>
+      <a href="#next"><span class="n">10</span>What next</a>
+      <a href="#appendix"><span class="n">A</span>Runs &amp; commands</a>
+    </nav>
+  </aside>
+
+  <main>
+    <!-- 00 Overview -->
+    <section id="start">
+      <div class="hero">
+        <div class="hero-text">
+          <div class="wordmark">
+            <canvas id="explorer" width="8" height="8" aria-hidden="true" style="width: 64px; height: 64px;"></canvas>
+            <span class="eyebrow">tiny-world-model · session notes</span>
+          </div>
+          <h1>Explorer World Model Notes</h1>
+          <p class="lead">The second game is a top-down, 16-colour world with gold and diamonds to find, endless in every direction. We trained the same kind of model as for dino. It drew static over everything until we changed one thing: what the network is asked to predict.</p>
+          <div class="stats">
+            <div class="stat"><b class="num">95%</b><span>of generated frames scroll the way the real game does (was 82%)</span></div>
+            <div class="stat"><b class="num">0 → 88%</b><span>of frames with the explorer drawn exactly right, before and after the fix</span></div>
+            <div class="stat"><b class="num">97%</b><span>of ground it has already shown is drawn the same a second later</span></div>
+            <div class="stat"><b class="num">~30 fps</b><span>in the browser on an M-series Mac, on your own GPU</span></div>
+          </div>
+          <p><a href="../explore/">Play it in your browser →</a></p>
+        </div>
+        <figure>
+          <div class="screen dark">
+            <div class="screen-label">MODEL · 8 REAL FRAMES, THEN 240 GENERATED</div>
+            <img src="img/hero.gif" alt="A generated top-down world: an explorer walks across grass between a lake and a forest while the minimap on the right fills in." width="288" height="213" style="width: 100%; max-width: 432px;">
+          </div>
+          <figcaption>Every frame after the first eight is generated by the model. The tape under the frame is the key held over the last 96 frames, newest on the right.</figcaption>
+          <div class="keys" aria-label="Key colours">
+            <span><i style="background:#8a8a84"></i>none</span><span><i style="background:#3caa5a"></i>up</span><span><i style="background:#4678dc"></i>down</span><span><i style="background:#d08a2c"></i>left</span><span><i style="background:#b04fb0"></i>right</span>
+          </div>
+        </figure>
+      </div>
+
+      <h3>The path, in the order we took it</h3>
+      <ol class="journey">
+        <li><a href="#game"><span class="step">01</span><span class="t">Design the game for a model</span><span class="r">No score, a minimap as memory, treasure that stays collected.</span><span class="k">64 × 96, 16 colours</span></a></li>
+        <li><a href="#data"><span class="step">02</span><span class="t">Make the data</span><span class="r">A new map per clip, partly explored, half of it random keys.</span><span class="k">159 clips/s per core</span></a></li>
+        <li><a href="#tokens"><span class="step">03</span><span class="t">Turn colour into tokens</span><span class="r">Four bit planes, so the dino model fits unchanged.</span><span class="k">512 values per token</span></a></li>
+        <li><a href="#static"><span class="step">04</span><span class="t">Get static</span><span class="r">The first run learned the layout under a blanket of noise.</span><span class="k">loss stuck at ~0.57</span></a></li>
+        <li><a href="#predict"><span class="step">05</span><span class="t">Predict the clean frame</span><span class="r">Let the network guess the frame, not the noise.</span><span class="k">noise pixels 46% → 4%</span></a></li>
+        <li><a href="#scores"><span class="step">06</span><span class="t">Score it against the engine</span><span class="r">The world is deterministic, so every key has one true future.</span><span class="k">scroll 95%, sprite 88%</span></a></li>
+        <li><a href="#drift"><span class="step">07</span><span class="t">Run it for ten seconds</span><span class="r">Frames stay clean; the world slowly becomes its own.</span><span class="k">minimap 96% → 83%</span></a></li>
+        <li><a href="#browser"><span class="step">08</span><span class="t">Ship it to the browser</span><span class="r">The dino export, unchanged, with a palette.</span><span class="k">64–72 ms per 2 frames</span></a></li>
+      </ol>
+    </section>
+
+    <!-- 01 The game -->
+    <section id="game">
+      <span class="eyebrow">01 · The game</span>
+      <h2>A world built for a model to learn</h2>
+      <p class="lead">You walk an explorer around a map of grass, sand, water and forest, one tile at a time, collecting gold and diamonds. The map never ends, and nothing about it is stored.</p>
+      <figure>
+        <div class="screen dark">
+          <div class="screen-label">THE REAL GAME · THE EXPLORER BOT PLAYING</div>
+          <img src="img/game.gif" alt="The real explorer game: a bot walks toward gold and unexplored ground; the minimap on the right fills in and the tally under it grows." width="288" height="213" style="width: 100%; max-width: 432px;">
+        </div>
+        <figcaption>The engine, not the model. The left 64 × 64 pixels are the view, 8 × 8 tiles. The right panel is a minimap at one pixel a tile, coloured once you have seen a tile and dark before, with you as the white plus. Under it, a tally gains a pixel for each item collected.</figcaption>
+      </figure>
+      <ul>
+        <li><b>The map is a pure function of the seed and a tile's position.</b> Value noise decides elevation and forest, and a per-tile hash places rocks, flowers and treasure. Nothing is stored, so walking back shows exactly what was there, to the pixel. About 20% of tiles are water, 10% sand, 49% grass and flowers, 19% trees and 1% rocks.</li>
+        <li><b>Walking is tile by tile.</b> A key starts a 4-frame step at 2 px a frame, and keys are ignored mid-step. Against water, a tree or a rock you only turn. The facing is drawn, so the key still shows on screen.</li>
+        <li><b>Treasure is the one way you change the world.</b> Gold sits on 2% of open tiles and diamonds on 0.25%. Step on one and it is gone for good. A diamond you collected must stay gone when you come back, which makes it a harder memory test than terrain.</li>
+      </ul>
+      <div class="grid-2">
+        <div class="note lesson"><span class="label">NO SCORE</span><p>Dino's score was the one thing that drifted over long play: the hundreds digit failed to carry about 1 time in 6 to 20. A counter tests arithmetic, not the world. Here, progress is a row of pixels.</p></div>
+        <div class="note lesson"><span class="label">MEMORY ON SCREEN</span><p>The minimap shows 31 × 57 tiles around you, far more than the 8 × 8 view. What you have seen stays in the frame, so a model with a 32-frame window can read its memory off the screen instead of having to keep it.</p></div>
+      </div>
+      <p>Two bots play it. The <b>Explorer</b> walks to treasure it can see within 12 steps, and otherwise to the nearest unexplored open tile by breadth-first search: 28 gold and 5.5 diamonds a minute. The <b>Wanderer</b> holds random directions and never looks at the screen.</p>
+    </section>
+
+    <!-- 02 The data -->
+    <section id="data">
+      <span class="eyebrow">02 · The data</span>
+      <h2>A new map every clip, already partly explored</h2>
+      <p class="lead">As with dino, bots play inside the data loader and nothing is written to disk. Two decisions came straight from what dino taught us.</p>
+      <figure>
+        <div class="screen dark">
+          <div class="screen-label">FIRST FRAMES OF SIX TRAINING CLIPS</div>
+          <img src="img/clips.png" alt="Six first frames from training clips: different maps, each with a minimap explored to a different extent." width="584" height="260">
+        </div>
+        <figcaption>Each clip starts on a fresh map after a random walk of 0–600 steps, so the minimap starts anywhere from nearly empty to half full: 11%, 29% and 52% explored at the 5th, 50th and 95th percentiles.</figcaption>
+      </figure>
+      <ul>
+        <li><b>Random amounts already explored.</b> Before recording, a walker takes 0–600 steps with a warp that moves a whole tile and draws nothing (about 11 µs a step). It collects whatever it crosses. Then 32 frames are recorded. A model that only ever saw an empty minimap would never learn to use a full one.</li>
+        <li><b>Half the clips use random keys from day one.</b> The Explorer's keys follow the screen, so a model trained only on it would learn its habits along with the game. That is <a href="../session-notes/#confound">the bot confound that made dino jump on its own</a>. Here half the clips hold a random direction, or nothing, for about 8 frames regardless of what is on screen. Nothing in this game punishes random play, so those clips are recorded on the clip's own game.</li>
+        <li><b>159 clips a second per CPU core.</b> An A100 trains this model at about 290 clips a second, so it used 4 data workers rather than dino's 2.</li>
+      </ul>
+    </section>
+
+    <!-- 03 Tokens -->
+    <section id="tokens">
+      <span class="eyebrow">03 · Colour tokens</span>
+      <h2>Four bit planes, the same 96 tokens</h2>
+      <p class="lead">Each pixel is a palette index from 0 to 15, which is 4 bits. Each bit becomes its own plane of −1 or +1, exactly like dino's single on/off plane. Thresholding each plane at 0 gives back the exact colour.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th></th><th class="v">Dino</th><th class="v">Explorer</th></tr></thead>
+          <tbody>
+            <tr><td>Frame</td><td class="v">48 × 128, 1 bit</td><td class="v">64 × 96, 4 bits</td></tr>
+            <tr><td>Tokens per 2-frame block (2 × 8 × 8 tubelets)</td><td class="v">96</td><td class="v">96</td></tr>
+            <tr><td>Values per token</td><td class="v">128</td><td class="v bad">512</td></tr>
+            <tr><td>Model width</td><td class="v">256</td><td class="v">256</td></tr>
+            <tr><td>Parameters</td><td class="v">14.5M</td><td class="v">14.7M</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The frame size was chosen so the token grid would match: 64 × 96 is 8 × 12 tubelets, 96 a block, the same as dino. So the model, the block-causal mask, the KV cache, the sampler and the browser loop all carried over unchanged. The only number that changed is the one highlighted. Dino's tokens were half as wide as the model, and these are twice as wide. We didn't think that mattered. It did.</p>
+    </section>
+
+    <!-- 04 Static -->
+    <section id="static">
+      <span class="eyebrow">04 · Static everywhere</span>
+      <h2>The layout was right, under a blanket of noise</h2>
+      <p class="lead">The first run used dino's final recipe: block-causal attention, 5 action keys, a clean past for half the clips, half random keys, 30,000 steps on an A100. Its samples had everything in the right place, covered in coloured salt-and-pepper.</p>
+      <figure class="toggle-fig">
+        <div class="row">
+          <div class="toggle" role="group" aria-label="Which run">
+            <button type="button" aria-pressed="true" data-src="img/static_velocity.png" data-cap="First run (predicting velocity), step 30,000. The terrain, the explorer and the minimap's shape are there, but every frame is speckled with random colours.">First run: velocity</button>
+            <button type="button" aria-pressed="false" data-src="img/static_data.png" data-cap="Second run (predicting the clean frame), step 30,000: same model, same data, same steps. The speckle is gone.">Second run: clean frame</button>
+          </div>
+        </div>
+        <div class="screen dark"><img id="static-img" src="img/static_velocity.png" alt="Training samples from the explorer model." width="394" height="268" style="width: 100%; max-width: 591px;"></div>
+        <figcaption id="static-cap">First run (predicting velocity), step 30,000. The terrain, the explorer and the minimap's shape are there, but every frame is speckled with random colours.</figcaption>
+      </figure>
+      <p>The loss said the same thing. It stopped falling at about 0.57. At a noise level of t = 0.94, where the input is 94% clean and dino's loss is close to zero, it was still about 0.6. The model wasn't failing to learn the world. It was failing to remove noise from frames that had almost none.</p>
+      <p>The cause is the very first layer. Each 512-value token goes through <code>Linear(512 → 256)</code>, which can keep at most a 256-dimensional view of it. The noise is spread evenly over all 512 directions, so that view holds about half of it. We measured <b>50.2%</b> of the noise variance inside the layer's view. That would be fine, except that the model predicts velocity, <code>x1 − x0</code>, and <code>x0</code> is the noise: it has to output all 512 noise values while seeing only half of them. The other half it can only guess, and the guess is the average, zero. So that half is never removed, and thresholding the leftovers draws random pixels.</p>
+      <figure>
+        <div class="diagram">
+          <svg viewBox="0 0 760 360" role="img" aria-label="A 512-value noisy token passes through a 256-wide input layer that sees half the noise. Predicting velocity needs all of the noise, so half of it survives as static. Predicting the clean frame needs only the image, and the velocity is then computed from the full noisy token outside the network.">
+            <defs>
+              <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+            </defs>
+            <g fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="10" y="110" width="150" height="64" rx="5"/>
+              <rect x="210" y="110" width="140" height="64" rx="5"/>
+              <rect x="400" y="110" width="140" height="64" rx="5"/>
+              <rect x="574" y="22" width="180" height="78" rx="5" style="stroke: var(--warn)"/>
+              <rect x="574" y="184" width="180" height="78" rx="5" style="stroke: var(--accent-mark)"/>
+              <rect x="544" y="296" width="210" height="50" rx="5" style="stroke: var(--accent-mark)"/>
+              <line x1="160" y1="142" x2="208" y2="142" marker-end="url(#ar)"/>
+              <line x1="350" y1="142" x2="398" y2="142" marker-end="url(#ar)"/>
+              <polyline points="540,130 556,130 556,61 572,61" marker-end="url(#ar)" style="stroke: var(--warn)"/>
+              <polyline points="540,154 556,154 556,223 572,223" marker-end="url(#ar)" style="stroke: var(--accent-mark)"/>
+              <line x1="664" y1="262" x2="664" y2="294" marker-end="url(#ar)" style="stroke: var(--accent-mark)"/>
+              <polyline points="85,174 85,321 542,321" marker-end="url(#ar)" stroke-dasharray="5 4"/>
+            </g>
+            <g fill="currentColor" font-size="12.5" text-anchor="middle">
+              <text x="85" y="137" font-weight="600">noisy token x_t</text>
+              <text x="85" y="155">512 values</text>
+              <text x="280" y="137" font-weight="600">Linear 512 → 256</text>
+              <text x="280" y="155">sees ~50% of the noise</text>
+              <text x="470" y="137" font-weight="600">transformer</text>
+              <text x="470" y="155">width 256</text>
+              <text x="664" y="46" font-weight="600" style="fill: var(--warn)">predict velocity</text>
+              <text x="664" y="64">needs all 512 noise values:</text>
+              <text x="664" y="82">half are a guess → static</text>
+              <text x="664" y="208" font-weight="600" style="fill: var(--accent)">predict the clean frame</text>
+              <text x="664" y="226">tiles and sprites, readable</text>
+              <text x="664" y="244">from a 256-dim view</text>
+              <text x="649" y="326" font-family="IBM Plex Mono, monospace">v = (x̂1 − x_t) / (1 − t)</text>
+              <text x="320" y="312">x_t itself: every noise value, untouched by the network</text>
+            </g>
+          </svg>
+        </div>
+        <figcaption>Why the same model works for dino and fails here. Dino's 128-value tokens fit inside a 256-wide model, so the input layer sees all of the noise. Here it sees half, and asking for velocity asks for the half it can't see.</figcaption>
+      </figure>
+      <p>In the engine-scored test below, the first run scrolled the right way on 82% of frames, so it had learned to follow the keys. But it drew the explorer exactly right on 0% of frames, because there was always static on it.</p>
+    </section>
+
+    <!-- 05 Predict the frame -->
+    <section id="predict">
+      <span class="eyebrow">05 · Predict the clean frame</span>
+      <h2>Ask for the image, compute the noise</h2>
+      <p class="lead">With <code>predict="data"</code> the network outputs its guess of the clean tubelet, and the model turns it into velocity before anything else sees it.</p>
+      <figure>
+        <div class="formula">v = (x̂1 − x_t) / max(1 − t, 0.05)</div>
+        <figcaption>x̂1 is the network's guess of the clean tubelet. x_t is the model's own noisy input, all 512 values of it, so the noise reaches the velocity directly without passing through the 256-wide bottleneck.</figcaption>
+      </figure>
+      <p>A clean tubelet is easy to read through a narrow view: it is one of a small number of real patterns (grass, water, a tree, part of the explorer). Noise is not. The loss, the samplers, the KV cache and the browser export all still receive velocity, so nothing else changed. It's the same argument Li &amp; He make in <i>Back to Basics</i> (2025) for diffusion transformers on wide pixel patches.</p>
+      <p>A quick check on the laptop, same small model, same batches, before renting a GPU:</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th></th><th class="v">Velocity</th><th class="v">Clean frame</th></tr></thead>
+          <tbody>
+            <tr><td>Next-frame pixels right (copying the last frame scores 0.850)</td><td class="v bad">0.414</td><td class="v good">0.849</td></tr>
+            <tr><td>Isolated noise pixels (real frames: 0.048)</td><td class="v bad">0.456</td><td class="v good">0.039</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="note"><span class="label">CAVEAT</span><p>The two runs can't be compared on validation loss. Dividing by 1 − t weights the least noisy validation level (t = 0.9375) by about 256 times, so it dominates the average. The second run ends at 0.154 against dino's ~0.016, and that says nothing about which is better. Compare these models by scoring their rollouts against the engine.</p></div>
+      <p>Dino keeps predicting velocity: its tokens are narrower than the model, so the problem never arises. The rule is simply: if a token has more values than the model is wide, predict the clean frame.</p>
+    </section>
+
+    <!-- 06 Scores -->
+    <section id="scores">
+      <span class="eyebrow">06 · Against the engine</span>
+      <h2>Every key has one true future</h2>
+      <p class="lead">The map is deterministic, so from any game state a sequence of keys has exactly one correct outcome. We score the model against it frame by frame.</p>
+      <p>The test uses 24 real starting points, made like the training clips: a new map, partly explored, then 8 frames of the Explorer. From each one, the model (4 sampling steps, the KV cache) and the engine both run 32 frames with the same random held keys.</p>
+      <figure>
+        <div class="screen dark">
+          <div class="screen-label">ENGINE (LEFT) · MODEL (RIGHT) · SAME KEYS</div>
+          <img src="img/eval.gif" alt="Three pairs of clips side by side: the real game on the left and the model on the right, given the same keys; they scroll together and differ mainly in newly revealed terrain." width="388" height="434" style="width: 100%; max-width: 582px;">
+        </div>
+        <figcaption>Each row starts from the same 8 real frames (grey on the key tape), then both sides get the same keys. Where they differ, it is usually ground that has just scrolled into view, which the model has to make up.</figcaption>
+      </figure>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Against the engine, 24 prompts × 32 frames</th><th class="v">First run (velocity)</th><th class="v">Second run (clean frame)</th></tr></thead>
+          <tbody>
+            <tr><td>View scrolled the right way (2 px a frame, or not at all)</td><td class="v">82%</td><td class="v good">95.4%</td></tr>
+            <tr><td>Explorer sprite exactly right, including facing</td><td class="v bad">0%</td><td class="v good">88.0%</td></tr>
+            <tr><td>View pixels of ground the prompt showed</td><td class="v">62.6%</td><td class="v good">97.4%</td></tr>
+            <tr><td>View pixels of ground scrolled in since</td><td class="v">53.0%</td><td class="v good">82.1%</td></tr>
+            <tr><td>Minimap pixels</td><td class="v">54.3%</td><td class="v good">98.0%</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The split between ground it has seen and ground that just arrived is the useful part. Ground it has seen, the model redraws almost perfectly as the view moves. New ground it can only guess from the minimap's one pixel per tile. That is 82% right: the minimap gets it to the right kind of terrain, but not the exact trees and flowers.</p>
+    </section>
+
+    <!-- 07 Drift -->
+    <section id="drift">
+      <span class="eyebrow">07 · Ten seconds</span>
+      <h2>The frames hold; the world wanders</h2>
+      <p class="lead">Rolled out for 300 frames (10 seconds at 30 fps) from 8 prompts, the frames stay clean the whole way: sprites, water edges, trees, minimap and tally intact. What changes is which world it is.</p>
+      <figure>
+        <div class="screen dark">
+          <div class="screen-label">ENGINE (LEFT) · MODEL (RIGHT) · 300 FRAMES</div>
+          <img src="img/long.gif" alt="Two pairs of 10-second clips: the engine on the left and the model on the right, with the same keys. They start identical and gradually show different terrain, both staying clean." width="388" height="288" style="width: 100%; max-width: 582px;" loading="lazy">
+        </div>
+        <figcaption>Same keys on both sides for 10 seconds. The model's terrain gradually departs from the engine's while staying a plausible world.</figcaption>
+      </figure>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Against the engine, per 2-second window</th><th class="v">0–2 s</th><th class="v">2–4 s</th><th class="v">4–6 s</th><th class="v">6–8 s</th><th class="v">8–10 s</th></tr></thead>
+          <tbody>
+            <tr><td>View scrolled the right way</td><td class="v">90%</td><td class="v">84%</td><td class="v">72%</td><td class="v">80%</td><td class="v">69%</td></tr>
+            <tr><td>Explorer sprite exactly right</td><td class="v">81%</td><td class="v">52%</td><td class="v">37%</td><td class="v">55%</td><td class="v">34%</td></tr>
+            <tr><td>Minimap pixels</td><td class="v">96%</td><td class="v">92%</td><td class="v">87%</td><td class="v">85%</td><td class="v">83%</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Read the later columns with care. Once the model's terrain differs from the engine's, a tree in one world can be open grass in the other. Walking into it, the engine's explorer stops and turns while the model's walks on, and both are right for their own world. So falling scroll and sprite scores here are not, by themselves, evidence that the model stops following keys. Measuring that properly means judging each frame against the model's own terrain, which hasn't been done yet.</p>
+    </section>
+
+    <!-- 08 Browser -->
+    <section id="browser">
+      <span class="eyebrow">08 · In the browser</span>
+      <h2>The dino page, with a palette</h2>
+      <p class="lead">The export and the page loop are the ones built for dino. The model runs in ONNX Runtime Web on WebGPU, keeps its KV cache on the GPU, and reads back only finished frames.</p>
+      <ul>
+        <li><b>Exact.</b> The page's loop, run in Python against the real model, gives exactly the frames the PyTorch stream gives: 36 of 36 blocks. WebGPU and the CPU fallback both draw clean frames.</li>
+        <li><b>Fast enough.</b> On an M-series Mac, a 2-frame block takes 64–72 ms on WebGPU, about 30 fps. On the CPU it takes 426 ms, about 5 fps. The model file is 30 MB of float16 weights.</li>
+        <li><b>Not bit-exact in float16, unlike dino.</b> 32 of 36 blocks match float32 exactly. The rest are off by 1–2 pixels out of 12,288, and the differences don't compound. Dividing by 1 − t (up to 20 times) amplifies rounding that dino's velocity hides.</li>
+        <li><b>Controls.</b> Arrows or WASD walk; the newest key held wins. N starts on a new map, since there is no game over.</li>
+      </ul>
+      <p><a href="../explore/">Play it →</a></p>
+    </section>
+
+    <!-- 09 Lessons -->
+    <section id="lessons">
+      <span class="eyebrow">09 · Lessons</span>
+      <h2>What I'd do the same way next time</h2>
+      <div class="grid-2">
+        <div class="note lesson"><span class="label">CHECK THE TOKEN WIDTH</span><p>Before training, compare the values per token with the model width. If the token is wider, predict the clean frame. It costs nothing to check: measure how much noise variance falls inside the input layer's view.</p></div>
+        <div class="note lesson"><span class="label">LOOK AT THE SAMPLES</span><p>The first run's loss curve looked like a normal one that had flattened. The samples showed static at once. A loss that stays high at almost no noise is the number that gives it away.</p></div>
+        <div class="note lesson"><span class="label">SCORE AGAINST THE ENGINE</span><p>Losses across prediction targets aren't comparable. A deterministic engine gives a true answer for every key, and splitting the score by what the model could know (seen against new ground) says where it fails.</p></div>
+        <div class="note lesson"><span class="label">DESIGN THE FRAME</span><p>Keep everything the model needs on screen in a form it can read: a minimap for memory, pixels instead of digits, random keys from the start.</p></div>
+      </div>
+    </section>
+
+    <!-- 10 Next -->
+    <section id="next">
+      <span class="eyebrow">10 · What next</span>
+      <h2>Open threads</h2>
+      <div class="grid-2">
+        <div class="note"><span class="label">COMING BACK</span><p>Walk away and come back: does the model redraw the same ground? The minimap keeps one pixel per tile, and the view needs the full 8 × 8 tile. This is the test the game was built for, and it hasn't been run.</p></div>
+        <div class="note"><span class="label">TREASURE STAYS GONE</span><p>Collect a diamond, walk off, walk back. The engine never redraws it. Whether the model remembers is untested.</p></div>
+        <div class="note"><span class="label">KEYS OVER LONG RUNS</span><p>Judge each frame of a long rollout against the model's own terrain, to separate ignoring the keys from living in a different world.</p></div>
+        <div class="note"><span class="label">SELF FORCING</span><p>Train on the model's own rollouts so it learns to recover from its own small mistakes, the drift above.</p></div>
+      </div>
+    </section>
+
+    <!-- Appendix -->
+    <section id="appendix">
+      <span class="eyebrow">A · Runs &amp; commands</span>
+      <h2>Runs, costs and how to play</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Run</th><th>What</th><th class="v">Steps</th><th class="v">Result</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">explore-dit256x12-causal</td><td>Causal, 5 keys, clean prefix, half random keys; predicts velocity</td><td class="v">30,000</td><td class="v">static · sprite right 0%</td></tr>
+            <tr><td class="mono">explore-dit256x12-causal-x</td><td>The same, predicting the clean frame</td><td class="v">30,000</td><td class="v">~1.8 h, ~$4 · scroll 95%, sprite 88%</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Both trained from scratch on a Modal A100 at batch 64, lr 1e-3 with warmup-stable-decay, compiled, about 290 clips a second with 4 data workers. To train, score and play:</p>
+      <div class="table-wrap"><table><tbody>
+        <tr><td class="mono">modal run --detach modal_app.py --run explore-x --game explore --gpu A100-40GB --cpu 6 --num-workers 4 --dim 256 --depth 12 --heads 4 --causal --actions 5 --context-prob 0.5 --random-keys 0.5 --steps 30000 --compile</td></tr>
+        <tr><td class="mono">python -m tiny_world_model.explore_eval CKPT --gif out.gif</td></tr>
+        <tr><td class="mono">python -m tiny_world_model.play CKPT</td></tr>
+        <tr><td class="mono">python -m games.explore.play</td></tr>
+      </tbody></table></div>
+      <p><code>--game explore</code> sets the frame shape, the 4 colour planes and <code>predict="data"</code>. The details with every measurement are in <code>CLAUDE.md</code>, under “The explorer”.</p>
+    </section>
+
+    <footer>Notes from one working session on tiny-world-model, 29 Nov 2026. All numbers are from runs and tests in that session. <a href="../session-notes/">The dino notes</a> cover everything this builds on.</footer>
+  </main>
+</div>
+
+<script>
+(() => {
+  /* The real 8 x 8 explorer sprite, facing down, from games/explore/tiles.py */
+  const SPRITE = ["..aaaa..", ".aaaaaa.", ".505505.", ".555555.", ".dddddd.", "5dddddd5", ".111111.", ".11..11."];
+  const PALETTE = ["#10121c", "#1f2a4a", "#2454a0", "#3f86d4", "#a5d6f0", "#e3c98b", "#b89a5c", "#56a03e",
+    "#3c7a2c", "#22552a", "#6b4426", "#8a8d93", "#c4c7cc", "#d04a3c", "#f2d14a", "#f4f4f0"];
+  const g = document.getElementById("explorer").getContext("2d");
+  SPRITE.forEach((row, y) => [...row].forEach((ch, x) => {
+    if (ch !== ".") { g.fillStyle = PALETTE[parseInt(ch, 16)]; g.fillRect(x, y, 1, 1); }
+  }));
+
+  /* Velocity vs clean-frame samples */
+  const img = document.getElementById("static-img"), cap = document.getElementById("static-cap");
+  const buttons = [...document.querySelectorAll("#static .toggle button")];
+  buttons.forEach((b) => b.addEventListener("click", () => {
+    buttons.forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+    img.src = b.dataset.src; cap.textContent = b.dataset.cap;
+  }));
+
+  /* Chapter rail: highlight the chapter in view */
+  const links = [...document.querySelectorAll('#rail a[href^="#"]')];
+  const sections = links.map((a) => document.querySelector(a.getAttribute("href")));
+  function spy() {
+    const y = window.scrollY + window.innerHeight * 0.25;
+    let current = 0;
+    sections.forEach((s, i) => { if (s && s.offsetTop <= y) current = i; });
+    links.forEach((a, i) => a.classList.toggle("active", i === current));
+  }
+  window.addEventListener("scroll", spy, { passive: true });
+  spy();
+})();
+</script>
+</body>
+</html>
