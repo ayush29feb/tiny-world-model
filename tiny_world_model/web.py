@@ -1,0 +1,287 @@
+"""Export the playable model for the browser, and a reference of how the browser runs it.
+
+    python -m tiny_world_model.web [WEIGHTS] docs/play/model    # default: released weights
+
+writes, for ONNX Runtime Web:
+
+- `model.onnx`: one Euler step of one tubelet-frame (96 tokens) against a fixed-size
+  KV cache. Inputs: the noisy tokens `x`, flow time `t`, step size `dt`, the two
+  frames' keys, this tubelet-frame's RoPE `cos`/`sin`, the cache `past_k`/`past_v`
+  and an additive `bias` that hides cache slots not yet filled. Outputs: `x_next`
+  (x + dt * velocity), `x_sign` (x_next thresholded to +-1: the finished frames
+  after the last step) and this tubelet-frame's own `new_k`/`new_v`. Doing the
+  update in the graph keeps x on the GPU between steps; reading the velocity back
+  to JavaScript each step cost a round trip per step (75 ms a block, not 66).
+- `roll.onnx`: no weights; drops the oldest tubelet-frame from the cache and appends
+  the new one. With both graphs' tensors left on the GPU, the 35 MB cache never
+  crosses to JavaScript -- only the finished frames do.
+- `meta.json`: the shapes and constants the page needs, and which pixels the GAME
+  OVER message lights (the page reads crashes off the frames, like
+  `measure.shows_game_over`).
+- `prompts.bin` / `prompts.json`: real starting points -- 8 frames of a bot's game
+  with clear ground ahead, packed 8 pixels to a byte -- and the keys between them.
+
+The weights are stored as float16 and cast to float32 when the session loads (ONNX
+Runtime folds the casts away), so the download is half the size and the arithmetic
+is unchanged: these weights came from the float16 release in the first place.
+
+Why a fixed-size cache: WebGPU wants static shapes, and the cache in `flow.Stream`
+grows from empty to 15 tubelet-frames. Here it is always 15 slots wide; slots that
+are not filled yet get -1e9 in `bias`, so softmax gives them no weight. Filled slots
+are always the last ones, because the roll shifts everything left.
+
+`OnnxStream` is the play loop written the way the page runs it -- the spec for the
+JavaScript -- and the tests check it gives exactly the frames `flow.Stream` gives.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+from tiny_world_model.dit import DiT, apply_rope, gate, modulate, rope_axis_dims, rope_tables
+from tiny_world_model.flow import sampling_times
+from tiny_world_model.tokenizer import patchify, to_bool, to_signed, unpatchify
+
+HIDDEN = -1e9  # bias for cache slots that hold nothing yet
+
+
+class BlockGraph(nn.Module):
+    """`DiT.forward_block` against a fixed-size cache, in a form ONNX can take."""
+
+    def __init__(self, model: DiT) -> None:
+        super().__init__()
+        c = model.config
+        if not (c.causal and c.actions) or c.attention != "full" or c.positions != "rope":
+            raise ValueError("the browser needs a block-causal, action-conditioned, full-"
+                             "attention model with RoPE positions")
+        self.model = model
+
+    def forward(self, x, t, dt, frame_actions, cos, sin, past_k, past_v, bias):
+        m, c = self.model, self.model.config
+        heads, head_dim = c.heads, c.dim // c.heads
+        h = m.embed(x) + m.action_embed(frame_actions).sum(dim=1, keepdim=True)
+        cond = m.time(t)[:, None]
+        n = x.shape[1]
+        # The new tokens always count. (1, S), not (S,): the exporter's attention wants 2-D.
+        mask = torch.cat([bias, torch.zeros(n, dtype=bias.dtype)])[None]
+        new_k, new_v = [], []
+        for i, blk in enumerate(m.blocks):
+            shift1, scale1, gate1, shift2, scale2, gate2 = blk.modulation(cond).chunk(6, dim=-1)
+            hh = modulate(blk.norm1(h), shift1, scale1)
+            q, k, v = blk.qkv(hh).reshape(1, n, 3, heads, head_dim).permute(2, 0, 3, 1, 4)
+            q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
+            keys = torch.cat([past_k[i], k], dim=2)
+            values = torch.cat([past_v[i], v], dim=2)
+            out = F.scaled_dot_product_attention(q, keys, values, attn_mask=mask)
+            h = h + gate(gate1, blk.proj(out.transpose(1, 2).reshape(1, n, c.dim)))
+            h = h + gate(gate2, blk.mlp(modulate(blk.norm2(h), shift2, scale2)))
+            new_k.append(k)
+            new_v.append(v)
+        shift, scale = m.final_modulation(cond).chunk(2, dim=-1)
+        velocity = m.out(modulate(m.final_norm(h), shift, scale))
+        x_next = x + dt * velocity
+        x_sign = torch.where(x_next > 0, 1.0, -1.0)
+        return x_next, x_sign, torch.stack(new_k), torch.stack(new_v)
+
+
+class RollGraph(nn.Module):
+    """Drop the oldest tubelet-frame's keys and values, append the newest."""
+
+    def __init__(self, tokens: int) -> None:
+        super().__init__()
+        self.tokens = tokens
+
+    def forward(self, past_k, past_v, new_k, new_v):
+        n = self.tokens
+        return (torch.cat([past_k[:, :, :, n:], new_k], dim=3),
+                torch.cat([past_v[:, :, :, n:], new_v], dim=3))
+
+
+def shapes(model: DiT) -> dict:
+    c = model.config
+    gt, gh, gw = c.grid
+    hw = gh * gw
+    head_dim = c.dim // c.heads
+    return {
+        "frames_per_block": c.patching.patch_t, "height": c.height, "width": c.width,
+        "patch": [c.patching.patch_t, c.patching.patch_h, c.patching.patch_w],
+        "grid": [gt, gh, gw], "tokens": hw, "patch_dim": c.patching.patch_dim,
+        "layers": c.depth, "heads": c.heads, "head_dim": head_dim,
+        "cache_blocks": gt - 1, "cache_tokens": (gt - 1) * hw,
+        "null_action": c.actions, "rope_theta": c.rope_theta,
+        "rope_axis_dims": list(rope_axis_dims(head_dim, 3)),
+    }
+
+
+def example_inputs(model: DiT) -> tuple:
+    s = shapes(model)
+    cache = (s["layers"], 1, s["heads"], s["cache_tokens"], s["head_dim"])
+    grid = (1, s["grid"][1], s["grid"][2])
+    cos, sin = rope_tables(grid, s["head_dim"], s["rope_theta"], offset=3)
+    return (
+        torch.randn(1, s["tokens"], s["patch_dim"]), torch.tensor([0.5]), torch.tensor([0.25]),
+        torch.tensor([[0, 1]]), cos, sin, torch.randn(cache), torch.randn(cache),
+        torch.zeros(s["cache_tokens"]),
+    )
+
+
+def halve_initializers(path: Path) -> None:
+    """Store float32 weights as float16, each followed by a Cast back to float32."""
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper
+
+    m = onnx.load(path)
+    casts, kept = [], []
+    for init in m.graph.initializer:
+        if init.data_type == TensorProto.FLOAT and np.prod(init.dims) >= 1024:
+            half = numpy_helper.from_array(numpy_helper.to_array(init).astype(np.float16),
+                                           init.name + "__f16")
+            kept.append(half)
+            casts.append(helper.make_node("Cast", [half.name], [init.name], to=TensorProto.FLOAT))
+        else:
+            kept.append(init)
+    del m.graph.initializer[:]
+    m.graph.initializer.extend(kept)
+    nodes = list(m.graph.node)
+    del m.graph.node[:]
+    m.graph.node.extend(casts + nodes)
+    onnx.save(m, path)
+
+
+def export_prompts(out: Path, count: int = 48, seed: int = 0) -> None:
+    """Real starts for the page: frames packed 8 pixels to a byte, keys in JSON."""
+    from tiny_world_model.play import CLEAR_RUNWAY, Prompts
+
+    prompts = Prompts(np.random.default_rng(seed))
+    frames, actions = zip(*(prompts.next(CLEAR_RUNWAY) for _ in range(count)), strict=True)
+    np.packbits(np.stack(frames), axis=-1).tofile(out / "prompts.bin")
+    (out / "prompts.json").write_text(json.dumps({
+        "count": count, "frames": frames[0].shape[0], "bytes_per_row": frames[0].shape[-1] // 8,
+        "actions": [a.tolist() for a in actions],
+    }))
+
+
+def game_over_pixels(height: int, width: int) -> list[int]:
+    from games.dino.game import DinoConfig, draw_game_over
+
+    frame = np.zeros((height, width), dtype=bool)
+    draw_game_over(frame, DinoConfig())
+    return np.flatnonzero(frame).tolist()
+
+
+def export(model: DiT, out_dir: str | Path) -> Path:
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    model = model.float().eval()
+    s = shapes(model)
+    names = ["x", "t", "dt", "frame_actions", "cos", "sin", "past_k", "past_v", "bias"]
+    with torch.no_grad():
+        torch.onnx.export(BlockGraph(model), example_inputs(model), out / "model.onnx",
+                          input_names=names, output_names=["x_next", "x_sign", "new_k", "new_v"],
+                          dynamo=True, external_data=False)
+        cache = (s["layers"], 1, s["heads"], s["cache_tokens"], s["head_dim"])
+        new = (s["layers"], 1, s["heads"], s["tokens"], s["head_dim"])
+        empty = (torch.zeros(cache), torch.zeros(cache), torch.zeros(new), torch.zeros(new))
+        torch.onnx.export(RollGraph(s["tokens"]), empty, out / "roll.onnx",
+                          input_names=["past_k", "past_v", "new_k", "new_v"],
+                          output_names=["next_k", "next_v"], dynamo=True, external_data=False)
+    halve_initializers(out / "model.onnx")
+    s["game_over_pixels"] = game_over_pixels(s["height"], s["width"])
+    (out / "meta.json").write_text(json.dumps(s))
+    export_prompts(out)
+    return out
+
+
+class OnnxStream:
+    """`flow.Stream`, the way the browser runs it: fixed cache, roll graph, mask.
+
+    Written to be ported line for line: positions count up from 0, RoPE tables are
+    built per tubelet-frame from its position, the cache starts all hidden and the
+    `filled` slots at its end are revealed as tubelet-frames are committed.
+    """
+
+    def __init__(self, model_path, roll_path, meta: dict, prompt_frames: np.ndarray,
+                 prompt_actions: np.ndarray, steps: int = 4, shift: float = 3.0, seed: int = 0):
+        import onnxruntime as ort
+
+        self.model = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
+        self.roll = ort.InferenceSession(str(roll_path), providers=["CPUExecutionProvider"])
+        self.s = meta
+        cache = (meta["layers"], 1, meta["heads"], meta["cache_tokens"], meta["head_dim"])
+        self.past_k = np.zeros(cache, np.float32)
+        self.past_v = np.zeros(cache, np.float32)
+        self.filled = 0  # cache tokens holding real keys and values
+        self.position = 0
+        self.times = sampling_times(steps, shift).numpy().astype(np.float32)
+        self.rng = np.random.default_rng(seed)
+        frames = torch.from_numpy(prompt_frames)[None]
+        tokens = patchify(to_signed(frames)).numpy().astype(np.float32)
+        null = meta["null_action"]
+        per_frame = np.concatenate([[null], prompt_actions]).astype(np.int64)
+        pt, hw = meta["frames_per_block"], meta["tokens"]
+        for j in range(prompt_frames.shape[0] // pt):
+            self._commit(tokens[:, j * hw : (j + 1) * hw], per_frame[None, j * pt : (j + 1) * pt])
+
+    def _rope(self):
+        s = self.s
+        cos, sin = rope_tables((1, s["grid"][1], s["grid"][2]), s["head_dim"], s["rope_theta"],
+                               offset=self.position)
+        return cos.numpy(), sin.numpy()
+
+    def _bias(self):
+        b = np.full(self.s["cache_tokens"], HIDDEN, np.float32)
+        if self.filled:
+            b[-self.filled :] = 0
+        return b
+
+    def _run(self, x, t, dt, frame_actions):
+        cos, sin = self._rope()
+        return self.model.run(None, {
+            "x": x, "t": np.array([t], np.float32), "dt": np.array([dt], np.float32),
+            "frame_actions": frame_actions,
+            "cos": cos, "sin": sin, "past_k": self.past_k, "past_v": self.past_v,
+            "bias": self._bias(),
+        })
+
+    def _commit(self, clean, frame_actions):
+        _, _, new_k, new_v = self._run(clean, 1.0, 0.0, frame_actions)
+        self.past_k, self.past_v = self.roll.run(
+            None, {"past_k": self.past_k, "past_v": self.past_v, "new_k": new_k, "new_v": new_v})
+        self.filled = min(self.filled + self.s["tokens"], self.s["cache_tokens"])
+        self.position += 1
+
+    def step(self, keys, noise=None) -> np.ndarray:
+        """keys: the two frames' actions. noise: (1, 96, 128) or None for the stream's own."""
+        frame_actions = np.asarray(keys, np.int64).reshape(1, -1)
+        x = noise if noise is not None else self.rng.standard_normal(
+            (1, self.s["tokens"], self.s["patch_dim"])).astype(np.float32)
+        for t, t_next in zip(self.times[:-1], self.times[1:], strict=True):
+            x, x_sign, _, _ = self._run(x, float(t), float(t_next - t), frame_actions)
+        self._commit(x_sign, frame_actions)
+        x = x_sign
+        s = self.s
+        frames = unpatchify(torch.from_numpy(x), s["frames_per_block"], s["height"], s["width"])
+        return to_bool(frames).numpy()[0]
+
+
+def main() -> None:
+    from tiny_world_model.play import load
+
+    parser = argparse.ArgumentParser(description="Export the model for the browser.")
+    parser.add_argument("weights", nargs="?", default=None, help="default: the released weights")
+    parser.add_argument("out", nargs="?", default="docs/play/model")
+    args = parser.parse_args()
+    out = export(load(args.weights, "cpu"), args.out)
+    for f in sorted(out.iterdir()):
+        print(f"{f}: {f.stat().st_size / 1e6:.1f} MB")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,68 @@
+"""The browser export: ONNX graphs, and the play loop the page runs on them."""
+
+import json
+
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("onnxruntime")
+pytest.importorskip("onnxscript")
+
+from games.dino import Action  # noqa: E402
+from games.dino.measure import altitude_trace, shows_game_over  # noqa: E402
+from tiny_world_model.dit import DiT, DiTConfig  # noqa: E402
+from tiny_world_model.flow import Stream  # noqa: E402
+from tiny_world_model.web import OnnxStream, export  # noqa: E402
+
+CONFIG = DiTConfig(frames=8, dim=32, depth=2, heads=2, causal=True, actions=len(Action))
+
+
+@pytest.fixture(scope="module")
+def exported(tmp_path_factory):
+    """A small playable model with float16-exact weights, like the released ones, so
+    storing them as float16 in the ONNX file changes nothing."""
+    torch.manual_seed(0)
+    model = DiT(CONFIG)
+    torch.nn.init.normal_(model.out.weight, std=0.1)
+    for block in model.blocks:
+        torch.nn.init.normal_(block.modulation[-1].weight, std=0.1)
+    model.load_state_dict({k: v.half().float() for k, v in model.state_dict().items()})
+    out = export(model.eval(), tmp_path_factory.mktemp("web"))
+    return model, out, json.loads((out / "meta.json").read_text())
+
+
+def prompt(out, i):
+    p = json.loads((out / "prompts.json").read_text())
+    bits = np.fromfile(out / "prompts.bin", np.uint8).reshape(p["count"], p["frames"], 48, -1)
+    return np.unpackbits(bits, axis=-1).astype(bool)[i], np.array(p["actions"][i])
+
+
+def test_the_browser_loop_gives_exactly_the_frames_stream_gives(exported):
+    """OnnxStream is the spec the page's JavaScript follows: fixed-size cache, roll
+    graph, hidden slots, RoPE tables per position. It has to match flow.Stream."""
+    model, out, meta = exported
+    frames, actions = prompt(out, 0)
+    frames = frames[:4]  # 2 tubelet-frames of prompt for this 4-tubelet-frame model
+    reference = Stream(model, torch.from_numpy(frames)[None], torch.from_numpy(actions[:3])[None],
+                       steps=3, generator=torch.Generator().manual_seed(0))
+    browser = OnnxStream(out / "model.onnx", out / "roll.onnx", meta, frames, actions[:3], steps=3)
+    noise = torch.Generator().manual_seed(0)  # what Stream draws, once per tubelet-frame
+    for b in range(7):  # well past the window: the roll has to slide it correctly
+        keys = [Action.JUMP] * 2 if b == 1 else [Action.NOOP] * 2
+        want = reference.step(torch.tensor([keys])).numpy()[0]
+        got = browser.step(keys, noise=torch.randn(1, 96, 128, generator=noise).numpy())
+        assert np.array_equal(got, want), f"tubelet-frame {b} differs"
+
+
+def test_the_export_ships_what_the_page_needs(exported):
+    _, out, meta = exported
+    assert {f.name for f in out.iterdir()} == {
+        "model.onnx", "roll.onnx", "meta.json", "prompts.json", "prompts.bin"}
+    assert meta["cache_tokens"] == (CONFIG.grid[0] - 1) * meta["tokens"]
+    frames, actions = prompt(out, 5)
+    assert frames.shape == (8, 48, 128) and actions.shape == (7,)
+    assert (altitude_trace(frames) == 0).all()  # every prompt starts on the ground
+    over = np.zeros(48 * 128, bool)
+    over[meta["game_over_pixels"]] = True
+    assert shows_game_over(over.reshape(48, 128)) and not shows_game_over(frames[-1])

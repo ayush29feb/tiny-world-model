@@ -111,7 +111,8 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
     </div>
     <p class="tagline">Tiny pixel games whose frames are binary bitmaps, and diffusion models that learn to play them: dreaming clips first, then following your keys in real time.</p>
     <div class="links">
-      <a class="primary" href="session-notes/">Latest notes</a>
+      <a class="primary" href="play/">Play in your browser</a>
+      <a href="session-notes/">Latest notes</a>
       <a href="https://github.com/ayush29feb/tiny-world-model">Code on GitHub</a>
       <a href="#try">Try it</a>
     </div>
@@ -122,7 +123,7 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
     <div class="now">
       <div class="now-text">
         <h2>A dino game you can play inside the model</h2>
-        <p>The current model is a 14.5M-parameter diffusion transformer with block-causal attention, conditioned on the key pressed each frame. It generates the game two frames at a time from 8 real frames of a bot's play, fast enough to play on a laptop.</p>
+        <p>The current model is a 14.5M-parameter diffusion transformer with block-causal attention, conditioned on the key pressed each frame. It generates the game two frames at a time from 8 real frames of a bot's play, fast enough to <a href="play/">play in your browser</a>, on your own GPU.</p>
         <div class="stats">
           <div class="stat"><b>24/24</b><span>jumps lift off on the exact frame the real game would</span></div>
           <div class="stat"><b>10/12</b><span>crashes drawn when NOOP is held into a rock (was 0)</span></div>
@@ -144,7 +145,14 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       <li>
         <time datetime="2026-11-29">29 Nov 2026</time>
         <div>
-          <h3>Playable in real time<span class="latest">LATEST</span></h3>
+          <h3>Playable in the browser<span class="latest">LATEST</span></h3>
+          <p>The model exported to ONNX runs on the visitor's GPU through WebGPU: 65 ms per 2-frame block, 29 fps on an M-series Mac in Chromium, about 110 ms from a key to the screen. The KV cache never leaves the GPU. Weights are also on a <a href="https://github.com/ayush29feb/tiny-world-model/releases/tag/dino-v1">GitHub release</a> for the Python version. <a href="play/">Play it</a></p>
+        </div>
+      </li>
+      <li>
+        <time datetime="2026-11-29">29 Nov 2026</time>
+        <div>
+          <h3>Playable in real time</h3>
           <p>A KV cache and sliding window cut a 2-frame block from ~860 ms to ~50 ms, and 4 sampling steps turned out to be enough. Random-key training data broke the bot confound: holding NOOP into a rock now crashes. A pygame window plays the model at 30 fps. <a href="session-notes/#realtime">Notes, chapters 5–7</a></p>
         </div>
       </li>
@@ -195,6 +203,7 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
   <section id="try">
     <span class="eyebrow">Try it</span>
     <h2>Run it yourself</h2>
+    <p>The quickest way is the <a href="play/">browser version</a>: nothing to install, 30 MB to download, and it needs WebGPU (recent Chrome or Edge; without it the model runs on the CPU at a few frames a second). To run it in Python:</p>
     <pre><span class="c"># set up</span>
 git clone https://github.com/ayush29feb/tiny-world-model
 cd tiny-world-model

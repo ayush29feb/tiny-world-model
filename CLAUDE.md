@@ -36,11 +36,13 @@ tiny_world_model/  the model (all torch)
   notebook.py      LiveMonitor: live loss plot + generated clips in Colab/Jupyter
   play.py          play the model in a window, or record long rollouts with a key bar
   weights.py       export playable weights; fetch the released ones (pinned SHA-256)
+  web.py           export to ONNX for the browser; OnnxStream, the page's loop in Python
 notebooks/
   train_dino_dit.ipynb   Colab: clone, install, train with live display
 docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-world-model
   index.html       landing page: where things stand, a dated progress log, notes
   session-notes/   learning notes on the action-conditioning work
+  play/            the model in the browser (index.html) and its ONNX files (model/)
 modal_app.py       submit a training run to a GPU on Modal (the other way to train)
 tests/             engine, data, model and training tests; no pygame needed
 ```
@@ -443,6 +445,37 @@ which handicaps the causal one; a from-scratch causal run has not been measured.
   URL and hash. Never replace a file under an existing tag: the pinned hash would
   refuse it, which is the point. A page can't fetch release files cross-origin, so
   the browser version, if built, must serve weights from `docs/` instead.
+
+### In the browser (`docs/play/`, `web.py`)
+
+`python -m tiny_world_model.web [WEIGHTS] docs/play/model` exports what the page loads
+(default: the released weights): `model.onnx` (30 MB), `roll.onnx`, `meta.json`, and 48
+real 8-frame prompts with clear ground ahead (`prompts.bin`, packed bits). The page runs
+ONNX Runtime Web on WebGPU, falling back to the CPU (`?backend=wasm` forces it,
+`?steps=N` sets sampling steps; default 4).
+
+- **The cache never leaves the GPU.** WebGPU wants static shapes, so the cache is
+  always 15 tubelet-frames wide and `bias` (-1e9) hides slots not filled yet; filled
+  slots are always the last ones. `model.onnx` does one Euler step and returns the
+  next x, its +-1 threshold, and the new keys and values; `roll.onnx` (no weights)
+  drops the oldest tubelet-frame and appends the newest. Outputs stay on the GPU
+  (`preferredOutputLocation: "gpu-buffer"`) and feed the next call; only the finished
+  frames are read back, once per block. Reading the velocity back every step instead
+  cost 75 ms a block against 70.
+- **Weights are stored as float16 and cast back on load** (`halve_initializers`): the
+  file is 30 MB instead of 59, and exact, since the weights came from the float16
+  release.
+- **`OnnxStream` is the spec for the JavaScript** and gives exactly `Stream`'s frames
+  (72/72 tubelet-frames on the real model, and in `test_web.py`).
+- **Check the runtime against the CPU before trusting it.** ONNX Runtime Web 1.22.0
+  computed this graph wrong on WebGPU: the new keys off by up to 17 against its own
+  CPU backend, and the page drew pure noise. 1.31.1 agrees to ~1e-3 and is what the
+  page loads. After changing versions, compare one pass on `webgpu` and `wasm`, and
+  look at the frames.
+- **Measured** in the app's Chromium on an M-series Mac: 65 ms per 2-frame block on
+  WebGPU (29 fps); 410 ms on the CPU (about 5 fps). Tap to the dino 4 px up: median
+  100-112 ms. The page adapts its frame rate to the machine, up to 30 fps. 3 sampling
+  steps behave exactly like 4 and 20 on the crash test, if a slower machine needs it.
 
 ### Long rollouts (`python -m tiny_world_model.play CKPT --record OUT`)
 

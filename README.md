@@ -5,8 +5,11 @@ frame sequences and used to train a world model.
 
 ## Play the world model
 
-A diffusion transformer trained on this game generates it two frames at a time from
-the keys you press. On an M-series Mac it keeps the game's 30 fps; with an NVIDIA GPU
+**In your browser:** https://ayush29feb.github.io/tiny-world-model/play/ runs the
+model on your own GPU through WebGPU (recent Chrome or Edge). Nothing to install.
+
+**In Python:** a diffusion transformer trained on this game generates it two frames
+at a time from the keys you press. On an M-series Mac it keeps the game's 30 fps; with an NVIDIA GPU
 it should too; on a CPU it runs, more slowly (not measured).
 
 ```bash

@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Play the Dino Model</title>
+<meta name="description" content="A dino game generated frame by frame by a diffusion model running in your browser.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Silkscreen&display=swap">
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
+<style>
+/* Layout: the game screen first and as wide as the column allows; the key bar and
+   status sit under it like the Python window; explanation below the fold. */
+:root {
+  --bg: #f4f4f1; --surface: #ffffff; --ink: #262624; --ink-2: #57564f; --muted: #84827a;
+  --rule: #dcdbd3; --accent: #237447; --accent-mark: #2e9455; --accent-soft: rgba(46, 148, 85, 0.12);
+  --warn: #a8501f;
+  --screen: #f7f7f7; --screen-ink: #535353; --key-jump: #3caa5a; --key-duck: #4678dc; --key-noop: #d7d7d7;
+  --font-pixel: "Silkscreen", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+    --rule: #32322e; --accent: #5cc98d; --accent-mark: #4cbb7e; --accent-soft: rgba(76, 187, 126, 0.14);
+    --warn: #e58a55; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+  --rule: #32322e; --accent: #5cc98d; --accent-mark: #4cbb7e; --accent-soft: rgba(76, 187, 126, 0.14);
+  --warn: #e58a55; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-body); line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: calc(env(safe-area-inset-top, 0px) + 1.5rem) calc(env(safe-area-inset-bottom, 0px) + 3rem);
+}
+a { color: var(--accent); text-underline-offset: 3px; }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wrap { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 1.6rem; }
+.top { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; flex-wrap: wrap; }
+.top a { font-family: var(--font-pixel); font-size: 0.8rem; text-decoration: none; }
+h1 { font-family: var(--font-pixel); font-weight: 400; font-size: clamp(1.5rem, 4.5vw, 2.2rem); margin: 0; line-height: 1.1; }
+
+.screen { background: var(--screen); border: 1px solid var(--rule); border-radius: 6px; padding: 12px; position: relative; display: flex; flex-direction: column; gap: 10px; }
+#game { display: block; width: 100%; aspect-ratio: 128 / 48; image-rendering: pixelated; image-rendering: crisp-edges; }
+.keybar { display: flex; gap: 10px; align-items: center; }
+.chip { font-family: var(--font-pixel); font-size: 0.72rem; color: var(--screen-ink); border: 2px solid; border-radius: 4px; padding: 2px 8px; letter-spacing: 0.04em; }
+.chip.noop { border-color: var(--key-noop); } .chip.jump { border-color: var(--key-jump); } .chip.duck { border-color: var(--key-duck); }
+.chip.on.noop { background: var(--key-noop); } .chip.on.jump { background: var(--key-jump); color: #fff; } .chip.on.duck { background: var(--key-duck); color: #fff; }
+#tape { flex: 1; min-width: 0; height: 16px; image-rendering: pixelated; }
+.overlay {
+  position: absolute; inset: 12px 12px auto 12px; aspect-ratio: 128 / 48; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 0.6rem; background: rgba(247, 247, 247, 0.92);
+  color: var(--screen-ink); text-align: center; border-radius: 3px; padding: 1rem;
+}
+.overlay b { font-family: var(--font-pixel); font-weight: 400; font-size: clamp(0.9rem, 2.6vw, 1.25rem); letter-spacing: 0.04em; }
+.overlay span { font-size: 0.9rem; max-width: 46ch; }
+.overlay button {
+  font: inherit; font-family: var(--font-pixel); font-size: 0.85rem; letter-spacing: 0.04em; cursor: pointer;
+  background: var(--screen-ink); color: var(--screen); border: 0; border-radius: 4px; padding: 0.5rem 1rem;
+}
+.overlay button:disabled { opacity: 0.45; cursor: default; }
+.bar { height: 6px; width: min(260px, 70%); background: #e2e2dc; border-radius: 3px; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: var(--screen-ink); }
+
+.status { display: flex; flex-wrap: wrap; gap: 0.4rem 1.4rem; font-family: var(--font-mono); font-size: 0.82rem; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.status .warn { color: var(--warn); }
+.touch { display: none; gap: 0.75rem; }
+.touch button {
+  flex: 1; font: inherit; font-family: var(--font-pixel); font-size: 1rem; padding: 1rem; border-radius: 6px;
+  border: 2px solid var(--rule); background: var(--surface); color: var(--ink); touch-action: none; user-select: none;
+}
+.touch button.jump { border-color: var(--key-jump); } .touch button.duck { border-color: var(--key-duck); }
+@media (pointer: coarse) { .touch { display: flex; } }
+
+.help { display: grid; grid-template-columns: 1fr; gap: 1.2rem; }
+@media (min-width: 720px) { .help { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.help section { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.help h2 { font-size: 1.05rem; margin: 0; }
+.help p { margin: 0; color: var(--ink-2); font-size: 0.95rem; }
+kbd { font-family: var(--font-mono); font-size: 0.85em; border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 4px; padding: 0 0.35em; background: var(--surface); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <h1>PLAY THE MODEL</h1>
+    <a href="../">&larr; tiny-world-model</a>
+  </div>
+
+  <div>
+    <div class="screen">
+      <canvas id="game" width="128" height="48" aria-label="The game, as the model generates it"></canvas>
+      <div class="keybar" aria-hidden="true">
+        <span class="chip noop on" id="k0">NOOP</span><span class="chip jump" id="k1">JUMP</span><span class="chip duck" id="k2">DUCK</span>
+        <canvas id="tape" width="128" height="4"></canvas>
+      </div>
+      <div class="overlay" id="overlay">
+        <b id="ov-title">LOADING THE MODEL</b>
+        <div class="bar" id="ov-bar"><i id="ov-fill"></i></div>
+        <span id="ov-text">Downloading 30 MB of weights. They stay in your browser; nothing is sent anywhere.</span>
+        <button type="button" id="start" disabled>Start</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="status" aria-live="polite">
+    <span id="s-backend">checking WebGPU…</span>
+    <span id="s-speed"></span>
+    <span id="s-fps"></span>
+  </div>
+
+  <div class="touch" aria-label="Touch controls">
+    <button type="button" class="jump" id="t-jump">JUMP</button>
+    <button type="button" class="duck" id="t-duck">DUCK</button>
+  </div>
+
+  <div class="help">
+    <section>
+      <h2>What you're seeing</h2>
+      <p>Every frame here is made by a 14.5M-parameter diffusion transformer running on your own GPU. Each run starts from 8 real frames of a bot's game. From then on the model imagines the game two frames at a time, conditioned on the key you're holding: no game engine is running.</p>
+    </section>
+    <section>
+      <h2>Controls</h2>
+      <p><kbd>Space</kbd> or <kbd>↑</kbd> jumps, hold <kbd>↓</kbd> to duck. After a crash, <kbd>Space</kbd> starts a new run from new real frames; <kbd>R</kbd> does at any time. On a phone, use the buttons.</p>
+    </section>
+    <section>
+      <h2>What to expect</h2>
+      <p>Jumps start on the frame the real game would, and holding nothing into a rock crashes. Keys land 2–4 frames late, because the model makes two frames at a time. The score's hundreds digit sometimes fails to carry.</p>
+    </section>
+    <section>
+      <h2>How it was built</h2>
+      <p>The training, the experiments and the mistakes are in the <a href="../session-notes/">notes</a>. To run it in Python instead: <a href="https://github.com/ayush29feb/tiny-world-model">the repo</a>.</p>
+    </section>
+  </div>
+</div>
+
+<script>
+(() => {
+  const H = 48, W = 128, JUMP = 1, DUCK = 2, NOOP = 0;
+  const STEPS = Math.max(1, Number(new URLSearchParams(location.search).get("steps")) || 4);
+  const RESTART_DELAY = 12, PROMPT_FPS = 30, MAX_FPS = 30;
+  const $ = (id) => document.getElementById(id);
+  const stats = (window.playStats = { blocks: 0, cycleMs: 0, fps: 0, backend: "", error: null, shown: 0 });
+
+  let meta, prompts, promptBits, model, roll, backend;
+
+  // ---------- small helpers ----------
+  async function download(url, onProgress) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+    const total = Number(res.headers.get("content-length")) || 0;
+    if (!res.body || !total) return new Uint8Array(await res.arrayBuffer());
+    const reader = res.body.getReader(), parts = [];
+    let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value); got += value.length; onProgress(got / total);
+    }
+    const out = new Uint8Array(got);
+    let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  }
+  // SD3's resolution shift on an evenly spaced grid: the sampler's time steps.
+  const shiftT = (t, s) => 1 - (s * (1 - t)) / (1 + (s - 1) * (1 - t));
+  const TIMES = Array.from({ length: STEPS + 1 }, (_, i) => Math.fround(shiftT(i / STEPS, 3)));
+
+  function ropeTables(position) {
+    const gh = meta.grid[1], gw = meta.grid[2], half = meta.head_dim / 2;
+    const cos = new Float32Array(gh * gw * half), sin = new Float32Array(gh * gw * half);
+    for (let r = 0; r < gh; r++) for (let c = 0; c < gw; c++) {
+      const coords = [position, r, c];
+      let j = 0;
+      for (let a = 0; a < 3; a++) {
+        const d = meta.rope_axis_dims[a];
+        for (let i = 0; i < d; i += 2, j++) {
+          const angle = coords[a] * Math.pow(meta.rope_theta, -i / d);
+          cos[(r * gw + c) * half + j] = Math.cos(angle);
+          sin[(r * gw + c) * half + j] = Math.sin(angle);
+        }
+      }
+    }
+    return [new ort.Tensor("float32", cos, [gh * gw, half]), new ort.Tensor("float32", sin, [gh * gw, half])];
+  }
+  function gaussian(n) {
+    const out = new Float32Array(n);
+    for (let i = 0; i < n; i += 2) {
+      const u = 1 - Math.random(), v = Math.random(), r = Math.sqrt(-2 * Math.log(u));
+      out[i] = r * Math.cos(2 * Math.PI * v);
+      if (i + 1 < n) out[i + 1] = r * Math.sin(2 * Math.PI * v);
+    }
+    return out;
+  }
+  // Two frames <-> one tubelet-frame of tokens: (row, column) patches, each holding
+  // frame, then row, then column of its 2 x 8 x 8 pixels, as tokenizer.patchify does.
+  function patchify(a, b) {
+    const [pt, ph, pw] = meta.patch, gw = meta.grid[2], out = new Float32Array(meta.tokens * meta.patch_dim);
+    const frames = [a, b];
+    for (let tok = 0; tok < meta.tokens; tok++) {
+      const r = Math.floor(tok / gw), c = tok % gw;
+      for (let f = 0; f < pt; f++) for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) {
+        out[tok * meta.patch_dim + (f * ph + y) * pw + x] = frames[f][(r * ph + y) * W + c * pw + x] ? 1 : -1;
+      }
+    }
+    return out;
+  }
+  function unpatchify(tokens) {
+    const [pt, ph, pw] = meta.patch, gw = meta.grid[2];
+    const frames = [new Uint8Array(H * W), new Uint8Array(H * W)];
+    for (let tok = 0; tok < meta.tokens; tok++) {
+      const r = Math.floor(tok / gw), c = tok % gw;
+      for (let f = 0; f < pt; f++) for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) {
+        frames[f][(r * ph + y) * W + c * pw + x] = tokens[tok * meta.patch_dim + (f * ph + y) * pw + x] > 0 ? 1 : 0;
+      }
+    }
+    return frames;
+  }
+  function promptFrame(p, f) {
+    const row = prompts.bytes_per_row, base = (p * prompts.frames + f) * H * row, out = new Uint8Array(H * W);
+    for (let i = 0; i < H * W; i++) out[i] = (promptBits[base + (i >> 3)] >> (7 - (i & 7))) & 1;
+    return out;
+  }
+  const isGameOver = (f) => meta.game_over_pixels.reduce((n, i) => n + f[i], 0) >= 0.8 * meta.game_over_pixels.length;
+  const free = (...ts) => ts.forEach((t) => t && t.location === "gpu-buffer" && t.dispose());
+
+  // ---------- the stream: flow.Stream, as tiny_world_model.web.OnnxStream spells it out ----------
+  const Dream = {
+    pastK: null, pastV: null, position: 0, filled: 0,
+    reset() {
+      free(this.pastK, this.pastV);
+      const shape = [meta.layers, 1, meta.heads, meta.cache_tokens, meta.head_dim], n = shape.reduce((a, b) => a * b);
+      this.pastK = new ort.Tensor("float32", new Float32Array(n), shape);
+      this.pastV = new ort.Tensor("float32", new Float32Array(n), shape);
+      this.position = 0; this.filled = 0;
+    },
+    run(x, t, dt, keys) {
+      const [cos, sin] = ropeTables(this.position);
+      const bias = new Float32Array(meta.cache_tokens).fill(-1e9);
+      if (this.filled) bias.fill(0, meta.cache_tokens - this.filled);
+      return model.run({
+        x, t: new ort.Tensor("float32", new Float32Array([t]), [1]), dt: new ort.Tensor("float32", new Float32Array([dt]), [1]),
+        frame_actions: new ort.Tensor("int64", BigInt64Array.from(keys.map(BigInt)), [1, 2]),
+        cos, sin, past_k: this.pastK, past_v: this.pastV, bias: new ort.Tensor("float32", bias, [meta.cache_tokens]),
+      });
+    },
+    async commit(x, keys) {   // put a finished tubelet-frame in the cache: a pass at t = 1, then the roll
+      const r = await this.run(x, 1, 0, keys);
+      free(r.x_next, r.x_sign);
+      const next = await roll.run({ past_k: this.pastK, past_v: this.pastV, new_k: r.new_k, new_v: r.new_v });
+      free(r.new_k, r.new_v, this.pastK, this.pastV);
+      this.pastK = next.next_k; this.pastV = next.next_v;
+      this.position += 1;
+      this.filled = Math.min(this.filled + meta.tokens, meta.cache_tokens);
+    },
+    async prompt(p) {
+      this.reset();
+      const actions = [meta.null_action, ...prompts.actions[p]];
+      for (let j = 0; j < prompts.frames / 2; j++) {
+        const x = new ort.Tensor("float32", patchify(promptFrame(p, 2 * j), promptFrame(p, 2 * j + 1)), [1, meta.tokens, meta.patch_dim]);
+        await this.commit(x, [actions[2 * j], actions[2 * j + 1]]);
+      }
+    },
+    // The next two frames for `key`. Resolves with the frames as soon as they are final,
+    // and `done` once they are cached -- showing them first takes the cache pass off
+    // the critical path, as Stream.work does.
+    async step(key) {
+      const keys = [key, key];
+      let x = new ort.Tensor("float32", gaussian(meta.tokens * meta.patch_dim), [1, meta.tokens, meta.patch_dim]);
+      let sign = null;
+      for (let i = 0; i < STEPS; i++) {
+        const r = await this.run(x, TIMES[i], Math.fround(TIMES[i + 1] - TIMES[i]), keys);
+        free(i > 0 ? x : null, sign, r.new_k, r.new_v);
+        x = r.x_next; sign = r.x_sign;
+      }
+      const frames = unpatchify(await sign.getData());
+      const done = this.commit(sign, keys).then(() => free(x, sign));
+      return { frames, done };
+    },
+  };
+
+  // ---------- drawing ----------
+  const game = $("game").getContext("2d"), img = game.createImageData(W, H);
+  const tapeCtx = $("tape").getContext("2d"), tape = [];
+  const KEY_COLORS = ["#d7d7d7", "#3caa5a", "#4678dc"];
+  function draw(frame, key, restart) {
+    for (let i = 0; i < H * W; i++) {
+      const v = frame[i] ? 83 : 247;
+      img.data[4 * i] = img.data[4 * i + 1] = img.data[4 * i + 2] = v; img.data[4 * i + 3] = 255;
+    }
+    game.putImageData(img, 0, 0);
+    tape.push([key, restart]); if (tape.length > 128) tape.shift();
+    tapeCtx.clearRect(0, 0, 128, 4);
+    tape.forEach(([k, r], i) => { tapeCtx.fillStyle = r ? "#dc3c3c" : KEY_COLORS[k]; tapeCtx.fillRect(128 - tape.length + i, 0, 1, 4); });
+    [0, 1, 2].forEach((k) => $("k" + k).classList.toggle("on", k === key));
+    stats.shown += 1;
+  }
+
+  // ---------- keys ----------
+  const held = { jump: false, duck: false };
+  let tapped = false, started = false;
+  function readKey() {
+    const k = held.duck ? DUCK : held.jump || tapped ? JUMP : NOOP;
+    tapped = false;
+    return k;
+  }
+  const JUMP_KEYS = new Set(["Space", "ArrowUp"]);
+  addEventListener("keydown", (e) => {
+    if (JUMP_KEYS.has(e.code) || e.code === "ArrowDown") e.preventDefault();
+    if (!started) { if (JUMP_KEYS.has(e.code) && !$("start").disabled) begin(); return; }
+    if (JUMP_KEYS.has(e.code)) {
+      if (!e.repeat && overShown >= RESTART_DELAY) { restart(); return; }
+      held.jump = true; if (!e.repeat) tapped = true;
+    } else if (e.code === "ArrowDown") held.duck = true;
+    else if (e.code === "KeyR") restart();
+  });
+  addEventListener("keyup", (e) => {
+    if (JUMP_KEYS.has(e.code)) held.jump = false;
+    if (e.code === "ArrowDown") held.duck = false;
+  });
+  function touchButton(id, prop) {
+    const b = $(id);
+    const down = (e) => {
+      e.preventDefault();
+      if (prop === "jump" && overShown >= RESTART_DELAY) { restart(); return; }
+      held[prop] = true; if (prop === "jump") tapped = true;
+    };
+    const up = () => { held[prop] = false; };
+    b.addEventListener("pointerdown", down); b.addEventListener("pointerup", up);
+    b.addEventListener("pointerleave", up); b.addEventListener("pointercancel", up);
+  }
+  touchButton("t-jump", "jump"); touchButton("t-duck", "duck");
+
+  // ---------- the loop: start each block just after the previous block's first frame is shown ----------
+  const queue = [];
+  let busy = false, running = false, nextShow = 0, overShown = 0, frameInterval = 1000 / MAX_FPS, cycleEma = 0;
+  function startBlock() {
+    if (busy || !running || queue.length > 1) return;
+    busy = true;
+    const key = readKey(), t0 = performance.now();
+    Dream.step(key).then(({ frames, done }) => {
+      frames.forEach((f) => queue.push({ f, key, restart: false }));
+      return done;
+    }).then(() => {
+      const cycle = performance.now() - t0;
+      cycleEma = cycleEma ? 0.85 * cycleEma + 0.15 * cycle : cycle;
+      // Two frames per block: run at the rate this machine keeps up with, up to 30 fps.
+      frameInterval = Math.max(1000 / MAX_FPS, cycleEma / 2 * 1.04);
+      stats.blocks += 1; stats.cycleMs = cycleEma; stats.fps = 1000 / frameInterval;
+      busy = false;
+    }).catch(fail);
+  }
+  function tick(now) {
+    if (queue.length && now >= nextShow) {
+      const { f, key, restart } = queue.shift();
+      draw(f, key, restart);
+      overShown = isGameOver(f) ? overShown + 1 : 0;
+      stats.over = overShown;
+      nextShow = Math.max(nextShow + frameInterval, now - frameInterval);
+    }
+    startBlock();
+    requestAnimationFrame(tick);
+  }
+  setInterval(() => {
+    if (!stats.blocks) return;
+    $("s-speed").textContent = `${stats.cycleMs.toFixed(0)} ms per 2 frames`;
+    $("s-fps").textContent = `${stats.fps.toFixed(0)} fps${overShown >= RESTART_DELAY ? " · GAME OVER: Space to restart" : ""}`;
+  }, 500);
+
+  async function restart() {
+    running = false;
+    while (busy) await new Promise((r) => setTimeout(r, 5));
+    queue.length = 0; overShown = 0; tapped = false;
+    const p = Math.floor(Math.random() * prompts.count);
+    await Dream.prompt(p);
+    for (let f = 0; f < prompts.frames; f++) queue.push({ f: promptFrame(p, f), key: NOOP, restart: f === 0 });
+    nextShow = performance.now(); running = true;
+  }
+  async function begin() {
+    started = true;
+    $("overlay").hidden = true;
+    await restart();
+    requestAnimationFrame(tick);
+  }
+  function fail(e) {
+    stats.error = String(e && e.message || e);
+    console.error(e);
+    $("overlay").hidden = false;
+    $("ov-title").textContent = "SOMETHING WENT WRONG";
+    $("ov-text").textContent = stats.error;
+    $("ov-bar").hidden = true;
+  }
+
+  // ---------- loading ----------
+  (async () => {
+    const forced = new URLSearchParams(location.search).get("backend");  // ?backend=wasm for testing
+    backend = forced || (navigator.gpu && (await navigator.gpu.requestAdapter().catch(() => null)) ? "webgpu" : "wasm");
+    stats.backend = backend;
+    $("s-backend").textContent = backend === "webgpu" ? "WebGPU: on your GPU" : "no WebGPU: on your CPU";
+    if (backend !== "webgpu") {
+      $("s-backend").classList.add("warn");
+      $("ov-text").textContent = "This browser has no WebGPU, so the model runs on your CPU: expect a few frames a second. Recent Chrome or Edge runs it at full speed.";
+    }
+    const [m, p, bits, weights, rollBytes] = await Promise.all([
+      fetch("model/meta.json").then((r) => r.json()),
+      fetch("model/prompts.json").then((r) => r.json()),
+      fetch("model/prompts.bin").then((r) => r.arrayBuffer()),
+      download("model/model.onnx", (f) => { $("ov-fill").style.width = `${Math.round(f * 100)}%`; }),
+      download("model/roll.onnx", () => {}),
+    ]);
+    meta = m; prompts = p; promptBits = new Uint8Array(bits);
+    $("ov-title").textContent = "STARTING THE MODEL";
+    const opts = { executionProviders: [backend], preferredOutputLocation: backend === "webgpu" ? "gpu-buffer" : "cpu" };
+    model = await ort.InferenceSession.create(weights, opts);
+    roll = await ort.InferenceSession.create(rollBytes, opts);
+    // A first block off screen, so the shader compile isn't the first thing you play.
+    await Dream.prompt(0);
+    await (await Dream.step(NOOP)).done;
+    $("ov-title").textContent = "READY";
+    $("ov-bar").hidden = true;
+    if (backend === "webgpu") $("ov-text").textContent = "Space or ↑ to jump, hold ↓ to duck. Every frame is generated on your GPU.";
+    $("start").disabled = false;
+    $("start").textContent = "Press Space or tap to start";
+    $("start").addEventListener("click", () => { if (!started) begin(); });
+    $("start").focus();
+  })().catch(fail);
+})();
+</script>
+</body>
+</html>

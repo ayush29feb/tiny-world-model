@@ -19,6 +19,8 @@ train = ["torch>=2.3", "pillow>=9"]  # 2.3+ for torch.amp.GradScaler
 modal = ["modal>=1.0"]
 # For the live training display. Colab already has both.
 notebook = ["matplotlib>=3.7", "ipython>=8"]
+# Exporting the model for the browser page in docs/play (tiny_world_model.web).
+web = ["onnx>=1.17", "onnxscript>=0.2", "onnxruntime>=1.20"]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [tool.setuptools.packages.find]

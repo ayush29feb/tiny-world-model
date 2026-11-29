@@ -19,7 +19,7 @@ jobs:
       # pygame is not needed: the engine is pure numpy.
       - run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -e ".[train,modal,notebook,dev]"
+          pip install -e ".[train,modal,notebook,dev,web]"
       - run: ruff check .
       # Fail if any test is skipped for a missing package, instead of passing quietly.
       # pipefail keeps pytest's own failure visible through the pipe to tee.
