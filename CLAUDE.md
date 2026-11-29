@@ -31,6 +31,7 @@ games/
   explore/
     tiles.py       colour tiles (grass, sand, water, trees, rocks) and the explorer
     game.py        headless engine: ExploreGame, Action, ExploreConfig, terrain()
+    play.py        pygame window: arrows or WASD walk, N new map
 tiny_world_model/  the model (all torch)
   tokenizer.py     patchify / unpatchify clips into 2x8x8 tubelet tokens (lossless)
   dit.py           DiT: the diffusion transformer, DiTConfig
@@ -763,6 +764,7 @@ uv pip install -e ".[play,train,modal,notebook,dev]"
 pytest -q
 ruff check .
 python -m games.dino.play
+python -m games.explore.play
 python -m tiny_world_model.play            # the released weights, downloaded once
 python -m tiny_world_model.play CKPT       # a training checkpoint or exported weights
 python -m tiny_world_model.play CKPT --record artifacts/rollouts/run --frames 1800 --keys bot
