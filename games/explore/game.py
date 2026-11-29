@@ -1,10 +1,15 @@
 """A top-down explorer on an endless map, as a headless engine of 16-colour frames.
 
-You walk one tile at a time with the arrow keys; the view scrolls to keep you in the
-middle. The side panel is a minimap, one pixel a tile, that fills in as you go:
-explored tiles show the colour of their ground, the rest is dark fog, and you are
-the white plus in the middle. It shows far more of the world than the view -- 15
-tiles either side and 31 up and down -- so what you've seen stays in the frame.
+You walk one tile at a time with the arrow keys, looking for gold and diamonds; the
+view scrolls to keep you in the middle. Step on treasure to collect it: it is gone
+for good, which makes collected treasure the one way you change the world.
+
+The side panel is a minimap, one pixel a tile, that fills in as you go: explored
+tiles show the colour of their ground, treasure you have seen but not collected
+shows yellow (gold) or light blue (diamond), the rest is dark fog, and you are the
+white plus in the middle. It shows far more of the world than the view -- 15 tiles
+either side and 28 up and down -- so what you've seen stays in the frame. Under it,
+a tally strip gets one pixel per treasure collected, in its colour.
 
     game = ExploreGame(seed=0)
     frame = game.reset()               # (64, 96) uint8 palette indices, 0..15
@@ -58,6 +63,16 @@ MAP_COLOR = np.array([Color.WATER, Color.SAND, Color.GRASS, Color.GRASS, Color.F
                       Color.ROCK], np.uint8)
 
 
+class Loot(IntEnum):
+    NONE = 0
+    GOLD = 1
+    DIAMOND = 2
+
+
+LOOT_SPRITE = {Loot.GOLD: tiles.GOLD, Loot.DIAMOND: tiles.DIAMOND}
+LOOT_COLOR = np.array([Color.INK, Color.YELLOW, Color.FOAM], np.uint8)
+
+
 @dataclass(frozen=True)
 class ExploreConfig:
     tile: int = 8  # pixels per tile, both ways
@@ -76,6 +91,9 @@ class ExploreConfig:
     forest: float = 0.6
     rock_chance: float = 0.03
     flower_chance: float = 0.05
+    gold_chance: float = 0.02  # of open tiles
+    diamond_chance: float = 0.0025
+    tally_rows: int = 5  # rows under the minimap, one pixel per treasure collected
 
     @property
     def height(self) -> int:
@@ -144,6 +162,19 @@ def terrain(seed: int, x, y, config: ExploreConfig = ExploreConfig()) -> np.ndar
     return ground
 
 
+def treasure(seed: int, x, y, config: ExploreConfig = ExploreConfig(),
+             ground: np.ndarray | None = None) -> np.ndarray:
+    """The treasure lying at tiles (x, y) before anyone collects it: a Loot per
+    element, only ever on open ground. `ground`, if given, is terrain() there."""
+    c = config
+    if ground is None:
+        ground = terrain(seed, x, y, c)
+    u = _unit(seed, np.asarray(x, np.float64), np.asarray(y, np.float64), 5)
+    loot = np.where(u < c.diamond_chance, Loot.DIAMOND,
+                    np.where(u < c.diamond_chance + c.gold_chance, Loot.GOLD, Loot.NONE))
+    return np.where(np.isin(ground, BLOCKED), Loot.NONE, loot).astype(np.int8)
+
+
 # --- the game ------------------------------------------------------------------
 
 
@@ -168,12 +199,15 @@ class ExploreGame:
         self.rng = np.random.default_rng(self.seed)
         self._window: np.ndarray | None = None
         self.explored: set[tuple[int, int]] = set()
+        self.collected: set[tuple[int, int]] = set()
+        self.found: list[Loot] = []  # what was collected, in order
         self.x, self.y = self._start()
         self.facing = Action.DOWN
         self.moving: Action | None = None
         self.progress = 0
         self.tick = 0
         self._reveal()
+        self._collect()
         return self.render()
 
     # -- rules --
@@ -195,10 +229,13 @@ class ExploreGame:
         gx, gy = np.meshgrid(np.arange(self._wx, self._wx + WINDOW),
                              np.arange(self._wy, self._wy + WINDOW))
         self._window = terrain(self.seed, gx, gy, self.config)
+        self._loot = treasure(self.seed, gx, gy, self.config, ground=self._window)
         self._seen = np.zeros((WINDOW, WINDOW), bool)
-        for x, y in self.explored:
-            if 0 <= x - self._wx < WINDOW and 0 <= y - self._wy < WINDOW:
-                self._seen[y - self._wy, x - self._wx] = True
+        self._taken = np.zeros((WINDOW, WINDOW), bool)
+        for record, mask in ((self.explored, self._seen), (self.collected, self._taken)):
+            for x, y in record:
+                if 0 <= x - self._wx < WINDOW and 0 <= y - self._wy < WINDOW:
+                    mask[y - self._wy, x - self._wx] = True
 
     def _ground(self, xs, ys) -> np.ndarray:
         """Terrain at tiles near you."""
@@ -255,6 +292,7 @@ class ExploreGame:
                 self.x, self.y = self.x + dx, self.y + dy
                 self.moving, self.progress = None, 0
                 self._reveal()
+                self._collect()
         self.tick += 1
         return self.render()
 
@@ -271,18 +309,36 @@ class ExploreGame:
             px, py = px + dx * shift, py + dy * shift
         return px, py
 
+    def _collect(self) -> None:
+        self._ensure_window()
+        i, j = self.y - self._wy, self.x - self._wx
+        loot = Loot(int(self._loot[i, j]))
+        if loot != Loot.NONE and not self._taken[i, j]:
+            self._taken[i, j] = True
+            self.collected.add((self.x, self.y))
+            self.found.append(loot)
+
     @property
     def explored_count(self) -> int:
         return len(self.explored)
 
-    def surroundings(self) -> tuple[np.ndarray, np.ndarray, int, int]:
-        """What a player who could see the whole area would know: (open, seen, x0, y0),
-        two WINDOW x WINDOW bool arrays over the tiles around you -- which are walkable,
-        which you have explored -- and the tile coordinates of their top-left corner.
-        Copies, for bots to plan on."""
+    @property
+    def gold(self) -> int:
+        return self.found.count(Loot.GOLD)
+
+    @property
+    def diamonds(self) -> int:
+        return self.found.count(Loot.DIAMOND)
+
+    def surroundings(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, int]:
+        """What a player who could see the whole area would know: (open, seen, loot,
+        x0, y0), WINDOW x WINDOW arrays over the tiles around you -- which are
+        walkable, which you have explored, which still hold treasure (a Loot) -- and
+        the tile coordinates of their top-left corner. Copies, for bots to plan on."""
         self._ensure_window()
         open_ = ~np.isin(self._window, BLOCKED)
-        return open_, self._seen.copy(), self._wx, self._wy
+        loot = np.where(self._taken, Loot.NONE, self._loot).astype(np.int8)
+        return open_, self._seen.copy(), loot, self._wx, self._wy
 
     # -- drawing --
 
@@ -305,6 +361,12 @@ class ExploreGame:
         world = ATLAS[ground].transpose(0, 2, 1, 3).reshape(n * c.tile, n * c.tile)
         view = world[oy - ty0 * c.tile :, ox - tx0 * c.tile :][: c.view * c.tile, : c.view * c.tile]
         view = view.copy()
+        self._ensure_window()
+        loot = self._loot[ys - self._wy, xs - self._wx]
+        loot = np.where(self._taken[ys - self._wy, xs - self._wx], Loot.NONE, loot)
+        for i, j in zip(*np.nonzero(loot), strict=True):
+            stamp(view, LOOT_SPRITE[Loot(int(loot[i, j]))],
+                  (tx0 + j) * c.tile - ox, (ty0 + i) * c.tile - oy)
         at = (c.view // 2) * c.tile
         stamp(view, tiles.EXPLORER[FACING[self.facing]], at, at)
         return view
@@ -317,13 +379,15 @@ class ExploreGame:
         left = c.view * c.tile
         frame[:, left:] = Color.INK  # the panel's edge, and fog wherever the map isn't
         s = c.map_scale
-        nw, nh = (c.panel - 1) // s, c.height // s
+        nw, nh = (c.panel - 1) // s, (c.height - c.tally_rows - 1) // s
         nw, nh = nw - (nw + 1) % 2, nh - (nh + 1) % 2
         self._ensure_window()
         x0, y0 = self.x - nw // 2 - self._wx, self.y - nh // 2 - self._wy
-        ground = self._window[y0 : y0 + nh, x0 : x0 + nw]
-        seen = self._seen[y0 : y0 + nh, x0 : x0 + nw]
-        cells = np.where(seen, MAP_COLOR[ground], np.uint8(Color.INK))
+        area = (slice(y0, y0 + nh), slice(x0, x0 + nw))
+        seen = self._seen[area]
+        loot = np.where(self._taken[area], Loot.NONE, self._loot[area])
+        colours = np.where(loot != Loot.NONE, LOOT_COLOR[loot], MAP_COLOR[self._window[area]])
+        cells = np.where(seen, colours, np.uint8(Color.INK))
         minimap = np.repeat(np.repeat(cells, s, axis=0), s, axis=1)
         mx = left + 1
         frame[: nh * s, mx : mx + nw * s] = minimap
@@ -331,3 +395,8 @@ class ExploreGame:
         cx, cy = mx + (nw // 2) * s, (nh // 2) * s
         frame[cy : cy + s, cx - s : cx + 2 * s] = Color.WHITE
         frame[cy - s : cy + 2 * s, cx : cx + s] = Color.WHITE
+        # The tally: one pixel per treasure collected, in its colour, filling the rows
+        # under the minimap left to right (the first nw * tally_rows of them).
+        top = c.height - c.tally_rows
+        for i, item in enumerate(self.found[: nw * c.tally_rows]):
+            frame[top + i // nw, mx + i % nw] = LOOT_COLOR[item]

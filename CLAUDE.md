@@ -84,10 +84,24 @@ tests/             engine, data, model and training tests; no pygame needed
 
 ## The explorer (`games/explore/`)
 
-A top-down, 16-colour explorer on an endless map. No bots, data or model yet.
+A top-down, 16-colour explorer on an endless map, looking for gold and diamonds.
+Bots exist (`bots.py`); no data pipeline or model yet.
+
+- **Treasure:** gold on 2% of open tiles, diamonds on 0.25%, placed like the terrain
+  by `treasure(seed, x, y)`. Step on it to collect it and it is gone for good:
+  `collected` is the only way you change the world, so it is the harder memory test
+  -- a collected diamond must stay gone when you come back. Seen, uncollected
+  treasure is yellow (gold) or light blue (diamond) on the minimap; a 5-row tally
+  under the minimap gets one pixel per item collected, in its colour. No digits.
+  The white plus that marks you covers the 4 tiles next to you on the minimap.
+- **Bots:** `Explorer` walks to the nearest unexplored open tile by BFS (now and
+  then back to somewhere explored, for returns); `Wanderer` holds random directions
+  and never looks at the screen. 40 s on 6 maps: 1,785 tiles explored vs 881 (a
+  random key every frame: 446). The Explorer's keys follow the screen, so it alone
+  would teach the bot confound; the Wanderer's are the random keys.
 
 - **Frame 64 x 96 `uint8`:** an 8 x 8-tile view (8 px tiles) and a 32 px panel that
-  is all minimap: 31 x 63 tiles at 1 px a tile, coloured by ground once explored and
+  is a minimap of 31 x 57 tiles at 1 px a tile, over a 5-row tally, coloured by ground once explored and
   ink (fog) before, you a white plus in the middle. It shows far more of the world
   than the view, so what you have seen stays in the frame -- memory a model can read
   instead of having to keep. There is no score: a counter only tested arithmetic,

@@ -3,12 +3,18 @@
 import numpy as np
 import pytest
 
-from games.explore import Action, ExploreConfig, ExploreGame, Ground, terrain
+from games.explore import Action, ExploreConfig, ExploreGame, Ground, Loot, terrain, treasure
 from games.explore.game import BLOCKED, STEP
 from games.palette import PALETTE, Color, to_rgb
 
 C = ExploreConfig()
 VIEW = C.view * C.tile
+MAP_MID_ROW, MAP_MID_COL = 28, 15  # your tile on the minimap, within the panel after its edge
+
+
+def minimap_pixel(game, tx, ty):
+    """Where tile (tx, ty) is drawn in the frame's minimap."""
+    return MAP_MID_ROW + ty - game.y, VIEW + 1 + MAP_MID_COL + tx - game.x
 
 
 def walk(game, action, tiles=1):
@@ -126,8 +132,9 @@ def test_you_are_the_white_plus_in_the_middle_of_the_minimap():
     panel = ExploreGame(seed=6).render()[:, VIEW + 1 :]
     rows, cols = np.nonzero(panel == Color.WHITE)
     assert len(rows) == 5  # a plus, one pixel a tile
-    # The map is 31 tiles across and 63 down (odd, so there is a middle tile).
-    assert (rows.mean(), cols.mean()) == (31, 15)
+    # The map is 31 tiles across and 57 down (odd, so there is a middle tile); the
+    # 5 rows under it are the tally.
+    assert (rows.mean(), cols.mean()) == (MAP_MID_ROW, MAP_MID_COL)
 
 
 def test_every_game_starts_with_room_to_walk():
@@ -190,3 +197,75 @@ def test_the_explorer_keeps_walking():
         game.step(bot.act(game))
         walked += game.moving is not None
     assert walked / 1200 > 0.6
+
+
+# --- treasure ------------------------------------------------------------------------
+
+
+def test_treasure_lies_only_on_open_ground_and_diamonds_are_rare():
+    xs, ys = np.meshgrid(np.arange(400), np.arange(400))
+    ground, loot = terrain(1, xs, ys), treasure(1, xs, ys)
+    assert not loot[np.isin(ground, BLOCKED)].any()
+    open_ = ~np.isin(ground, BLOCKED)
+    gold = (loot[open_] == Loot.GOLD).mean()
+    diamonds = (loot[open_] == Loot.DIAMOND).mean()
+    assert 0.015 < gold < 0.025 and 0.001 < diamonds < 0.004 and diamonds < gold / 4
+
+
+def next_to_treasure():
+    """A game standing next to treasure it can step onto, and the key that does it."""
+    for seed in range(200):
+        game = ExploreGame(seed=seed)
+        for a, (dx, dy) in STEP.items():
+            tx, ty = game.x + dx, game.y + dy
+            if int(treasure(game.seed, tx, ty)) != Loot.NONE:
+                return game, a, (tx, ty), Loot(int(treasure(game.seed, tx, ty)))
+    pytest.fail("no start next to treasure in 200 maps")
+
+
+BACK = {Action.RIGHT: Action.LEFT, Action.LEFT: Action.RIGHT,
+        Action.UP: Action.DOWN, Action.DOWN: Action.UP}
+
+
+def loot_colour(loot):
+    return Color.YELLOW if loot == Loot.GOLD else Color.FOAM
+
+
+def test_stepping_on_treasure_collects_it_for_good():
+    game, a, (tx, ty), loot = next_to_treasure()
+    walk(game, a)
+    assert game.found == [loot] and (tx, ty) in game.collected
+    assert game.render()[C.height - C.tally_rows, VIEW + 1] == loot_colour(loot), "tallied"
+    walk(game, BACK[a])
+    walk(game, a)  # off and back onto the same tile
+    assert game.found == [loot], "collected once, not twice"
+    _, _, left, x0, y0 = game.surroundings()
+    assert left[ty - y0, tx - x0] == Loot.NONE
+
+
+def test_treasure_you_have_seen_is_on_the_minimap():
+    """Not under the white plus that marks you: that covers the 4 tiles next to you."""
+    for seed in range(300):
+        game = ExploreGame(seed=seed)
+        for dx in range(-C.reveal, C.reveal + 1):
+            for dy in range(-C.reveal, C.reveal + 1):
+                if abs(dx) + abs(dy) < 2:
+                    continue
+                loot = Loot(int(treasure(game.seed, game.x + dx, game.y + dy)))
+                if loot != Loot.NONE:
+                    pixel = minimap_pixel(game, game.x + dx, game.y + dy)
+                    assert game.render()[pixel] == loot_colour(loot)
+                    return
+    pytest.fail("no treasure in sight at the start of 300 maps")
+
+
+def test_collected_treasure_is_not_drawn_where_it_was():
+    from games.explore.game import ATLAS
+
+    game, a, (tx, ty), loot = next_to_treasure()
+    walk(game, a)
+    frame = walk(game, BACK[a])
+    # Back where we started, the treasure's tile is the one next to the middle tile.
+    me, (dx, dy), t = (C.view // 2) * C.tile, STEP[a], C.tile
+    tile = frame[me + dy * t : me + (dy + 1) * t, me + dx * t : me + (dx + 1) * t]
+    assert np.array_equal(tile, ATLAS[int(terrain(game.seed, tx, ty))]), "only ground is left"

@@ -119,3 +119,27 @@ __nnnn__
 _nn_nn__
 """),
 }
+
+# Treasure, drawn over the ground. Gold is common, diamonds are rare; both
+# disappear for good once you step on them.
+GOLD = color_sprite("""
+________
+________
+__yyy___
+_yWyyy__
+_yyyyyS_
+__ySyS__
+________
+________
+""")
+
+DIAMOND = color_sprite("""
+________
+__wfff__
+_wfWffw_
+wwffffww
+_wwffww_
+__wwww__
+___ww___
+________
+""")

@@ -66,7 +66,7 @@ class Explorer:
         return key
 
     def _plan(self, game: ExploreGame) -> list[Action]:
-        open_, seen, x0, y0 = game.surroundings()
+        open_, seen, _, x0, y0 = game.surroundings()
         start = (game.y - y0, game.x - x0)
         revisiting = self.rng.random() < self.revisit
         order = [DIRECTIONS[i] for i in self.rng.permutation(4)]  # break ties at random
