@@ -57,9 +57,12 @@ def build_overrides(
     positions: str = "rope",
     frames: int = 32,
     attention: str = "full",  # or "factorized"; see DiTConfig
+    causal: bool = False,  # block-causal in time, for a model that can be rolled forward
     actions: int = 0,  # 0 = unconditional; 3 conditions on the dino game's actions
     action_dropout: float = 0.1,
     guidance: float = 1.0,
+    context_prob: float = 0.0,  # share of clips trained as a rollout step; see TrainConfig
+    random_keys: float = 0.0,  # share of clips whose keys ignore the screen; see TrainConfig
     init_from: str = "",  # another run's checkpoint to start from, on the volume
     compile: bool = False,  # noqa: A002 - named after TrainConfig.compile
     num_workers: int = 2,
@@ -75,6 +78,8 @@ def build_overrides(
         "num_workers": num_workers,
         "action_dropout": action_dropout,
         "guidance": guidance,
+        "context_prob": context_prob,
+        "random_keys": random_keys,
         "init_from": init_from or None,
         "model": {
             "dim": dim,
@@ -83,6 +88,7 @@ def build_overrides(
             "positions": positions,
             "frames": frames,
             "attention": attention,
+            "causal": causal,
             "actions": actions,
         },
     }
@@ -186,11 +192,21 @@ def main(
     positions: str = "rope",
     frames: int = 32,
     attention: str = "full",  # or "factorized": cheaper per layer, less expressive
+    # Block-causal attention in time: a tubelet-frame never sees a later one. Needed
+    # for a world model that gets rolled forward, and the setting where conditioning
+    # has to earn its keep. Causal in patch_t-frame steps, not frame by frame.
+    causal: bool = False,
     # Condition on the keys pressed. 0 trains the unconditional model; for the dino
     # game pass 3, which is len(games.dino.Action) -- NOOP, JUMP and DUCK.
     actions: int = 0,
     action_dropout: float = 0.1,  # share of clips trained with no actions, for guidance
     guidance: float = 1.0,  # classifier-free guidance for the sample GIFs; 1 = off
+    # Share of clips trained with a clean prefix, so the model can be rolled forward
+    # one tubelet-frame at a time (flow.rollout). Pair with --causal.
+    context_prob: float = 0.0,
+    # Share of clips recorded with keys that ignore the screen. The bot's keys follow
+    # the obstacles, so a model trained only on them learns its policy with the game.
+    random_keys: float = 0.0,
     # Start from another run's weights rather than from scratch, e.g.
     # "/vol/runs/dino-dit256x12-rope/checkpoint.pt". Not a resume: step 0, new
     # optimizer, and the model may differ from the one that saved it.
@@ -211,9 +227,12 @@ def main(
         positions=positions,
         frames=frames,
         attention=attention,
+        causal=causal,
         actions=actions,
         action_dropout=action_dropout,
         guidance=guidance,
+        context_prob=context_prob,
+        random_keys=random_keys,
         init_from=init_from,
         compile=compile,
         num_workers=num_workers,

@@ -1,12 +1,15 @@
 """A small diffusion transformer (DiT) over clip tokens.
 
-Input: noisy tokens (B, N, patch_dim) and the flow time t in [0, 1].
+Input: noisy tokens (B, N, patch_dim) and the flow time t in [0, 1], either one
+per clip (B,) or one per tubelet-frame (B, frames / patch_t).
 Output: a predicted velocity for every token, same shape as the input.
 
 Follows DiT (Peebles & Xie, 2023): tokens are projected to the model width and
 run through transformer blocks whose LayerNorms are modulated by the time step
-("adaLN-Zero"). Attention is full: every token attends to every other token in the
-clip, across space and time.
+("adaLN-Zero"). Attention is full by default: every token attends to every other
+token in the clip, across space and time. `DiTConfig.causal` makes it block-causal
+instead, so a tubelet-frame never sees a later one -- the form a world model has to
+have to be rolled forward.
 
 Positions come from 3D rotary embeddings (RoPE) by default: inside attention, each
 query and key is rotated by angles set by its token's time, row and column, so
@@ -59,6 +62,16 @@ class DiTConfig:
     #   projections grow with d^2 while attention grows with d.
     attention: str = "full"
 
+    # Block-causal attention in time: the tokens of one tubelet-frame see each other
+    # and every earlier tubelet-frame, never a later one. Two reasons to want it:
+    # the model can be rolled forward a step at a time, and it is the only setting in
+    # which the action conditioning has to carry its own weight -- a bidirectional
+    # model can read a jump off the frames either side of it and ignore the label.
+    # Mind the granularity: a tubelet spans `patching.patch_t` frames, so at the
+    # default 2 this is causal in 2-frame steps and frames 2k and 2k+1 still see each
+    # other. The unit generated at a time is the tubelet-frame, not the frame.
+    causal: bool = False
+
     # How many distinct game actions the model is conditioned on. 0 is unconditional,
     # which is what every checkpoint before this one was. The embedding table gets one
     # row more than this: the null action, which stands in for frame 0 (nothing came
@@ -83,6 +96,11 @@ class DiTConfig:
         does no arithmetic worth counting -- but it is where much of the *time* goes,
         which is why measured TFLOPS sit far below a card's peak. That gap is the
         point of measuring this: it says how much speed is left on the table.
+
+        Block-causal attention is counted at its full cost on purpose. It allows only
+        about half the pairs, but the masked kernel still scores every pair and throws
+        the future half away, so counting the halving would flatter it. This keeps the
+        number comparable across `causal`.
         """
         n, d = self.num_tokens, self.dim
         gt, gh, gw = self.grid
@@ -96,7 +114,9 @@ class DiTConfig:
             attention = 4 * n * n * d  # QK^T and AV
             modulations = 6
         projections = 2 * n * d * d * (qkv_and_proj + 2 * self.mlp_ratio)
-        adaln = 2 * d * modulations * d  # once per clip, not per token
+        # Once per clip, not per token (gt times with per-tubelet-frame times: still
+        # negligible, and not counted).
+        adaln = 2 * d * modulations * d
         ends = 2 * 2 * n * self.patching.patch_dim * d  # embed in, project out
         conditioning = 2 * TIME_FREQUENCIES * d + 2 * d * d + 2 * d * 2 * d
         forward = self.depth * (projections + attention + adaln) + ends + conditioning
@@ -147,6 +167,20 @@ def rope_tables(
     return angles.cos().float(), angles.sin().float()
 
 
+def block_causal_mask(grid: tuple[int, int, int]) -> torch.Tensor:
+    """(num_tokens, num_tokens) bool: True where a query may attend to a key.
+
+    Tokens are time-major, so each tubelet-frame is a contiguous run of gh * gw
+    tokens, and a token may attend to its own run and every earlier one. Attention
+    *within* a run is unrestricted, which is what the "block" means: the model sees a
+    whole tubelet-frame at once. Since a tubelet spans patch_t frames, frames inside
+    one tubelet see each other -- causality here is per tubelet-frame, not per frame.
+    """
+    gt, gh, gw = grid
+    time_index = torch.arange(gt).repeat_interleave(gh * gw)
+    return time_index[None, :] <= time_index[:, None]
+
+
 def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
     """Rotate consecutive pairs of x's last dimension. x: (..., num_tokens, head_dim)."""
     cos, sin = cos.to(x.dtype), sin.to(x.dtype)
@@ -154,8 +188,26 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.T
     return torch.stack((x1 * cos - x2 * sin, x1 * sin + x2 * cos), dim=-1).flatten(-2)
 
 
+def _by_tubelet_frame(x: torch.Tensor, groups: int) -> torch.Tensor:
+    """View (B, N, d) tokens as (B, groups, N / groups, d). Tokens are time-major, so
+    with groups = gt each group is one tubelet-frame; with groups = 1 it is the clip."""
+    b, n, d = x.shape
+    return x.reshape(b, groups, n // groups, d)
+
+
 def modulate(x: torch.Tensor, shift: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-    return x * (1 + scale[:, None]) + shift[:, None]
+    """adaLN: x (B, N, d) scaled and shifted by (B, G, d) vectors, G = 1 or gt.
+
+    G = 1 is one flow time for the whole clip, and is the same arithmetic as before
+    per-tubelet-frame times existed. G = gt gives each tubelet-frame its own.
+    """
+    xs = _by_tubelet_frame(x, shift.shape[1])
+    return (xs * (1 + scale[:, :, None]) + shift[:, :, None]).reshape(x.shape)
+
+
+def gate(g: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
+    """adaLN-Zero's residual gate: h (B, N, d) times (B, G, d), G = 1 or gt."""
+    return (_by_tubelet_frame(h, g.shape[1]) * g[:, :, None]).reshape(h.shape)
 
 
 TIME_FREQUENCIES = 256  # sinusoidal features the flow time is expanded into
@@ -176,7 +228,8 @@ class TimeEmbedding(nn.Module):
         )
 
     def forward(self, t: torch.Tensor) -> torch.Tensor:
-        angles = (t[:, None] * 1000) * self.freqs[None]
+        """t: any shape, e.g. (B, G). Returns t.shape + (dim,)."""
+        angles = (t[..., None] * 1000) * self.freqs
         return self.mlp(torch.cat([angles.cos(), angles.sin()], dim=-1))
 
 
@@ -186,8 +239,16 @@ def attend(
     proj: nn.Linear,
     heads: int,
     rope: tuple[torch.Tensor, torch.Tensor] | None,
+    mask: torch.Tensor | None = None,
+    is_causal: bool = False,
 ) -> torch.Tensor:
-    """Multi-head self-attention over h (B, N, dim), through the given projections."""
+    """Multi-head self-attention over h (B, N, dim), through the given projections.
+
+    `mask` is a (N, N) bool, True where a pair may attend, for a pattern that is not a
+    plain triangle -- block-causal attention over a 3D grid is not. `is_causal` asks
+    the kernel to build the plain triangle itself, which is all the time half of
+    factorized attention needs. The two are mutually exclusive; SDPA raises on both.
+    """
     b, n, d = h.shape
     parts = qkv(h).reshape(b, n, 3, heads, d // heads).permute(2, 0, 3, 1, 4)
     if rope is None:
@@ -197,8 +258,8 @@ def attend(
         # any leading dimensions, so this halves the kernels and temporaries.
         qk = apply_rope(parts[:2], *rope)
         q, k, v = qk[0], qk[1], parts[2]
-    out = F.scaled_dot_product_attention(q, k, v).transpose(1, 2).reshape(b, n, d)
-    return proj(out)
+    out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=is_causal)
+    return proj(out.transpose(1, 2).reshape(b, n, d))
 
 
 class Block(nn.Module):
@@ -220,15 +281,19 @@ class Block(nn.Module):
         self.modulation = nn.Sequential(nn.SiLU(), nn.Linear(dim, 6 * dim))
 
     def forward(
-        self, x: torch.Tensor, c: torch.Tensor, rope: tuple[torch.Tensor, torch.Tensor] | None
+        self,
+        x: torch.Tensor,
+        c: torch.Tensor,
+        rope: tuple[torch.Tensor, torch.Tensor] | None,
+        mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         shift1, scale1, gate1, shift2, scale2, gate2 = self.modulation(c).chunk(6, dim=-1)
 
         h = modulate(self.norm1(x), shift1, scale1)
-        x = x + gate1[:, None] * attend(h, self.qkv, self.proj, self.heads, rope)
+        x = x + gate(gate1, attend(h, self.qkv, self.proj, self.heads, rope, mask))
 
         h = modulate(self.norm2(x), shift2, scale2)
-        return x + gate2[:, None] * self.mlp(h)
+        return x + gate(gate2, self.mlp(h))
 
 
 class FactorizedBlock(nn.Module):
@@ -239,12 +304,20 @@ class FactorizedBlock(nn.Module):
     one, which is the expressiveness being traded away for the cheaper n^2 term.
     """
 
-    def __init__(self, dim: int, heads: int, mlp_ratio: int, grid: tuple[int, int, int]) -> None:
+    def __init__(
+        self,
+        dim: int,
+        heads: int,
+        mlp_ratio: int,
+        grid: tuple[int, int, int],
+        causal: bool = False,
+    ) -> None:
         super().__init__()
         if dim % heads:
             raise ValueError(f"dim={dim} must be divisible by heads={heads}")
         self.heads = heads
         self.grid = grid
+        self.causal = causal
         self.norm_space = nn.LayerNorm(dim, elementwise_affine=False, eps=1e-6)
         self.qkv_space = nn.Linear(dim, 3 * dim)
         self.proj_space = nn.Linear(dim, dim)
@@ -260,7 +333,12 @@ class FactorizedBlock(nn.Module):
         # Nine vectors: shift, scale and gate for each of the three sub-layers.
         self.modulation = nn.Sequential(nn.SiLU(), nn.Linear(dim, 9 * dim))
 
-    def forward(self, x: torch.Tensor, c: torch.Tensor, rope) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, c: torch.Tensor, rope, mask=None) -> torch.Tensor:
+        # `mask` is accepted so both block types share a signature, and ignored: this
+        # one never needs an explicit mask. The space half lives entirely inside one
+        # tubelet-frame, where causality has nothing to say, and the time half is a
+        # plain triangle over gt tokens, which the kernel builds from is_causal.
+        del mask
         rope_space, rope_time = rope if rope is not None else (None, None)
         gt, gh, gw = self.grid
         hw = gh * gw
@@ -272,17 +350,18 @@ class FactorizedBlock(nn.Module):
         # contiguous runs of hw tokens and this reshape is free.
         h = modulate(self.norm_space(x), s_shift, s_scale).reshape(b * gt, hw, d)
         h = attend(h, self.qkv_space, self.proj_space, self.heads, rope_space)
-        x = x + s_gate[:, None] * h.reshape(b, n, d)
+        x = x + gate(s_gate, h.reshape(b, n, d))
 
         # Across time at each position. This one does need a transpose, there and back.
         h = modulate(self.norm_time(x), t_shift, t_scale)
         h = h.reshape(b, gt, hw, d).transpose(1, 2).reshape(b * hw, gt, d)
-        h = attend(h, self.qkv_time, self.proj_time, self.heads, rope_time)
+        h = attend(h, self.qkv_time, self.proj_time, self.heads, rope_time,
+                   is_causal=self.causal)
         h = h.reshape(b, hw, gt, d).transpose(1, 2).reshape(b, n, d)
-        x = x + t_gate[:, None] * h
+        x = x + gate(t_gate, h)
 
         h = modulate(self.norm_mlp(x), m_shift, m_scale)
-        return x + m_gate[:, None] * self.mlp(h)
+        return x + gate(m_gate, self.mlp(h))
 
 
 class DiT(nn.Module):
@@ -297,6 +376,7 @@ class DiT(nn.Module):
         if c.attention not in ("full", "factorized"):
             raise ValueError(f"attention must be 'full' or 'factorized', got {c.attention!r}")
         self.factorized = c.attention == "factorized"
+        self.causal = c.causal
         self.use_rope = c.positions in ("rope", "both")
         self.use_learned = c.positions in ("learned", "both")
 
@@ -321,12 +401,16 @@ class DiT(nn.Module):
             for name, (cos, sin) in tables.items():
                 self.register_buffer(f"{name}_cos", cos, persistent=False)
                 self.register_buffer(f"{name}_sin", sin, persistent=False)
+        if c.causal and not self.factorized:
+            # 2.4 MB of bool at 1,536 tokens. Not persistent: rebuilt from the config,
+            # like the RoPE tables, so it never has to match a checkpoint.
+            self.register_buffer("causal_mask", block_causal_mask(c.grid), persistent=False)
         self.time = TimeEmbedding(c.dim)
         if c.actions:
             self.action_embed = nn.Embedding(c.actions + 1, c.dim)  # + 1 for the null
 
         self.blocks = nn.ModuleList(
-            FactorizedBlock(c.dim, c.heads, c.mlp_ratio, c.grid)
+            FactorizedBlock(c.dim, c.heads, c.mlp_ratio, c.grid, c.causal)
             if self.factorized
             else Block(c.dim, c.heads, c.mlp_ratio)
             for _ in range(c.depth)
@@ -396,7 +480,13 @@ class DiT(nn.Module):
     def forward(
         self, tokens: torch.Tensor, t: torch.Tensor, actions: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """tokens: (B, N, patch_dim) noisy clip; t: (B,) flow time. Returns velocity.
+        """tokens: (B, N, patch_dim) noisy clip; t: flow time. Returns velocity.
+
+        `t` is (B,), one noise level for the whole clip, or (B, gt), one per
+        tubelet-frame. The second is what rolling forward needs: the frames already
+        generated sit at t = 1 beside the one being generated, still noisy. Each
+        tubelet-frame's time modulates only its own tokens, so with `causal` a later
+        tubelet-frame's noise level cannot reach an earlier one either.
 
         `actions` is (B, frames - 1) ints for a model built with `DiTConfig.actions`:
         what was pressed between each pair of frames. None means the null action
@@ -414,6 +504,14 @@ class DiT(nn.Module):
             raise ValueError(
                 "this model has no action conditioning; build it with DiTConfig(actions=N)"
             )
+        gt = self.config.grid[0]
+        if t.dim() == 1:
+            t = t[:, None]  # one time for the clip: a single group of every token
+        elif t.dim() != 2 or t.shape[1] != gt:
+            raise ValueError(
+                f"t must be (B,) or (B, {gt}) -- one per clip or one per tubelet-frame; "
+                f"got {tuple(t.shape)}"
+            )
         if self.use_learned:
             x = x + self.positions()
         # Cast the tables once here: the blocks would otherwise each re-cast them from
@@ -426,9 +524,10 @@ class DiT(nn.Module):
             )
         elif self.use_rope:
             rope = (self.rope_cos.to(x.dtype), self.rope_sin.to(x.dtype))
+        mask = self.causal_mask if self.causal and not self.factorized else None
         c = self.time(t)
         for block in self.blocks:
-            x = block(x, c, rope)
+            x = block(x, c, rope, mask)
         shift, scale = self.final_modulation(c).chunk(2, dim=-1)
         return self.out(modulate(self.final_norm(x), shift, scale))
 

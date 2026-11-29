@@ -76,3 +76,28 @@ def test_one_changed_action_gives_an_exact_counterfactual():
     assert not np.array_equal(a[6:], b[6:])
     assert measure.altitude_trace(b).max() > 15
     assert measure.altitude_trace(a).max() == 0
+
+
+def _crash_frame():
+    game = DinoGame(seed=0)
+    for _ in range(5000):
+        frame = game.step(0)  # run into the first obstacle
+        if game.done:
+            return frame
+    raise AssertionError("never crashed")
+
+
+def test_game_over_is_seen_on_a_real_crash_frame_and_nowhere_else():
+    assert measure.shows_game_over(_crash_frame())
+    game = DinoGame(seed=0)
+    frames = [game.step(0) for _ in range(40)]
+    assert not any(measure.shows_game_over(f) for f in frames)
+    assert not measure.shows_game_over(np.zeros_like(frames[0]))
+
+
+def test_game_over_survives_a_slightly_wrong_drawing():
+    """Generated frames get the odd pixel wrong; that should not hide a crash."""
+    frame = _crash_frame().copy()
+    rows, cols = np.nonzero(frame[10:24, 30:100])
+    frame[rows[::10] + 10, cols[::10] + 30] = False  # knock out a tenth of the pixels
+    assert measure.shows_game_over(frame)

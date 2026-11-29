@@ -70,6 +70,16 @@ class Obstacle:
         return sprites.ROCKS[self.variant]
 
 
+GAME_OVER = "GAME OVER"
+
+
+def draw_game_over(frame: np.ndarray, config: DinoConfig) -> None:
+    """The crash message, where `render` puts it: 2x size, centred, from row 12.
+    Shared with `games.dino.measure`, which looks for it in generated frames."""
+    x = (config.width - text_width(GAME_OVER, 2)) // 2
+    draw_text(frame, GAME_OVER, x, 12, scale=2)
+
+
 class DinoGame:
     def __init__(self, seed: int | None = None, config: DinoConfig | None = None) -> None:
         self.config = config or DinoConfig()
@@ -158,8 +168,7 @@ class DinoGame:
         draw_text(frame, score, c.width - 1 - text_width(score), 1)
 
         if self.done:
-            message = "GAME OVER"
-            draw_text(frame, message, (c.width - text_width(message, 2)) // 2, 12, scale=2)
+            draw_game_over(frame, c)
         return frame
 
     # ------------------------------------------------------------ internals

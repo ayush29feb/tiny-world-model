@@ -16,12 +16,26 @@ from __future__ import annotations
 import numpy as np
 
 from games.dino import sprites
-from games.dino.game import DinoConfig, DinoGame
+from games.dino.game import DinoConfig, DinoGame, draw_game_over
 
 # Columns the dino can occupy: it is 11 wide standing and 15 ducking, at a fixed x.
 DINO_COLUMNS = slice(DinoConfig.dino_x, DinoConfig.dino_x + sprites.DINO_DUCK[0].shape[1])
 REST_ROW = DinoConfig.ground_y - 1  # the row a sprite's feet sit on at altitude 0
 EMPTY = -1  # no sprite found in the band
+
+_CONFIG = DinoConfig()
+_GAME_OVER = np.zeros((_CONFIG.height, _CONFIG.width), dtype=bool)
+draw_game_over(_GAME_OVER, _CONFIG)
+
+
+def shows_game_over(frame: np.ndarray, min_share: float = 0.8) -> bool:
+    """Whether the GAME OVER message is drawn: at least `min_share` of its pixels on.
+
+    The message is 2x size in the middle of the sky, where nothing else is drawn
+    densely, so an ordinary frame lights only a few of its pixels. Below 1 so a
+    generated frame that draws it slightly wrong still counts as a crash.
+    """
+    return bool(frame[_GAME_OVER].mean() >= min_share)
 
 
 def sprite_rows(frame: np.ndarray) -> tuple[int, int]:

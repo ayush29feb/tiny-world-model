@@ -11,6 +11,13 @@ Training draws t from a logit-normal distribution (most steps at middle noise
 levels), then shifts it toward the noise end. Sampling follows the predicted
 velocity from t = 0 to 1 on a time grid with the same shift, then thresholds at 0
 to get bool pixels back.
+
+Rolling forward (`rollout`) generates one tubelet-frame at a time with the frames
+before it held clean, at t = 1. Training shows the model that arrangement through
+`context_prob`: some clips get a clean prefix, left out of the loss. Independent
+noise per tubelet-frame (diffusion forcing proper) would not do it here: the shifted
+schedule puts only 0.05% of draws above t = 0.9, so a clean past would almost never
+come up.
 """
 
 from __future__ import annotations
@@ -70,9 +77,36 @@ def _check_clip_shape(model: DiT, frames: torch.Tensor) -> None:
         )
 
 
-def _velocity_loss(model: DiT, x1, x0, t, actions: torch.Tensor | None = None):
-    xt = (1 - t[:, None, None]) * x0 + t[:, None, None] * x1
-    return F.mse_loss(model(xt, t, actions), x1 - x0)
+def clean_prefix(t: torch.Tensor, context: torch.Tensor, tubelet_frames: int) -> torch.Tensor:
+    """Per-tubelet-frame times (B, tubelet_frames): 1 for the first context[i] of clip
+    i, which are clean, and t[i] for the rest, which share the clip's noise level."""
+    block = torch.arange(tubelet_frames, device=t.device)
+    return torch.where(block[None] < context[:, None], torch.ones_like(t)[:, None], t[:, None])
+
+
+def _velocity_loss(
+    model: DiT,
+    x1,
+    x0,
+    t,
+    actions: torch.Tensor | None = None,
+    context: torch.Tensor | None = None,
+):
+    """MSE of the predicted velocity. With `context` (B,) ints, clip i's first
+    context[i] tubelet-frames are clean and excluded: at t = 1 the noise is gone
+    from the input, so x1 - x0 there is unpredictable and would only add a floor of
+    1.0 to the loss and gradients toward nothing."""
+    if context is None:
+        xt = (1 - t[:, None, None]) * x0 + t[:, None, None] * x1
+        return F.mse_loss(model(xt, t, actions), x1 - x0)
+    gt, gh, gw = model.config.grid
+    tb = clean_prefix(t, context, gt)
+    tt = tb.repeat_interleave(gh * gw, dim=1)[..., None]  # each token gets its block's t
+    xt = (1 - tt) * x0 + tt * x1
+    err = (model(xt, tb, actions) - (x1 - x0)).square().mean(dim=-1)  # (B, N)
+    noisy = torch.arange(gt, device=x1.device)[None] >= context[:, None]
+    keep = noisy.repeat_interleave(gh * gw, dim=1).to(err.dtype)
+    return (err * keep).sum() / keep.sum()
 
 
 def drop_actions(
@@ -96,6 +130,7 @@ def flow_matching_loss(
     actions: torch.Tensor | None = None,
     schedule: Schedule = Schedule(),
     action_dropout: float = 0.0,
+    context_prob: float = 0.0,
 ) -> torch.Tensor:
     """Mean squared error between predicted and true velocity, at random noise levels.
 
@@ -104,6 +139,11 @@ def flow_matching_loss(
     actions: (B, T - 1) ints for an action-conditioned model, else None.
     `action_dropout` is the share of sequences replaced by the null action, which is
     what later lets `sample` use classifier-free guidance.
+
+    `context_prob` is the share of clips trained as a rollout step: a clean prefix
+    of 1 to gt - 1 tubelet-frames (uniformly), at t = 1 and out of the loss, and the
+    rest at the clip's one noise level. The others train as before. It is what lets
+    `rollout` condition on frames it has already generated.
 
     The value depends on `schedule`: noisier levels have a higher loss, so training
     losses under different schedules can't be compared. Use `validation_loss` for that.
@@ -114,7 +154,16 @@ def flow_matching_loss(
     t = schedule.sample(x1.shape[0], x1.device)
     if actions is not None and action_dropout:
         actions = drop_actions(actions, action_dropout, model.config.actions)
-    return _velocity_loss(model, x1, x0, t, actions)
+    context = None
+    if context_prob > 0:
+        gt = model.config.grid[0]
+        if gt < 2:
+            raise ValueError("context_prob needs at least two tubelet-frames per clip")
+        b = x1.shape[0]
+        k = torch.randint(1, gt, (b,), device=x1.device)
+        use = torch.rand(b, device=x1.device) < context_prob
+        context = torch.where(use, k, torch.zeros_like(k))
+    return _velocity_loss(model, x1, x0, t, actions, context)
 
 
 VALIDATION_TS = tuple((i + 0.5) / 8 for i in range(8))  # 0.0625 ... 0.9375, evenly spaced
@@ -127,19 +176,26 @@ def validation_loss(
     noise: torch.Tensor,
     actions: torch.Tensor | None = None,
     ts: tuple[float, ...] = VALIDATION_TS,
+    context: int = 0,
 ) -> float:
     """The velocity loss averaged over a fixed, evenly spaced set of noise levels.
 
     With the same `frames` and `noise` every time, this is deterministic and does not
     depend on the training schedule, so it compares checkpoints and runs fairly.
     `noise` must have the shape of patchify(frames): (B, num_tokens, patch_dim).
+
+    `context` > 0 scores the rollout setting instead: the first `context`
+    tubelet-frames of every clip are clean and the loss is over the rest. Only
+    compare scores taken at the same `context`.
     """
     _check_clip_shape(model, frames)
     x1 = patchify(to_signed(frames), model.config.patching)
+    b = x1.shape[0]
+    prefix = torch.full((b,), context, device=x1.device) if context else None
     total = 0.0
     for t in ts:
-        tt = torch.full((x1.shape[0],), t, device=x1.device)
-        total += _velocity_loss(model, x1, noise, tt, actions).item()
+        tt = torch.full((b,), t, device=x1.device)
+        total += _velocity_loss(model, x1, noise, tt, actions, prefix).item()
     return total / len(ts)
 
 
@@ -150,6 +206,7 @@ def action_sensitivity(
     noise: torch.Tensor,
     actions: torch.Tensor,
     ts: tuple[float, ...] = VALIDATION_TS,
+    context: int = 0,
 ) -> dict[str, float]:
     """How much the loss depends on being handed the *right* actions.
 
@@ -167,10 +224,11 @@ def action_sensitivity(
     two scores coincide through no fault of the model. Check the clips carry varied
     actions before reading anything into a small gap.
     """
+    wrong = actions.roll(1, dims=0)
     return {
-        "right": validation_loss(model, frames, noise, actions, ts),
-        "wrong": validation_loss(model, frames, noise, actions.roll(1, dims=0), ts),
-        "none": validation_loss(model, frames, noise, None, ts),
+        "right": validation_loss(model, frames, noise, actions, ts, context),
+        "wrong": validation_loss(model, frames, noise, wrong, ts, context),
+        "none": validation_loss(model, frames, noise, None, ts, context),
     }
 
 
@@ -218,3 +276,59 @@ def sample(
         x = x + (t_next - t) * v
     clips = unpatchify(x, c.frames, c.height, c.width, c.patching)
     return to_bool(clips) if threshold else clips
+
+
+@torch.no_grad()
+def rollout(
+    model: DiT,
+    prompt: torch.Tensor,
+    context: int,
+    steps: int = 50,
+    generator: torch.Generator | None = None,
+    shift: float = 3.0,
+    actions: torch.Tensor | None = None,
+    guidance: float = 1.0,
+) -> torch.Tensor:
+    """Generate a clip one tubelet-frame at a time, each from the ones before it.
+
+    `prompt` is (B, T, H, W) bool; only its first `context` tubelet-frames are used,
+    and they come back unchanged. Each later tubelet-frame k starts from noise with
+    every frame before it held clean (t = 1) -- the arrangement `context_prob`
+    training shows the model -- and is then thresholded to exact +-1, so the next
+    step is conditioned on a valid frame and not a blurry estimate of one. Frames
+    after k move along with it, as in training, where they share k's noise level;
+    only k is kept. `actions` (B, T - 1) cover the whole clip: frame f's tubelet sees
+    the actions that produced it.
+
+    Costs (gt - context) x steps forward passes, against `steps` for `sample`, since
+    there is no KV cache. Meant for a causal model, where tubelet-frame k cannot see
+    the noise ahead of it; a bidirectional model runs, but each step is then also
+    shaped by frames that are still noise.
+    """
+    c = model.config
+    gt, gh, gw = c.grid
+    hw = gh * gw
+    _check_clip_shape(model, prompt)
+    if not 0 <= context < gt:
+        raise ValueError(f"context must be 0..{gt - 1} tubelet-frames, got {context}")
+    device = next(model.parameters()).device
+    b = prompt.shape[0]
+    if actions is not None and actions.shape[0] != b:
+        raise ValueError(f"got {actions.shape[0]} action sequences for {b} prompts")
+    x = patchify(to_signed(prompt.to(device)), c.patching)
+    times = sampling_times(steps, shift, device)
+    block = torch.arange(gt, device=device)
+    for k in range(context, gt):
+        start = k * hw
+        x[:, start:] = torch.randn(
+            b, c.num_tokens - start, c.patching.patch_dim, generator=generator, device=device
+        )
+        for t, t_next in zip(times[:-1], times[1:], strict=True):
+            tb = torch.where(block < k, 1.0, t).expand(b, gt)
+            v = model(x, tb, actions)
+            if guidance != 1.0 and actions is not None:
+                uncond = model(x, tb, None)
+                v = uncond + guidance * (v - uncond)
+            x[:, start:] += (t_next - t) * v[:, start:]
+        x[:, start : start + hw] = torch.where(x[:, start : start + hw] > 0, 1.0, -1.0)
+    return to_bool(unpatchify(x, c.frames, c.height, c.width, c.patching))

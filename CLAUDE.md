@@ -94,6 +94,16 @@ inputs `frames[:, :-1]` with `actions`, and targets `frames[:, 1:]`.
   press on the ground does anything. The model has to learn that.
 - **`start_tick` is for checking the data, not a model input.**
 - About 1 clip in 80 contains a crash at the default noise. A batch of 16 often has none.
+- **The bot's keys are a function of what is on screen, so an action-conditioned model
+  learns the bot's policy along with the game.** The bot presses JUMP when an obstacle
+  comes close and crashes are rare, so in the data "a rock arrives" and "the dino
+  jumps" always happen together. Rolled out with NOOP held while a rock approaches --
+  where the real game crashes -- the causal model jumps anyway, on the bot's schedule:
+  5/16 prompts at step 2,000 and **7/16 at step 6,000**, every one a prompt whose real
+  clip has the bot jumping, 6 of the 7 within a frame of the bot's own jump. More
+  training on this data makes it *worse*: the model learns the policy better. Only the
+  random presses (`max_noise`, 2% by default) separate keys from state. The fix is
+  `random_keys`, below, which separates them without costing late-game coverage.
 - The stream never ends: count steps, not epochs. Re-iterating the same dataset replays
   the same clips; use another seed (e.g. `DinoClips(seed=1)`) for a fixed validation set.
 
@@ -111,6 +121,59 @@ bots keep restarting, so clips pile up in the slow opening. Measured over 3000 c
 
 After changing bots, noise or game speed, re-measure the `start_tick` spread and crash
 rate. It is easy to end up with data that is mostly the first 500 frames.
+
+### The data mix: `random_keys`
+
+The share of clips whose keys ignore the screen (`clip_stream`, `DinoClips`,
+`TrainConfig.random_keys`, `--random-keys`; default 0). Each such clip is played on a
+`deepcopy` of a bot's game with `random_keys()`: a uniformly chosen key held for a
+geometric number of frames (mean 6), so jumps still happen. The copy starts wherever
+the bot has got to and sees the same obstacles -- the game's randomness does not
+depend on the keys. The bot's own game then carries on unrecorded for the same number
+of frames, so the copy's crashes never restart it, and coverage does not pile into
+the opening the way it does with `max_noise`. Measured over 3,000 clips (seed 7):
+
+| `random_keys` | late game (>1500 frames) | clips with a crash | frames frozen after one | JUMP with an obstacle near vs clear | clips/s, 1 core |
+|---|---|---|---|---|---|
+| 0 | 26% | 1.6% | 0.7% | 45.8% vs 13.5% | 849 |
+| 0.25 | 34% | 10.1% | 4.7% | 42.7% vs 18.1% | 723 |
+| 0.5 | 31% | 20.0% | 9.8% | 38.1% vs 23.2% | 644 |
+| 1 (random clips only) | 25% | 36.7% | | **32.2% vs 33.9%** | |
+
+"Near" is any on-pixel in the 20 columns in front of the dino at obstacle height. Late
+game reads 26% here against 35% in the `max_noise` table at the same setting: the two
+were measured on different seeds, and with 64 bots supplying every clip that number
+moves a lot between seeds. Read rows of one table against each other, not across.
+
+- **`random_keys=0` leaves the stream byte-identical** (it draws nothing extra from
+  the RNG), and `test_the_default_stream_has_not_changed` pins it by hash. That stream
+  is also where the validation clips come from, so the validation set -- and every
+  validation loss ever recorded -- stays comparable. Validation stays bot-only even
+  when training uses random keys.
+- If that test fails after a deliberate engine change, update the hash and note that
+  validation losses before and after are not comparable.
+- **It removes the confound.** Run `dino-dit256x12-causal-rk`: 5k steps from the
+  10k causal clean-prefix checkpoint with `--random-keys 0.5`, otherwise unchanged
+  (A100, ~$0.60). Scored on 24 prompts taken straight from bots, each keeping a copy
+  of its game, so the engine replays what NOOP or JUMP *really* does from there,
+  obstacles included: 12 where holding NOOP truly crashes, 12 where it doesn't.
+  Crashes are read with `measure.shows_game_over`.
+
+  | | before (bot-only data) | after (`random_keys` 0.5) |
+  |---|---|---|
+  | NOOP into an obstacle: crashed (should be 12/12) | **0**/12 | **10**/12 |
+  | NOOP into an obstacle: jumped over it instead | 9/12 | **0**/12 |
+  | NOOP, nothing coming: jumped or crashed (should be 0) | 3/12 | **0**/12 |
+  | JUMP held: jumped on time (24 prompts) | 23/24 | **24/24** |
+  | JUMP held: crashed (the engine says 3) | 0 | 2 |
+  | validation loss, bot-only clips (EMA) | 0.0169 | **0.0161** |
+
+  Before, across 15 situations where the real game crashes, the model never drew a
+  crash: it had learned that this dino does not die. After, its crashes mostly land
+  within a frame of the true one, usually one frame early (true/model: 6/5, 7/6,
+  14/11, 7/6, 16/16, 7/7, 16/15, 19/18, 13/16, 6/4); the two misses neither crash nor
+  jump. Training half on random keys cost nothing at modelling the bot's play -- the
+  bot-only validation loss went *down*.
 
 ### Throughput
 
@@ -184,6 +247,120 @@ because at 1,536 tokens most compute is attention between tokens: width 256 cost
 about 2.7× more per layer, not 4×. To cut compute, reduce tokens (factorized
 space/time attention, fewer frames) before reducing width. A 128 vs 256 comparison
 has not been run yet.
+
+### Block-causal attention (`DiTConfig.causal`)
+
+Off by default; every checkpoint so far is bidirectional. On, a tubelet-frame's 96
+tokens attend to each other and to every earlier tubelet-frame, never a later one: a
+lower block-triangle over the 16 time slots, built by `block_causal_mask` and held as
+a non-persistent buffer like the RoPE tables (2.4 MB of `bool`).
+
+**Masking the future is what makes the action conditioning load-bearing.** Both arms
+warm-started from the 30k bidirectional checkpoint with the action embedding at 10x lr
+and no weight decay, 600 steps at batch 8 on MPS, run in one process on the same probe
+clips, the same noise and the same batches in the same order, so the mask is the only
+difference. The measurement is `action_sensitivity`: the velocity loss with the clip's
+own actions against the same clips given another clip's actions.
+
+| at step 600 | bidirectional | block-causal |
+|---|---|---|
+| loss, right actions, 8 noise levels | 0.0195 | 0.0268 |
+| gap, wrong vs right | 0.7% | **6.9%** |
+| loss, right actions, 2 noisiest levels | 0.0323 | 0.0417 |
+| gap there | 1.9% | **16.4%** |
+| that gap in absolute terms | 0.0006 | **0.0068** |
+| action embedding norm (from 0.64) | 1.67 | **2.71** |
+
+The relative gap is 8.6x larger and the absolute gap 11x, so it is not an artifact of
+dividing into a bigger loss -- a bigger denominator would shrink the percentage. At the
+noisiest levels the causal arm was still climbing when the run ended (3.3, 8.1, 7.0,
+9.4, 15.9, 16.4% per 100 steps) while the bidirectional one had settled around 1.5-1.9%.
+This is the direct test of why a bidirectional model barely needs its actions: seeing
+all 32 frames it can read a jump off the frames either side of it, and one JUMP only
+moves 1.78% of a clip's pixels. Mask the future and the label is the only way to know.
+
+**A causal model is a worse clip reconstructor, necessarily.** Its loss with the right
+actions is 37% higher (0.0268 against 0.0195) because it sees half the context. That is
+the price of being rollable, not a regression -- but it means **a causal run and a
+bidirectional one can never be compared on validation loss.** Compare causal runs only
+with each other. Both arms here also started from weights trained for full attention,
+which handicaps the causal one; a from-scratch causal run has not been measured.
+
+- **Causality is per tubelet-frame, not per frame.** A tubelet spans `patch_t = 2`
+  frames, so frames 2k and 2k+1 see each other, and the unit generated at a time is a
+  2-frame block. Frame-by-frame causality needs `patch_t = 1`, which doubles the
+  tokens to 3,072.
+- **Nothing but attention mixes tokens, so the mask is the whole guarantee.**
+  LayerNorm is per token, adaLN comes from the flow time alone, and each action is
+  added only to the tubelet-frame it produces. The test perturbs the last block and
+  checks every earlier output is unchanged **to the bit** -- it is, because masked
+  pairs get exactly zero weight -- with a bidirectional control beside it that fails
+  the same assertion, so the test cannot pass vacuously.
+- **Factorized attention takes no mask.** Its space half sits inside one
+  tubelet-frame, where causality says nothing, and its time half is a plain triangle
+  over 16 tokens, so it uses SDPA's `is_causal` instead.
+- **Cost on this laptop: 8-11%** (1.352 -> 1.467 s/step at width 256 x 12, batch 8,
+  MPS; 0.57 -> 0.51 steps/s over the 600-step A/B above). An explicit mask rules out the flash kernel, so expect worse on an A100, where
+  flash is part of why it beats the T4 by 7.1x. **Measured: 37%** (572 -> ~360 clips/s,
+  99.8 -> 62.7 TFLOPS, A100, width 256 x 12, batch 64, compiled). `flops_per_clip`
+  still counts every pair on purpose: the masked kernel scores them all and discards
+  the future half, so the number stays comparable across `causal`.
+- **Causal attention alone does not make a model you can roll forward.** That also
+  needs the past at a different noise level from the present -- see "Rolling
+  forward" below.
+
+### Rolling forward (`flow.rollout`, `TrainConfig.context_prob`)
+
+- **The flow time can be one per tubelet-frame.** `model(x, t)` takes `t` as `(B,)`,
+  one level for the clip, or `(B, 16)`, one per tubelet-frame; adaLN then modulates
+  each tubelet-frame's tokens with its own time. No new weights, so every checkpoint
+  takes either. `(B,)` is the same arithmetic as before. In a causal model, raising
+  the last tubelet-frame's noise level leaves every earlier output identical to the
+  bit (tested).
+- **`rollout(model, prompt, context, actions=...)`** keeps the prompt's first
+  `context` tubelet-frames and generates each later one from noise with everything
+  before it clean (t = 1), then thresholds it to exact +-1 before moving on, so the
+  next step is conditioned on a valid frame, not a blurry estimate of one. Frames
+  after the one being made move along with it, as in training, and are discarded.
+  Cost: `(16 - context) x steps` forward passes, against `steps` for `sample`; there
+  is no KV cache.
+- **Train for it with `context_prob`**, the share of clips trained as a rollout
+  step: a clean prefix of 1-15 tubelet-frames (uniform), left out of the loss, and
+  the rest at the clip's one noise level. The prefix is excluded because at t = 1
+  the noise is gone from the input, so the target `x1 - x0` there is unpredictable:
+  it would add a floor of 1.0 to the loss and gradients toward nothing.
+- **Why not diffusion forcing** (an independent noise level per tubelet-frame): the
+  shifted schedule puts only **0.05%** of draws above t = 0.9 (0.002% above 0.95), so
+  independent levels would almost never show the model the clean past that rollout
+  hands it. A clean prefix shows it exactly that.
+- **`validation_loss(..., context=k)`** scores the rollout setting: first `k`
+  tubelet-frames clean, loss over the rest. Only compare scores at the same `k`.
+- **Measured: rolled-out clips follow JUMP, on time.** Run `dino-dit256x12-causal-ctx`:
+  warm-started from the 47,500-step bidirectional model, `--causal --actions 3
+  --context-prob 0.5`, 10k steps, batch 64, lr 3e-4 wsd (action embedding at 10x), A100,
+  ~$1. Scored on 16 real prompts (8 frames, dino on the ground), rolled forward 24
+  frames with JUMP held vs NOOP, same noise. Altitude depends only on the keys, so
+  the engine (`measure.play`) gives the exact true trace, and a jump is judged by its
+  **onset** -- the first frame at 4 px, which the engine reaches the frame after the
+  press. Later readings are not trusted: a rock or bird crossing the dino's columns
+  corrupts them.
+
+  | | step 2,000 | step 6,000 | step 10,000 (cooled) |
+  |---|---|---|---|
+  | JUMP: jumped | 16/16 | 16/16 | 15/16 |
+  | JUMP: onset exactly on time | 12 | **14** | **14** |
+  | NOOP: jumped anyway (should be 0) | 5 | 7 | 7 |
+  | rollout-setting loss, 4 clean tubelet-frames | 0.0173 | 0.0119 | 0.0110 |
+  | wrong-actions gap there (noisiest levels) | 20% (73%) | **36% (97%)** | 36% (99%) |
+
+  When it jumps, the arc matches the engine to the pixel (4 7 10 12 ... 7 4 0). The
+  NOOP failures are the data confound above, not the model. Rollouts stay clean
+  over 12 steps: sprites intact, obstacles scrolling, the score counting. An earlier
+  laptop run (800 steps at batch 8) jumped one frame late on most clips; that was
+  under-training and was gone by step 2,000.
+- Not built yet: a sliding window past 32 frames, noise on the context (GameNGen's
+  fix for drift over long rollouts), and showing `context_prob` runs' rollout loss in
+  the training monitor.
 
 ### Flow matching (`flow.py`)
 
@@ -321,6 +498,7 @@ plotted on the speed panel.
 | Training, width 512 x 12 | Modal A100, batch 64 | ~160 clips/s, 83.8 TFLOPS (27%), 34.9 GB |
 | Training, width 512 x 12 | Modal A100, batch 64, **compiled** | ~265 clips/s, **138 TFLOPS (44%)**, 27.1 GB |
 | Training, width 256 x 12 | Modal A100, batch 64, compiled | **~572 clips/s**, 99.8 TFLOPS (32%), 13.6 GB |
+| Training, width 256 x 12, block-causal | Modal A100, batch 64, compiled | ~360 clips/s, 62.7 TFLOPS (20%), 12.9 GB |
 
 Training is model-bound everywhere: 2 data workers make ~2,700 clips/s, more than any
 of these consume. The Mac is only good for checking that things run.

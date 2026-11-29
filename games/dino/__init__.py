@@ -5,7 +5,7 @@ The engine and rollout code need only numpy. `games.dino.dataset` (PyTorch) and
 """
 
 from games.dino.game import Action, DinoConfig, DinoGame, Obstacle
-from games.dino.rollout import Bot, Clip, clip_stream, scripted_action
+from games.dino.rollout import Bot, Clip, clip_stream, random_keys, scripted_action
 
 __all__ = [
     "Action",
@@ -15,5 +15,6 @@ __all__ = [
     "DinoGame",
     "Obstacle",
     "clip_stream",
+    "random_keys",
     "scripted_action",
 ]

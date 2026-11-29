@@ -33,6 +33,7 @@ class DinoClips(IterableDataset):
         num_bots: int = 64,
         max_noise: float = 0.02,
         max_episode_frames: int = 3000,
+        random_keys: float = 0.0,
     ) -> None:
         super().__init__()
         self.seed = seed
@@ -40,6 +41,7 @@ class DinoClips(IterableDataset):
         self.num_bots = num_bots
         self.max_noise = max_noise
         self.max_episode_frames = max_episode_frames
+        self.random_keys = random_keys
 
     def __iter__(self):
         # Each worker needs its own stream, or every worker would play the exact
@@ -49,7 +51,12 @@ class DinoClips(IterableDataset):
         stream_seed = int(np.random.SeedSequence([self.seed, worker_id]).generate_state(1)[0])
 
         for clip in clip_stream(
-            stream_seed, self.clip_len, self.num_bots, self.max_noise, self.max_episode_frames
+            stream_seed,
+            self.clip_len,
+            self.num_bots,
+            self.max_noise,
+            self.max_episode_frames,
+            self.random_keys,
         ):
             yield {
                 "frames": torch.from_numpy(clip.frames),

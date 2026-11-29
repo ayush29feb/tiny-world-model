@@ -69,6 +69,16 @@ class TrainConfig:
     # Ignored unless the model is action-conditioned. This is what gives `guidance`
     # an unconditional branch to steer away from at sampling time.
     action_dropout: float = 0.1
+    # Share of clips trained as a rollout step: a clean prefix of 1..gt-1
+    # tubelet-frames, out of the loss, the rest at one noise level. 0 trains every
+    # clip at a single noise level, as before. Needed for `flow.rollout`; meant for a
+    # causal model. See `flow.flow_matching_loss`.
+    context_prob: float = 0.0
+    # Share of training clips whose keys ignore the screen (games.dino.rollout). The
+    # bot's keys follow the obstacles, so without these the model learns its policy
+    # with the game. The validation clips stay bot-only, so val losses remain
+    # comparable with every earlier run.
+    random_keys: float = 0.0
 
     data_seed: int = 0
     num_workers: int = 2
@@ -297,6 +307,7 @@ _LEGACY_MODEL_SETTINGS = {
     "rope_theta": 100.0,
     "attention": "full",
     "actions": 0,
+    "causal": False,
 }
 
 
@@ -445,7 +456,9 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
 
     # Clips have one more frame than actions; clip_len = frames - 1 gives the model's size.
     # Offsetting the seed by the resume step avoids replaying clips already trained on.
-    dataset = DinoClips(seed=cfg.data_seed + start, clip_len=cfg.model.frames - 1)
+    dataset = DinoClips(
+        seed=cfg.data_seed + start, clip_len=cfg.model.frames - 1, random_keys=cfg.random_keys
+    )
     loader = DataLoader(
         dataset,
         batch_size=cfg.batch_size,
@@ -516,7 +529,7 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
         opt.zero_grad(set_to_none=True)
         with torch.autocast("cuda", dtype=torch.float16, enabled=use_amp):
             loss = flow_matching_loss(
-                step_model, frames, actions, cfg.schedule, cfg.action_dropout
+                step_model, frames, actions, cfg.schedule, cfg.action_dropout, cfg.context_prob
             )
         scaler.scale(loss).backward()
         scaler.unscale_(opt)
@@ -552,7 +565,10 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
                     "loss": mean_loss,
                     "clips_per_sec": clips_per_sec,
                     "tflops": clips_per_sec * flops_per_clip / 1e12,
-                    "lr": opt.param_groups[0]["lr"],
+                    # The base rate. In a warm-started run group 0 is the fresh
+                    # parameters at fresh_param_lr_mult times it, which would read
+                    # 10x high here and on the lr plot.
+                    "lr": _lr_at(step, cfg),
                     **gpu_stats(device),
                     **val,
                 },

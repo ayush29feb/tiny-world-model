@@ -13,6 +13,7 @@ frame[t] --action[t]--> frame[t + 1].
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -37,6 +38,23 @@ def scripted_action(game: DinoGame) -> Action:
     return Action.JUMP if gap <= game.speed * 4 else Action.NOOP
 
 
+def random_keys(rng: np.random.Generator, n: int, mean_hold: float) -> np.ndarray:
+    """`n` keys from a player who never looks at the screen.
+
+    Each key is chosen uniformly from the actions and held for a geometric number of
+    frames, `mean_hold` on average. Held rather than redrawn every frame because a
+    real jump needs JUMP held, and a key flipped every frame would look like nobody's
+    play. What matters is that nothing here depends on the game.
+    """
+    keys = np.empty(n, dtype=np.int64)
+    i = 0
+    while i < n:
+        hold = int(rng.geometric(1 / mean_hold))
+        keys[i : i + hold] = rng.integers(len(Action))
+        i += hold
+    return keys
+
+
 @dataclass(frozen=True)
 class Clip:
     frames: np.ndarray  # (clip_len + 1, height, width) bool
@@ -54,12 +72,24 @@ class Bot:
 
     A game ends when the dino crashes or after `max_episode_frames`, so a bot that
     makes no mistakes cannot stay in one game forever.
+
+    A share `random_keys` of its clips are recorded on a branch: a copy of its game
+    played with `random_keys()` instead of the bot, see `record`.
     """
 
-    def __init__(self, rng: np.random.Generator, max_noise: float, max_episode_frames: int):
+    def __init__(
+        self,
+        rng: np.random.Generator,
+        max_noise: float,
+        max_episode_frames: int,
+        random_keys: float = 0.0,
+        mean_hold: float = 6.0,
+    ):
         self.rng = rng
         self.max_noise = max_noise
         self.max_episode_frames = max_episode_frames
+        self.random_keys = random_keys
+        self.mean_hold = mean_hold
         self.game = DinoGame()
         self._new_game()
 
@@ -88,9 +118,20 @@ class Bot:
         If the dino crashes partway, the clip is filled out with the frozen
         game-over frame, so the data also shows that nothing moves after a crash.
         The next clip from this bot then starts a new game.
+
+        With probability `random_keys` the keys come from a player who ignores the
+        screen instead, played on a copy of the game: the clip starts wherever the
+        bot has got to, sees the same obstacles (the game's randomness does not
+        depend on the keys), and crashes as often as random play does. The bot's own
+        game then carries on unrecorded for the same number of frames, as if it had
+        played them, so those crashes never send it back to the opening.
         """
         if self._game_over():
             self._new_game()
+        # Guarded so that random_keys=0 draws nothing extra from the stream, and
+        # every clip -- the validation set's included -- stays what it always was.
+        if self.random_keys and self.rng.random() < self.random_keys:
+            return self._record_branch(clip_len)
         start_tick = self.game.tick
         frames, actions, done = [self.frame], [], [self.game.done]
         for _ in range(clip_len):
@@ -106,6 +147,19 @@ class Bot:
             start_tick=start_tick,
         )
 
+    def _record_branch(self, clip_len: int) -> Clip:
+        branch = copy.deepcopy(self.game)
+        keys = random_keys(self.rng, clip_len, self.mean_hold)
+        frames, done = [self.frame], [branch.done]
+        for key in keys:
+            frames.append(branch.step(int(key)))
+            done.append(branch.done)
+        start_tick = self.game.tick
+        self.fast_forward(clip_len)
+        return Clip(
+            frames=np.stack(frames), actions=keys, done=np.array(done), start_tick=start_tick
+        )
+
 
 def clip_stream(
     seed: int,
@@ -113,6 +167,8 @@ def clip_stream(
     num_bots: int = 64,
     max_noise: float = 0.02,
     max_episode_frames: int = 3000,
+    random_keys: float = 0.0,
+    mean_hold: float = 6.0,
 ) -> Iterator[Clip]:
     """Yield clips forever, each from a randomly chosen bot. Deterministic from `seed`.
 
@@ -125,12 +181,20 @@ def clip_stream(
           0.05                   22%                              2.5%
           0.02                   35%                              1.2%
 
+    `random_keys` is the share of clips whose keys ignore the screen (see
+    `Bot.record`). The bot presses JUMP exactly when a rock comes close, so in its
+    clips the key and the obstacle always arrive together, and a model trained on
+    them learns the bot's policy along with the game: told NOOP as a rock arrives,
+    it jumps anyway. Random keys are the only clips where the two come apart.
+
     At startup every bot fast-forwards a random number of frames, so the bots are
     spread across all points in a game from the very first clip. That costs about
     num_bots * max_episode_frames / 2 frames of play once (a second or two).
     """
     rng = np.random.default_rng(seed)
-    bots = [Bot(rng, max_noise, max_episode_frames) for _ in range(num_bots)]
+    bots = [
+        Bot(rng, max_noise, max_episode_frames, random_keys, mean_hold) for _ in range(num_bots)
+    ]
     for bot in bots:
         bot.fast_forward(int(rng.integers(max_episode_frames)))
 

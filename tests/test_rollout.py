@@ -5,7 +5,7 @@ import itertools
 import numpy as np
 import pytest
 
-from games.dino import Bot, clip_stream
+from games.dino import Bot, clip_stream, random_keys
 
 
 def take(stream, n):
@@ -114,3 +114,60 @@ def test_each_worker_plays_its_own_games():
     for a in from_worker_0["frames"]:
         for b in from_worker_1["frames"]:
             assert not torch.equal(a, b), "two workers produced the same clip"
+
+
+# --- clips with keys that ignore the screen ------------------------------------------
+
+
+def test_the_default_stream_has_not_changed():
+    """Pins the bot-only stream, which is also where the validation clips come from.
+
+    If this fails after a deliberate change to the engine or the bots, update the
+    hash -- and know that validation losses before and after the change are not
+    comparable. If it fails after anything else, the data changed by accident.
+    """
+    import hashlib
+
+    h = hashlib.sha256()
+    for clip in take(clip_stream(seed=1, clip_len=31), 40):
+        h.update(clip.frames.tobytes())
+        h.update(clip.actions.tobytes())
+    assert h.hexdigest() == "bd5cfb797766c9dcfbfa75dada2ccae569a0a88b73e3b1e6ac7da6a10675b005"
+
+
+def test_random_keys_are_held_for_a_while_and_cover_every_action():
+    keys = random_keys(np.random.default_rng(0), 6000, mean_hold=6.0)
+    assert set(keys.tolist()) == {0, 1, 2}
+    changes = np.flatnonzero(np.diff(keys)) + 1
+    # A key drawn again just extends the run, so runs average a bit over mean_hold.
+    assert 6 <= np.diff(changes).mean() <= 11
+
+
+def test_random_key_clips_ignore_the_screen():
+    """The point of them: a JUMP is no likelier with a rock in front of the dino."""
+    clips = take(clip_stream(seed=2, clip_len=31, num_bots=16, random_keys=1.0), 600)
+    near = np.concatenate([c.frames[:-1, 26:42, 26:46].any(axis=(1, 2)) for c in clips])
+    jump = np.concatenate([c.actions == 1 for c in clips])
+    assert abs(jump[near].mean() - jump[~near].mean()) < 0.05
+
+    bot = take(clip_stream(seed=2, clip_len=31, num_bots=16), 600)
+    near = np.concatenate([c.frames[:-1, 26:42, 26:46].any(axis=(1, 2)) for c in bot])
+    jump = np.concatenate([c.actions == 1 for c in bot])
+    assert jump[near].mean() - jump[~near].mean() > 0.2  # the bot's own keys do follow it
+
+
+def test_a_random_key_clip_branches_off_without_ending_the_bots_game():
+    """Random keys crash a lot. If those crashes ended the bot's own game, it would
+    restart, and its clips would pile up in the slow opening again."""
+    bot = Bot(np.random.default_rng(0), max_noise=0.0, max_episode_frames=10**6,
+              random_keys=1.0)
+    bot.fast_forward(500)
+    crashed = 0
+    for _ in range(30):
+        before, tick = bot.frame.copy(), bot.game.tick
+        clip = bot.record(16)
+        assert np.array_equal(clip.frames[0], before)  # starts where the bot was
+        assert clip.start_tick == tick
+        assert bot.game.tick == tick + 16 and not bot.game.done  # its own game went on
+        crashed += clip.done.any()
+    assert crashed > 0, "random keys should crash now and then, or this tests nothing"

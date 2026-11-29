@@ -1,6 +1,7 @@
 """Tests for the training loop, GIF rendering and the live notebook monitor."""
 
 import io
+import math
 from dataclasses import replace
 
 import pytest
@@ -561,3 +562,64 @@ def test_a_seeded_run_resumes_with_its_groups_intact(tmp_path):
     )
     assert resumed is not None
     assert torch.load(target / "checkpoint.pt", weights_only=False)["step"] == 8
+
+
+def test_a_causal_run_will_not_resume_a_bidirectional_checkpoint(tmp_path):
+    """Masking attention changes what every weight means, so the two are different
+    models even though their tensors line up exactly. Nothing would raise on its own:
+    the mask is a buffer, not a parameter, so the load would quietly succeed."""
+    bidirectional = tiny_config(steps=2, checkpoint_dir=str(tmp_path), checkpoint_every=2)
+    train(bidirectional, monitor=Recorder())
+
+    causal = tiny_config(
+        steps=4,
+        model=replace(bidirectional.model, causal=True),
+        checkpoint_dir=str(tmp_path),
+    )
+    with pytest.raises(ValueError, match="causal: checkpoint has False, config has True"):
+        train(causal, monitor=Recorder())
+
+
+def test_checkpoints_from_before_causal_attention_resume_as_bidirectional(tmp_path):
+    """Every checkpoint so far was trained without the setting, so its absence has to
+    read as the old behaviour rather than as a mismatch."""
+    cfg = tiny_config(steps=2, checkpoint_dir=str(tmp_path), checkpoint_every=2)
+    train(cfg, monitor=Recorder())
+
+    path = tmp_path / "checkpoint.pt"
+    state = torch.load(path, map_location="cpu", weights_only=False)
+    del state["config"]["model"]["causal"]
+    torch.save(state, path)
+
+    train(replace(cfg, steps=4), monitor=Recorder())  # resumes rather than raising
+
+
+def test_a_causal_run_trains_with_a_clean_prefix():
+    """context_prob reaches the loss from TrainConfig, on the model it is meant for."""
+    causal = DiTConfig(frames=8, dim=32, depth=2, heads=2, causal=True, actions=len(Action))
+    rec = Recorder()
+    train(tiny_config(model=causal, context_prob=0.5, steps=4), monitor=rec)
+    assert rec.logs and all(math.isfinite(m["loss"]) for _, m in rec.logs)
+
+
+def test_the_logged_lr_is_the_base_rate_even_with_fresh_parameters(tmp_path):
+    """A warm start puts the fresh parameters in their own group at
+    fresh_param_lr_mult times the rate. The log reported group 0 -- which is that
+    one -- so a run warming up to 3e-4 read 3e-4 at step 50 instead of 3e-5."""
+    source = tmp_path / "source"
+    train(tiny_config(checkpoint_dir=str(source)), monitor=Recorder())
+    rec = Recorder()
+    cfg = tiny_config(
+        model=TINY_ACTIONS, steps=4, lr=1e-3, warmup_steps=100,
+        init_from=str(source / "checkpoint.pt"), fresh_param_lr_mult=10.0,
+    )
+    train(cfg, monitor=rec)
+
+    for step, metrics in rec.logs:
+        assert metrics["lr"] == pytest.approx(1e-3 * step / 100), step
+
+
+def test_training_reads_clips_with_random_keys():
+    rec = Recorder()
+    train(tiny_config(model=TINY_ACTIONS, random_keys=0.5, steps=2), monitor=rec)
+    assert rec.logs and all(math.isfinite(m["loss"]) for _, m in rec.logs)

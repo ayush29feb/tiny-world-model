@@ -9,11 +9,13 @@ torch = pytest.importorskip("torch")
 
 from games.dino import clip_stream  # noqa: E402
 from games.dino.game import Action  # noqa: E402
-from tiny_world_model.dit import DiT, DiTConfig  # noqa: E402
+from tiny_world_model.dit import DiT, DiTConfig, block_causal_mask  # noqa: E402
 from tiny_world_model.flow import (  # noqa: E402
     action_sensitivity,
+    clean_prefix,
     drop_actions,
     flow_matching_loss,
+    rollout,
     sample,
     validation_loss,
 )
@@ -546,3 +548,249 @@ def test_a_model_that_ignores_its_actions_scores_the_same_three_ways():
     scores = action_sensitivity(model, frames, noise, actions)
 
     assert scores["right"] == scores["wrong"] == scores["none"]
+
+
+# --- block-causal attention ------------------------------------------------------
+
+# Eight frames at patch_t=2 gives four tubelet-frames, so there is a middle as well
+# as two ends: enough for "the past" and "the future" to be distinct from "itself".
+CAUSAL = replace(TINY, frames=8, causal=True)
+BIDIRECTIONAL = replace(CAUSAL, causal=False)
+
+
+def tubelet_frames(config: DiTConfig) -> int:
+    return config.grid[1] * config.grid[2]  # tokens in one tubelet-frame
+
+
+def leaks_backwards(config: DiTConfig) -> tuple[bool, bool]:
+    """Change the last tubelet-frame's tokens; report what moved.
+
+    Returns (did anything before it move, did it itself move). The second is the
+    control: a perturbation that changed nothing anywhere would pass the first
+    assertion for the wrong reason.
+    """
+    model = woken(config)
+    hw = tubelet_frames(config)
+    last = (config.grid[0] - 1) * hw
+    x = torch.randn(1, config.num_tokens, config.patching.patch_dim)
+    t = torch.rand(1)
+
+    before = model(x, t)
+    changed = x.clone()
+    changed[:, last:] = torch.randn_like(changed[:, last:])
+    after = model(changed, t)
+
+    return (
+        not torch.equal(before[:, :last], after[:, :last]),
+        not torch.equal(before[:, last:], after[:, last:]),
+    )
+
+
+def test_block_causal_mask_allows_the_present_and_the_past():
+    mask = block_causal_mask((4, 6, 16))
+    hw = 6 * 16
+
+    assert mask.shape == (4 * hw, 4 * hw)
+    # A token in tubelet-frame 2 sees frames 0, 1 and 2 whole, and nothing after.
+    row = mask[2 * hw + 5]
+    assert row[: 3 * hw].all()
+    assert not row[3 * hw :].any()
+    # Within a tubelet-frame it is unrestricted in both directions -- that is the
+    # "block" in block-causal, and why patch_t frames are generated together.
+    assert mask[2 * hw][2 * hw + hw - 1] and mask[2 * hw + hw - 1][2 * hw]
+    # Exactly the lower block triangle: (gt + 1) / 2gt of all pairs.
+    assert mask.sum() == sum((i + 1) * hw * hw for i in range(4))
+
+
+def test_a_causal_model_cannot_see_a_later_tubelet_frame():
+    """The whole point. Nothing but attention mixes tokens, so if the mask is right
+    the earlier outputs are identical to the bit, not merely close."""
+    leaked, itself_changed = leaks_backwards(CAUSAL)
+    assert not leaked
+    assert itself_changed
+
+
+def test_a_bidirectional_model_does_see_a_later_tubelet_frame():
+    """The control that gives the test above its teeth: the same perturbation on the
+    same architecture without the mask reaches every earlier token."""
+    leaked, itself_changed = leaks_backwards(BIDIRECTIONAL)
+    assert leaked
+    assert itself_changed
+
+
+def test_factorized_attention_is_causal_too():
+    """Factorized attention takes no mask: its time half is a plain triangle, so it
+    goes through is_causal instead. Same guarantee, so it gets the same test."""
+    config = replace(CAUSAL, attention="factorized")
+    leaked, itself_changed = leaks_backwards(config)
+    assert not leaked
+    assert itself_changed
+
+    leaked, _ = leaks_backwards(replace(config, causal=False))
+    assert leaked
+
+
+def test_a_causal_model_still_conditions_on_its_actions():
+    config = replace(CAUSAL, actions=len(Action))
+    model = woken(config)
+    x = torch.randn(2, config.num_tokens, config.patching.patch_dim)
+    t = torch.rand(2)
+    actions = torch.zeros(2, config.frames - 1, dtype=torch.long)
+    jumped = actions.clone()
+    jumped[:, 1] = Action.JUMP
+    assert not torch.allclose(model(x, t, actions), model(x, t, jumped))
+
+
+def test_an_action_does_not_reach_an_earlier_frame():
+    """Conditioning must not smuggle the future in by the back door: each action is
+    added to the tubelet-frame it produces, so a later action has to stay invisible."""
+    config = replace(CAUSAL, actions=len(Action))
+    model = woken(config)
+    hw = tubelet_frames(config)
+    last = (config.grid[0] - 1) * hw
+    x = torch.randn(1, config.num_tokens, config.patching.patch_dim)
+    t = torch.rand(1)
+    actions = torch.zeros(1, config.frames - 1, dtype=torch.long)
+    later = actions.clone()
+    later[:, -1] = Action.JUMP  # the very last action, inside the last tubelet-frame
+
+    assert torch.equal(model(x, t, actions)[:, :last], model(x, t, later)[:, :last])
+
+
+def test_the_causal_mask_is_not_saved_in_checkpoints():
+    """It is derived from the config, like the RoPE tables. A persistent buffer here
+    would make every causal checkpoint unloadable by `seed_from_checkpoint`, which
+    refuses a checkpoint holding tensors this model has no place for."""
+    assert not any("causal" in key for key in DiT(CAUSAL).state_dict())
+
+
+def test_a_causal_model_trains():
+    torch.manual_seed(0)
+    model = DiT(replace(CAUSAL, actions=len(Action)))
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    frames = real_clips(4, frames=CAUSAL.frames)
+    actions = real_actions(4, frames=CAUSAL.frames)
+
+    losses = []
+    for _ in range(20):
+        loss = flow_matching_loss(model, frames, actions)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        losses.append(loss.item())
+
+    assert losses[-1] < losses[0]
+
+
+# --- a flow time per tubelet-frame, clean-prefix training and rollout -------------
+
+
+def test_one_time_for_the_clip_is_the_same_time_for_every_tubelet_frame():
+    model = woken(CAUSAL)
+    x = torch.randn(2, CAUSAL.num_tokens, CAUSAL.patching.patch_dim)
+    t = torch.rand(2)
+    per_block = t[:, None].expand(2, CAUSAL.grid[0])
+    assert torch.allclose(model(x, t), model(x, per_block), atol=1e-6)
+
+
+def test_a_later_tubelet_frames_noise_level_cannot_reach_an_earlier_one():
+    """Each tubelet-frame's time modulates only its own tokens, and the mask keeps
+    attention from carrying it back: so in a causal model, raising the noise level of
+    the last tubelet-frame leaves every earlier output identical to the bit."""
+    model = woken(CAUSAL)
+    hw = tubelet_frames(CAUSAL)
+    last = (CAUSAL.grid[0] - 1) * hw
+    x = torch.randn(1, CAUSAL.num_tokens, CAUSAL.patching.patch_dim)
+    t = torch.full((1, CAUSAL.grid[0]), 0.8)
+    noisier = t.clone()
+    noisier[:, -1] = 0.1
+
+    before, after = model(x, t), model(x, noisier)
+
+    assert torch.equal(before[:, :last], after[:, :last])
+    assert not torch.allclose(before[:, last:], after[:, last:])
+
+
+def test_the_model_rejects_a_flow_time_of_the_wrong_shape():
+    model = DiT(CAUSAL)
+    x = torch.randn(1, CAUSAL.num_tokens, CAUSAL.patching.patch_dim)
+    with pytest.raises(ValueError, match="one per tubelet-frame"):
+        model(x, torch.rand(1, CAUSAL.grid[0] + 1))
+
+
+def test_clean_prefix_holds_the_first_frames_at_t_1():
+    times = clean_prefix(torch.tensor([0.3, 0.7]), torch.tensor([0, 2]), 4)
+    assert torch.allclose(times, torch.tensor([[0.3, 0.3, 0.3, 0.3], [1.0, 1.0, 0.7, 0.7]]))
+
+
+class _FixedVelocity(torch.nn.Module):
+    """Predicts zero everywhere except a huge value on the first `bad` tubelet-frames:
+    if the loss looked at those at all, it would be enormous."""
+
+    def __init__(self, config: DiTConfig, bad: int) -> None:
+        super().__init__()
+        self.config, self.bad = config, bad
+
+    def forward(self, xt, t, actions=None):
+        out = torch.zeros_like(xt)
+        out[:, : self.bad * tubelet_frames(self.config)] = 1e6
+        return out
+
+
+def test_the_clean_prefix_is_left_out_of_the_loss():
+    x1 = patchify(to_signed(real_clips(2, frames=CAUSAL.frames)), CAUSAL.patching)
+    x0 = torch.randn_like(x1)
+    hw = tubelet_frames(CAUSAL)
+
+    loss = validation_loss(
+        _FixedVelocity(CAUSAL, bad=2),
+        unpatchify(x1, CAUSAL.frames, 48, 128, CAUSAL.patching) > 0,
+        x0,
+        ts=(0.5,),
+        context=2,
+    )
+
+    # Zero predicted everywhere that counts, so the loss is the target's own size.
+    assert loss == pytest.approx((x1 - x0)[:, 2 * hw :].square().mean().item(), rel=1e-5)
+
+
+def test_training_with_a_clean_prefix_reaches_every_parameter():
+    model = woken(replace(CAUSAL, actions=len(Action)))
+    frames = real_clips(2, frames=CAUSAL.frames)
+    actions = real_actions(2, frames=CAUSAL.frames)
+    loss = flow_matching_loss(model, frames, actions, context_prob=1.0)
+    loss.backward()
+    assert torch.isfinite(loss)
+    assert not [n for n, p in model.named_parameters() if p.grad is None]
+
+
+def test_rollout_returns_the_prompt_unchanged_and_generates_the_rest():
+    model = woken(CAUSAL)
+    prompt = real_clips(2, frames=CAUSAL.frames)
+    gen = torch.Generator().manual_seed(0)
+
+    clips = rollout(model, prompt, context=2, steps=2, generator=gen)
+
+    assert clips.shape == prompt.shape and clips.dtype == torch.bool
+    # Two tubelet-frames of context at patch_t = 2: four real frames, kept exactly.
+    assert torch.equal(clips[:, :4], prompt[:, :4])
+    assert not torch.equal(clips[:, 4:], prompt[:, 4:])
+
+
+def test_rollout_only_reads_the_prompt_up_to_its_context():
+    """What comes after the context in the prompt must not leak in: that is the
+    future the model is meant to be predicting."""
+    model = woken(CAUSAL)
+    prompt = real_clips(2, frames=CAUSAL.frames)
+    other_future = prompt.clone()
+    other_future[:, 4:] = ~other_future[:, 4:]
+
+    a = rollout(model, prompt, 2, steps=2, generator=torch.Generator().manual_seed(0))
+    b = rollout(model, other_future, 2, steps=2, generator=torch.Generator().manual_seed(0))
+
+    assert torch.equal(a, b)
+
+
+def test_rollout_rejects_a_context_with_nothing_left_to_generate():
+    with pytest.raises(ValueError, match="context"):
+        rollout(DiT(CAUSAL), real_clips(1, frames=CAUSAL.frames), context=CAUSAL.grid[0])

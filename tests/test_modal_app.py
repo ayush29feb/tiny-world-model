@@ -83,3 +83,20 @@ def test_action_flags_land_at_the_right_nesting_level():
 def test_training_is_unconditional_unless_actions_are_asked_for():
     """So an existing run resumed without the flag keeps the model it had."""
     assert modal_app.build_config("run5", modal_app.build_overrides()).model.actions == 0
+
+
+def test_causal_is_a_model_setting_and_defaults_to_off():
+    """Nesting it wrong would be silently accepted locally and only fail in the
+    container; defaulting it on would change every run that doesn't mention it."""
+    assert modal_app.build_config("run6", modal_app.build_overrides()).model.causal is False
+    assert modal_app.build_config("run7", modal_app.build_overrides(causal=True)).model.causal
+
+
+def test_context_prob_is_a_training_setting():
+    cfg = modal_app.build_config("run8", modal_app.build_overrides(context_prob=0.5))
+    assert cfg.context_prob == 0.5
+
+
+def test_random_keys_is_a_training_setting():
+    cfg = modal_app.build_config("run9", modal_app.build_overrides(random_keys=0.5))
+    assert cfg.random_keys == 0.5
