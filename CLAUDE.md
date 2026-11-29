@@ -45,12 +45,14 @@ tiny_world_model/  the model (all torch)
   play.py          play the model in a window, or record long rollouts with a key bar
   weights.py       export playable weights; fetch the released ones (pinned SHA-256)
   web.py           export to ONNX for the browser; OnnxStream, the page's loop in Python
+  explore_eval.py  score an explorer model's rollouts against the engine
 notebooks/
   train_dino_dit.ipynb   Colab: clone, install, train with live display
 docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-world-model
   index.html       landing page: where things stand, a dated progress log, notes
   session-notes/   learning notes on the action-conditioning work
-  play/            the model in the browser (index.html) and its ONNX files (model/)
+  play/            the dino model in the browser (index.html) and its ONNX files (model/)
+  explore/         the explorer model in the browser, the same way
 modal_app.py       submit a training run to a GPU on Modal (the other way to train)
 tests/             engine, data, model and training tests; no pygame needed
 ```
@@ -88,7 +90,8 @@ tests/             engine, data, model and training tests; no pygame needed
 ## The explorer (`games/explore/`)
 
 A top-down, 16-colour explorer on an endless map, looking for gold and diamonds.
-Bots (`bots.py`) and a clip stream (`rollout.py`, `dataset.py`) exist; no model yet.
+Bots (`bots.py`), a clip stream (`rollout.py`, `dataset.py`) and a trained causal model
+("The explorer model" below), playable in a window and in the browser (`docs/explore/`).
 
 - **Treasure:** gold on 2% of open tiles, diamonds on 0.25%, placed like the terrain
   by `treasure(seed, x, y)`. Step on it to collect it and it is gone for good:
@@ -148,6 +151,76 @@ Bots (`bots.py`) and a clip stream (`rollout.py`, `dataset.py`) exist; no model 
 - Revealing a step adds only the 9 tiles on its leading edge (tested equal to
   re-adding the whole square), and `clone()` shares the terrain windows (0.03 ms;
   deepcopy 2.1 ms).
+
+### The explorer model
+
+**Colour frames are 4 binary planes.** A palette index 0-15 is its 4 bits, each a
++-1 channel (`DiTConfig.channels = 4`), so a 2 x 8 x 8 tubelet is **512 values** and a
+64 x 96 frame is still 8 x 12 = 96 tokens a tubelet-frame. Thresholding each plane at
+0 gives back an exact index, as dino's one plane does.
+
+**A token wider than the model needs data prediction (`DiTConfig.predict = "data"`).**
+The first run (`explore-dit256x12-causal`, velocity, 30k steps) drew salt-and-pepper
+noise all over every frame. Its loss stopped at ~0.57 and was still ~0.6 at t = 0.94,
+where the input is nearly clean. The cause: `Linear(512 -> 256)` sees only a 256-dim
+slice of each token, which held **50.2%** of the noise variance (measured). Predicting
+velocity `x1 - x0` means predicting the noise, and the half the input layer can't see
+is unpredictable, so it comes out as noise in every frame. With `predict="data"` the
+network outputs the clean tubelet `x1` (which lies on a tiny manifold, easy to read
+through any slice) and `forward` returns the velocity it implies,
+`(x1_hat - x_t) / max(1 - t, MIN_NOISE = 0.05)`. Everything downstream -- the loss,
+samplers, `Stream`, the ONNX export -- still sees velocity and is unchanged. (JiT, Li
+& He 2025, "Back to Basics", makes the same argument for wide pixel patches.)
+Local A/B, same small model and batches on MPS:
+
+| | velocity | data |
+|---|---|---|
+| next-step pixels right (copying the last frame: 0.850) | 0.414 | **0.849** |
+| isolated noise pixels (real frames: 0.048) | 0.456 | **0.039** |
+
+- **Dino stays on velocity**: its tokens are 128 values, narrower than the model.
+  `modal_app.py --game explore` sets `predict="data"`; checkpoints without the key
+  count as `"velocity"`.
+- **A data model's validation loss can't be compared with a velocity model's.** The
+  velocity it returns divides by `1 - t`, so the t = 0.9375 level is weighted ~256x
+  and dominates the mean (the run below ends at 0.154 EMA, against ~0.016 for dino).
+  Compare data models with each other, and score rollouts against the engine.
+
+**Run `explore-dit256x12-causal-x`:** from scratch, `--game explore --causal --actions 5
+--context-prob 0.5 --random-keys 0.5 --action-dropout 0.1`, width 256 x 12, batch 64,
+lr 1e-3 wsd, 30k steps, compiled, A100-40GB with 6 CPUs and 4 workers: ~293 clips/s,
+~1.8 h, about $4. Scored by `python -m tiny_world_model.explore_eval CKPT --gif OUT`:
+24 real prompts (a new map, partly explored, 8 frames of the Explorer), each rolled 32
+frames by `Stream` (4 steps) and by the engine with the same random held keys:
+
+| against the engine | velocity run | **data run** |
+|---|---|---|
+| view scrolled the right way (2 px a frame, or still) | 82% | **95.4%** |
+| explorer sprite exactly right (facing) | 0% | **88.0%** |
+| view pixels the prompt showed | 62.6% | **97.4%** |
+| view pixels scrolled in since | 53.0% | **82.1%** |
+| minimap pixels | 54.3% | **98.0%** |
+
+The velocity run's 0% facing is its noise, not its keys. Ground that scrolls in is
+partly invented: the model has only the minimap's 1 px a tile to go on, and draws
+plausible terrain where it can't know.
+
+- **Over 10 s (300 frames, 8 prompts) frames stay clean** -- sprites, water edges,
+  trees, minimap and tally intact -- but the world drifts from the engine's. Per
+  2-second window: scroll 90 / 84 / 72 / 80 / 69%, facing 81 / 52 / 37 / 55 / 34%,
+  minimap 96 / 92 / 87 / 85 / 83%. Once the terrain differs, a wall in one world is
+  open ground in the other, so late scroll and facing scores compare different worlds;
+  they are not by themselves evidence of ignored keys. Not yet measured: key-following
+  on long rollouts judged against the model's own terrain.
+- **Float16 weights are not bit-exact here, unlike dino:** 32/36 tubelet-frames
+  identical to float32, the rest off by 1-2 pixels of 12,288, without compounding.
+  Dividing by `1 - t` (up to 20x) amplifies rounding that dino's velocity hides.
+- **In the browser** (`docs/explore/`, the same export and page loop as dino's):
+  `OnnxStream` gives exactly `Stream`'s frames (36/36 on the real model); WebGPU and
+  the CPU backend both draw clean frames. 72 ms a 2-frame block on WebGPU (~27 fps),
+  426 ms on the CPU (~5 fps), M-series Mac. No game over, so N restarts on a new map.
+- The window: `python -m tiny_world_model.play CKPT` picks the game from the
+  checkpoint. `--record` is dino-only; use `explore_eval` for the explorer.
 
 ## Training data
 
@@ -311,6 +384,10 @@ Each 128-value token goes through `Linear(128 → dim)` and full attention over 
 1,536 tokens. Blocks are conditioned on the flow time with adaLN-Zero, so an
 untrained model outputs exactly zero. A model only works on the clip size it was
 built for.
+
+**What it predicts (`DiTConfig.predict`):** `"velocity"` (default; dino) or `"data"`, the
+clean tubelet, turned into velocity inside `forward`. Use `"data"` whenever the token is
+wider than `dim` -- see "The explorer model" for why velocity fails there.
 
 **Positions (`DiTConfig.positions`):**
 - `"rope"` (default): 3D rotary embeddings. Inside attention, queries and keys are
@@ -720,6 +797,7 @@ plotted on the speed panel.
 | Training, width 512 x 12 | Modal A100, batch 64, **compiled** | ~265 clips/s, **138 TFLOPS (44%)**, 27.1 GB |
 | Training, width 256 x 12 | Modal A100, batch 64, compiled | **~572 clips/s**, 99.8 TFLOPS (32%), 13.6 GB |
 | Training, width 256 x 12, block-causal | Modal A100, batch 64, compiled | ~360 clips/s, 62.7 TFLOPS (20%), 12.9 GB |
+| Training, explorer, width 256 x 12, block-causal | Modal A100, batch 64, compiled, 4 workers | ~293 clips/s, ~51 TFLOPS, 14.0 GB |
 
 Training is model-bound everywhere: 2 data workers make ~2,700 clips/s, more than any
 of these consume. The Mac is only good for checking that things run.

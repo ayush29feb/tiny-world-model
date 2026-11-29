@@ -122,8 +122,9 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
     <span class="eyebrow">Where it stands · 29 Nov 2026</span>
     <div class="now">
       <div class="now-text">
-        <h2>A dino game you can play inside the model</h2>
+        <h2>Two games you can play inside the model</h2>
         <p>The current model is a 14.5M-parameter diffusion transformer with block-causal attention, conditioned on the key pressed each frame. It generates the game two frames at a time from 8 real frames of a bot's play, fast enough to <a href="play/">play in your browser</a>, on your own GPU.</p>
+        <p>A second model of the same size dreams a 16-colour, top-down world with gold and diamonds to find. <a href="explore/">Walk around in it</a>. Against the real game it scrolls the right way on 95% of frames and keeps 97% of the ground it has already shown. Where you walk somewhere new, it makes up the terrain.</p>
         <div class="stats">
           <div class="stat"><b>24/24</b><span>jumps lift off on the exact frame the real game would</span></div>
           <div class="stat"><b>10/12</b><span>crashes drawn when NOOP is held into a rock (was 0)</span></div>
@@ -145,7 +146,14 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       <li>
         <time datetime="2026-11-29">29 Nov 2026</time>
         <div>
-          <h3>Playable in the browser<span class="latest">LATEST</span></h3>
+          <h3>A second world: the explorer<span class="latest">LATEST</span></h3>
+          <p>A causal model of the 16-colour explorer was trained from scratch (30k steps, about $4 on an A100). The first try drew static over everything. Each colour token holds 512 values, but the model is 256 wide, so it could see only half the noise it was asked to predict. Switching it to predict the clean frame fixed that. Over 32 generated frames it now scrolls the right way on 95% of frames and draws the explorer exactly right on 88%, up from 82% and 0%. Over 10 seconds the frames stay clean, but the world slowly becomes its own. <a href="explore/">Play it</a></p>
+        </div>
+      </li>
+      <li>
+        <time datetime="2026-11-29">29 Nov 2026</time>
+        <div>
+          <h3>Playable in the browser</h3>
           <p>The model exported to ONNX runs on the visitor's GPU through WebGPU: 65 ms per 2-frame block, 29 fps on an M-series Mac in Chromium, about 110 ms from a key to the screen. The KV cache never leaves the GPU. Weights are also on a <a href="https://github.com/ayush29feb/tiny-world-model/releases/tag/dino-v1">GitHub release</a> for the Python version. <a href="play/">Play it</a></p>
         </div>
       </li>
