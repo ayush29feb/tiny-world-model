@@ -57,6 +57,9 @@ def build_overrides(
     positions: str = "rope",
     frames: int = 32,
     attention: str = "full",  # or "factorized"; see DiTConfig
+    actions: int = 0,  # 0 = unconditional; 3 conditions on the dino game's actions
+    action_dropout: float = 0.1,
+    guidance: float = 1.0,
     compile: bool = False,  # noqa: A002 - named after TrainConfig.compile
     num_workers: int = 2,
     config: str = "{}",
@@ -69,6 +72,8 @@ def build_overrides(
         "lr_decay": lr_decay,
         "compile": compile,
         "num_workers": num_workers,
+        "action_dropout": action_dropout,
+        "guidance": guidance,
         "model": {
             "dim": dim,
             "depth": depth,
@@ -76,6 +81,7 @@ def build_overrides(
             "positions": positions,
             "frames": frames,
             "attention": attention,
+            "actions": actions,
         },
     }
     for key, value in json.loads(config).items():
@@ -178,6 +184,11 @@ def main(
     positions: str = "rope",
     frames: int = 32,
     attention: str = "full",  # or "factorized": cheaper per layer, less expressive
+    # Condition on the keys pressed. 0 trains the unconditional model; for the dino
+    # game pass 3, which is len(games.dino.Action) -- NOOP, JUMP and DUCK.
+    actions: int = 0,
+    action_dropout: float = 0.1,  # share of clips trained with no actions, for guidance
+    guidance: float = 1.0,  # classifier-free guidance for the sample GIFs; 1 = off
     compile: bool = False,  # noqa: A002
     num_workers: int = 2,
     config: str = "{}",
@@ -194,6 +205,9 @@ def main(
         positions=positions,
         frames=frames,
         attention=attention,
+        actions=actions,
+        action_dropout=action_dropout,
+        guidance=guidance,
         compile=compile,
         num_workers=num_workers,
         config=config,

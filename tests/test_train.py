@@ -1,11 +1,13 @@
 """Tests for the training loop, GIF rendering and the live notebook monitor."""
 
 import io
+from dataclasses import replace
 
 import pytest
 
 torch = pytest.importorskip("torch")
 
+from games.dino.game import Action  # noqa: E402
 from tiny_world_model.dit import DiTConfig  # noqa: E402
 from tiny_world_model.render import clips_to_gif  # noqa: E402
 from tiny_world_model.train import TrainConfig, train  # noqa: E402
@@ -421,3 +423,42 @@ def test_keeping_no_checkpoints_leaves_only_the_resume_pointer(tmp_path):
 
     assert snapshots(tmp_path) == []
     assert (tmp_path / "checkpoint.pt").exists()
+
+
+# --- action conditioning ----------------------------------------------------------
+
+TINY_ACTIONS = replace(TINY, actions=len(Action))
+
+
+def test_a_conditioned_run_trains_samples_and_checkpoints(tmp_path):
+    """The whole loop with actions on: the batch's actions reach the loss, the fixed
+    validation set and the sample clips get action sequences of their own, and the
+    checkpoint round-trips."""
+    recorder = Recorder()
+    cfg = tiny_config(
+        model=TINY_ACTIONS, val_every=3, val_clips=2, guidance=2.0,
+        checkpoint_dir=str(tmp_path),
+    )
+    train(cfg, monitor=recorder)
+
+    assert recorder.samples and recorder.samples[-1][1].shape == (2, 4, 48, 128)
+    assert any("val_loss" in metrics for _, metrics in recorder.logs)
+    state = torch.load(tmp_path / "checkpoint.pt", weights_only=False)
+    assert state["config"]["model"]["actions"] == len(Action)
+    assert "action_embed.weight" in state["model"]
+
+
+def test_a_conditioned_run_refuses_to_resume_an_unconditional_checkpoint(tmp_path):
+    train(tiny_config(checkpoint_dir=str(tmp_path)), monitor=Recorder())
+    with pytest.raises(ValueError, match="actions"):
+        train(tiny_config(model=TINY_ACTIONS, checkpoint_dir=str(tmp_path)), monitor=Recorder())
+
+
+def test_checkpoints_from_before_conditioning_count_as_unconditional(tmp_path):
+    """Older checkpoints have no "actions" key; they were unconditional models."""
+    train(tiny_config(checkpoint_dir=str(tmp_path)), monitor=Recorder())
+    path = tmp_path / "checkpoint.pt"
+    state = torch.load(path, weights_only=False)
+    del state["config"]["model"]["actions"]
+    torch.save(state, path)
+    train(tiny_config(steps=8, checkpoint_dir=str(tmp_path)), monitor=Recorder())

@@ -65,3 +65,21 @@ def test_every_benchmark_variant_is_a_valid_training_config():
         assert cfg.model.dim in (128, 512)
         assert cfg.model.heads == cfg.model.dim // 64
         assert cfg.model.attention == "factorized"
+
+
+def test_action_flags_land_at_the_right_nesting_level():
+    """`actions` is a model setting and the other two are training settings; getting
+    that wrong is exactly the mistake build_config exists to catch early."""
+    cfg = modal_app.build_config(
+        "run4",
+        modal_app.build_overrides(actions=3, action_dropout=0.2, guidance=2.5),
+    )
+
+    assert cfg.model.actions == 3
+    assert cfg.action_dropout == 0.2
+    assert cfg.guidance == 2.5
+
+
+def test_training_is_unconditional_unless_actions_are_asked_for():
+    """So an existing run resumed without the flag keeps the model it had."""
+    assert modal_app.build_config("run5", modal_app.build_overrides()).model.actions == 0

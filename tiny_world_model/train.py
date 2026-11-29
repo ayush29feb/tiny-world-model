@@ -65,6 +65,10 @@ class TrainConfig:
 
     # Which noise levels training uses; see tiny_world_model.flow.Schedule.
     schedule: Schedule = field(default_factory=Schedule)
+    # Share of training clips whose action sequence is replaced by the null action.
+    # Ignored unless the model is action-conditioned. This is what gives `guidance`
+    # an unconditional branch to steer away from at sampling time.
+    action_dropout: float = 0.1
 
     data_seed: int = 0
     num_workers: int = 2
@@ -75,6 +79,7 @@ class TrainConfig:
     sample_steps: int = 50
     sample_seed: int = 1234  # the same noise every time, so you can watch samples improve
     sample_shift: float | None = None  # shift of the sampling time grid; None = schedule's
+    guidance: float = 1.0  # classifier-free guidance for samples; 1 = off, 2-3 is typical
 
     # Validation loss on fixed clips, fixed noise and evenly spaced noise levels. Unlike
     # the training loss it doesn't depend on the schedule, so runs can be compared.
@@ -273,7 +278,12 @@ def _pick_resume(ckpt: Path, cfg: TrainConfig, device) -> tuple[dict, Path]:
 
 # Model settings added after the first checkpoints were saved, and what those older
 # checkpoints used. A checkpoint without a setting was trained with this value.
-_LEGACY_MODEL_SETTINGS = {"positions": "learned", "rope_theta": 100.0, "attention": "full"}
+_LEGACY_MODEL_SETTINGS = {
+    "positions": "learned",
+    "rope_theta": 100.0,
+    "attention": "full",
+    "actions": 0,
+}
 
 
 def check_same_model(saved: dict, current: DiTConfig, path: Path) -> None:
@@ -369,17 +379,31 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
     batches = iter(loader)
 
     # A fixed validation set: clips from a different seed, and fixed noise to go with them.
-    val_frames = val_noise = None
+    val_frames = val_noise = val_actions = None
     if cfg.val_every > 0:
-        clips = itertools.islice(
-            clip_stream(cfg.val_seed, clip_len=cfg.model.frames - 1), cfg.val_clips
+        clips = list(
+            itertools.islice(
+                clip_stream(cfg.val_seed, clip_len=cfg.model.frames - 1), cfg.val_clips
+            )
         )
         val_frames = torch.stack([torch.from_numpy(c.frames) for c in clips]).to(device)
+        if cfg.model.actions:
+            val_actions = torch.stack([torch.from_numpy(c.actions) for c in clips]).to(device)
         gen = torch.Generator(device=device).manual_seed(cfg.val_seed)
         val_noise = torch.randn(
             cfg.val_clips, cfg.model.num_tokens, cfg.model.patching.patch_dim,
             generator=gen, device=device,
         )
+
+    # Actions for the sample clips, fixed so the same thing is asked for every time.
+    # Taken from the start of the validation seed's stream, so a sample can be held up
+    # against the real clip that followed the same key presses.
+    sample_actions = None
+    if cfg.model.actions:
+        shown = itertools.islice(
+            clip_stream(cfg.val_seed, clip_len=cfg.model.frames - 1), cfg.sample_clips
+        )
+        sample_actions = torch.stack([torch.from_numpy(c.actions) for c in shown]).to(device)
 
     # Compile a wrapper and keep `model` itself for checkpoints, so saved weights don't
     # get the wrapper's "_orig_mod." prefix and load either way.
@@ -406,13 +430,17 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
     window_steps, window_clips = 0, 0
     window_start, paused = time.perf_counter(), 0.0
     for step in range(start, cfg.steps):
-        frames = next(batches)["frames"].to(device, non_blocking=True)
+        batch = next(batches)
+        frames = batch["frames"].to(device, non_blocking=True)
+        actions = batch["actions"].to(device, non_blocking=True) if cfg.model.actions else None
 
         for group in opt.param_groups:
             group["lr"] = _lr_at(step, cfg)
         opt.zero_grad(set_to_none=True)
         with torch.autocast("cuda", dtype=torch.float16, enabled=use_amp):
-            loss = flow_matching_loss(step_model, frames, cfg.schedule)
+            loss = flow_matching_loss(
+                step_model, frames, actions, cfg.schedule, cfg.action_dropout
+            )
         scaler.scale(loss).backward()
         scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
@@ -431,10 +459,10 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
             val_start = time.perf_counter()
             with torch.autocast("cuda", dtype=torch.float16, enabled=use_amp):
                 model.eval()
-                val["val_loss"] = validation_loss(model, val_frames, val_noise)
+                val["val_loss"] = validation_loss(model, val_frames, val_noise, val_actions)
                 model.train()
                 ema.eval()
-                val["val_loss_ema"] = validation_loss(ema, val_frames, val_noise)
+                val["val_loss_ema"] = validation_loss(ema, val_frames, val_noise, val_actions)
             paused += time.perf_counter() - val_start
 
         if done % cfg.log_every == 0 or done == cfg.steps or val:
@@ -462,7 +490,13 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
             gen = torch.Generator(device=device).manual_seed(cfg.sample_seed)
             shift = cfg.schedule.shift if cfg.sample_shift is None else cfg.sample_shift
             clips = sample(
-                ema, cfg.sample_clips, steps=cfg.sample_steps, generator=gen, shift=shift
+                ema,
+                cfg.sample_clips,
+                steps=cfg.sample_steps,
+                generator=gen,
+                shift=shift,
+                actions=sample_actions,
+                guidance=cfg.guidance,
             )
             monitor.on_samples(done, clips.cpu())
             paused += time.perf_counter() - sampling_start

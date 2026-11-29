@@ -180,7 +180,7 @@ def profile_step(overrides: dict, steps: int) -> str:
     def one_step() -> None:
         opt.zero_grad(set_to_none=True)
         with torch.autocast("cuda", dtype=torch.float16):
-            loss = flow_matching_loss(model, frames, cfg.schedule)
+            loss = flow_matching_loss(model, frames, schedule=cfg.schedule)
         scaler.scale(loss).backward()
         scaler.step(opt)
         scaler.update()
