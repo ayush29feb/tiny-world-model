@@ -146,7 +146,7 @@ def rope_axis_dims(head_dim: int, axes: int = 3) -> tuple[int, ...]:
 
 
 def rope_tables(
-    grid: tuple[int, ...], head_dim: int, theta: float
+    grid: tuple[int, ...], head_dim: int, theta: float, offset: int = 0
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """cos and sin of every token's rotation angles: each (num_tokens, head_dim / 2).
 
@@ -154,11 +154,17 @@ def rope_tables(
     (time, row, column) grid for one attention over everything, or (row, column) and
     (time,) for the two halves of factorized attention. Pair i of an axis turns at
     frequency theta^(-2i / axis_dims) radians per grid step along that axis.
+
+    `offset` moves the first axis to start there instead of at 0: the tables for
+    tubelet-frame 40 of a long rollout are rope_tables((1, gh, gw), ..., offset=40).
+    Attention scores depend only on the difference of two positions, so a window
+    that has slid forward behaves exactly like a clip that starts at 0.
     """
-    coords = torch.stack(
-        torch.meshgrid(*(torch.arange(n, dtype=torch.float64) for n in grid), indexing="ij"),
-        dim=-1,
-    ).reshape(-1, len(grid))  # (num_tokens, axes): each token's position on each axis
+    axes = [torch.arange(n, dtype=torch.float64) for n in grid]
+    axes[0] = axes[0] + offset
+    coords = torch.stack(torch.meshgrid(*axes, indexing="ij"), dim=-1).reshape(
+        -1, len(grid)
+    )  # (num_tokens, axes): each token's position on each axis
     angles = []
     for axis, axis_dims in enumerate(rope_axis_dims(head_dim, len(grid))):
         inv_freq = theta ** (-torch.arange(0, axis_dims, 2, dtype=torch.float64) / axis_dims)
@@ -294,6 +300,35 @@ class Block(nn.Module):
 
         h = modulate(self.norm2(x), shift2, scale2)
         return x + gate(gate2, self.mlp(h))
+
+    def forward_cached(
+        self,
+        x: torch.Tensor,
+        c: torch.Tensor,
+        rope: tuple[torch.Tensor, torch.Tensor] | None,
+        past: tuple[torch.Tensor, torch.Tensor] | None,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+        """`forward` for one tubelet-frame x (B, hw, dim), attending to itself and to
+        `past`: the keys and values (B, heads, L, head_dim) of earlier tubelet-frames,
+        RoPE already applied. No mask: everything in the past is allowed, and within
+        the tubelet-frame attention is unrestricted, as in the block-causal mask.
+        Also returns this tubelet-frame's own keys and values, to cache."""
+        shift1, scale1, gate1, shift2, scale2, gate2 = self.modulation(c).chunk(6, dim=-1)
+        h = modulate(self.norm1(x), shift1, scale1)
+        b, n, d = h.shape
+        parts = self.qkv(h).reshape(b, n, 3, self.heads, d // self.heads).permute(2, 0, 3, 1, 4)
+        if rope is None:
+            q, k, v = parts
+        else:
+            qk = apply_rope(parts[:2], *rope)
+            q, k, v = qk[0], qk[1], parts[2]
+        keys, values = (k, v) if past is None else (
+            torch.cat([past[0], k], dim=2), torch.cat([past[1], v], dim=2)
+        )
+        out = F.scaled_dot_product_attention(q, keys, values)
+        x = x + gate(gate1, self.proj(out.transpose(1, 2).reshape(b, n, d)))
+        h = modulate(self.norm2(x), shift2, scale2)
+        return x + gate(gate2, self.mlp(h)), (k, v)
 
 
 class FactorizedBlock(nn.Module):
@@ -530,6 +565,59 @@ class DiT(nn.Module):
             x = block(x, c, rope, mask)
         shift, scale = self.final_modulation(c).chunk(2, dim=-1)
         return self.out(modulate(self.final_norm(x), shift, scale))
+
+    @torch.no_grad()
+    def forward_block(
+        self,
+        tokens: torch.Tensor,
+        t: torch.Tensor,
+        frame_actions: torch.Tensor | None,
+        past: list[tuple[torch.Tensor, torch.Tensor]] | None,
+        position: int,
+    ) -> tuple[torch.Tensor, list[tuple[torch.Tensor, torch.Tensor]]]:
+        """The velocity for one tubelet-frame, given the cached past. For rolling out.
+
+        tokens: (B, gh * gw, patch_dim), the tubelet-frame at noise level t (B,).
+        frame_actions: (B, patch_t) the action that produced each of its frames
+        (the null action, `config.actions`, where none did), or None for no actions.
+        past: per layer, the keys and values of the earlier tubelet-frames, as this
+        method returned them; None for the first. position: this tubelet-frame's
+        index in time, which may run past the clip length -- see `rope_tables`.
+
+        Returns the velocity and this tubelet-frame's own keys and values. Cache those
+        from the pass at t = 1, once the tubelet-frame is final: earlier tubelet-frames
+        never see later ones, so their keys and values never change. This gives what
+        `forward` gives for that tubelet-frame with its past clean at t = 1, while
+        running 96 tokens instead of all 1,536.
+        """
+        c = self.config
+        if not c.causal or self.factorized:
+            raise ValueError("forward_block needs a block-causal model with full attention")
+        if self.use_learned and position >= c.grid[0]:
+            raise ValueError(
+                f"learned positions only go up to tubelet-frame {c.grid[0] - 1}; "
+                "rolling further needs positions='rope'"
+            )
+        _, gh, gw = c.grid
+        x = self.embed(tokens)
+        if c.actions:
+            null = torch.full((x.shape[0], c.patching.patch_t), c.actions, device=x.device)
+            per_frame = null if frame_actions is None else frame_actions.long()
+            x = x + self.action_embed(per_frame).sum(dim=1, keepdim=True).to(x.dtype)
+        if self.use_learned:
+            pos = self.pos_t[position][None, None] + self.pos_h[:, None] + self.pos_w[None]
+            x = x + pos.reshape(1, gh * gw, c.dim)
+        rope = None
+        if self.use_rope:
+            cos, sin = rope_tables((1, gh, gw), c.dim // c.heads, c.rope_theta, offset=position)
+            rope = (cos.to(x.device, x.dtype), sin.to(x.device, x.dtype))
+        cond = self.time(t)[:, None]  # one time for the whole tubelet-frame
+        new = []
+        for i, block in enumerate(self.blocks):
+            x, kv = block.forward_cached(x, cond, rope, None if past is None else past[i])
+            new.append(kv)
+        shift, scale = self.final_modulation(cond).chunk(2, dim=-1)
+        return self.out(modulate(self.final_norm(x), shift, scale)), new
 
     def num_params(self) -> int:
         return sum(p.numel() for p in self.parameters())

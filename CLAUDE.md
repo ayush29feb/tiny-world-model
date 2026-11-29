@@ -20,14 +20,16 @@ games/
     game.py        headless engine: DinoGame, Action, DinoConfig
     rollout.py     scripted bots and the clip generator (numpy only)
     dataset.py     DinoClips, a PyTorch IterableDataset (the only torch import)
-    play.py        pygame window for a human (the only pygame import)
+    measure.py     read a frame back: altitude, sprite height, score, GAME OVER
+    play.py        pygame window for a human (the only pygame import in games/)
 tiny_world_model/  the model (all torch)
   tokenizer.py     patchify / unpatchify clips into 2x8x8 tubelet tokens (lossless)
   dit.py           DiT: the diffusion transformer, DiTConfig
-  flow.py          flow-matching loss and Euler sampler
+  flow.py          flow-matching loss, Euler samplers, rollout, Stream (KV cache)
   train.py         training loop: TrainConfig, train(), checkpoints, EMA
   render.py        clips -> animated GIF grid
   notebook.py      LiveMonitor: live loss plot + generated clips in Colab/Jupyter
+  play.py          play the model in a window, or record long rollouts with a key bar
 notebooks/
   train_dino_dit.ipynb   Colab: clone, install, train with live display
 modal_app.py       submit a training run to a GPU on Modal (the other way to train)
@@ -358,9 +360,76 @@ which handicaps the causal one; a from-scratch causal run has not been measured.
   over 12 steps: sprites intact, obstacles scrolling, the score counting. An earlier
   laptop run (800 steps at batch 8) jumped one frame late on most clips; that was
   under-training and was gone by step 2,000.
-- Not built yet: a sliding window past 32 frames, noise on the context (GameNGen's
-  fix for drift over long rollouts), and showing `context_prob` runs' rollout loss in
-  the training monitor.
+- Not built yet: noise on the context (GameNGen's fix for drift over long rollouts),
+  and showing `context_prob` runs' rollout loss in the training monitor.
+
+### Real time: the KV cache (`DiT.forward_block`, `flow.Stream`)
+
+- **The cache is exact.** A tubelet-frame that is final sits at t = 1 and, with
+  causal attention, never sees what comes after, so its keys and values never change.
+  `forward_block` runs one tubelet-frame (96 tokens) against the cached past and
+  returns its velocity plus its own keys and values; it matches the full model's
+  velocity for that tubelet-frame to 1e-5 (tested). `Stream` builds on it: prompt it
+  with real frames, then `step(keys)` gives the next two frames, with `steps` Euler
+  passes plus one pass at t = 1 to cache the result.
+- **It slides, without limit.** The cache keeps the last 15 tubelet-frames (a window
+  of 16 with the new one, the clip the model trained on) and positions keep counting:
+  `rope_tables(..., offset=p)` continues the RoPE formula past 15, and since attention
+  depends only on position differences, a slid window equals a fresh clip (tested at
+  offset 40). Learned positions can't do this; `forward_block` refuses past 15.
+- **4 Euler steps are enough here.** On the 24-prompt crash test, 4 and 8 steps gave
+  exactly what 20 gave (NOOP crashes 10/12, no false jumps, JUMP on time 24/24), and
+  the frames look the same: thresholding to exact pixels hides the coarser sampling.
+- **Measured on an M-series Mac, batch 1, width 256 x 12:**
+
+  | per 2-frame block (30 fps needs < 66.7 ms) | ms |
+  |---|---|
+  | `rollout`, no cache, 20 steps (20 full 1,536-token passes) | ~860 |
+  | full 1,536-token pass, fp32 / fp16 | 43 / 35 |
+  | one cached 96-token pass, fp32 / fp16 | 8.3 / 7.4 |
+  | `Stream`, 4 steps, end to end (4 passes + cache pass + GPU wait) | **~50** |
+
+  A cached pass is only ~5x cheaper than a full one, not the 16x its arithmetic says:
+  at 96 tokens the Mac is limited by launching kernels. A block breaks down as four
+  9.2 ms passes, a 9.4 ms cache pass and 7.6 ms waiting for the GPU at `.cpu()`.
+- **The window plays at 30 fps, single-threaded.** `play.interactive` advances the
+  next block one model pass at a time (`Stream.work`, a generator) between frame
+  deadlines while the current two frames are shown. A worker thread was worse: alone
+  it made a block in 50 ms, but with the drawing loop waking every 30 ms beside it,
+  63 ms median and 103 at the 90th percentile -- not the GIL switch interval
+  (0.2-5 ms made no difference). Measured with SDL's dummy display: 30.0 fps, frame
+  interval median 33.4 ms, 95th percentile 40.2 ms, at `PASS_HEADROOM` 7 ms. Refusing
+  to start a pass that might end after a deadline (12 ms headroom) wasted enough time
+  that 38% of frames were late; a frame 2 ms late is invisible. A real window has
+  not been timed. Input lag is 2-4 frames: keys are read when a block is started.
+
+### Long rollouts (`python -m tiny_world_model.play CKPT --record OUT`)
+
+Writes a GIF with a key bar under each frame (key held now; a tape of the last 128)
+and a timeline: keys, altitude and sprite height read off the frames against the
+engine with the same keys and **no obstacles** (`NO_OBSTACLES`; `measure.play` runs a
+real game, whose own rocks crash its dino and flatten the reference), and the score
+read off the frames (`measure.read_score`). On `dino-dit256x12-causal-rk`:
+
+- **Keys that ignore the screen (`--keys script`), 600 frames:** every jump and duck
+  asked for was made within a frame (6/6, 1/1). Mostly-NOOP keys run into rocks, so
+  that was 9 short runs, each ended by a real crash and restarted from a new prompt.
+- **A player reading the generated frames (`--keys bot`), 1,800 frames = 60 s:** one
+  unbroken run, no crash, 31/31 jumps made within a frame. Frames stay clean for the
+  whole minute: sprites intact, ground scrolling, rocks of every shape and the odd
+  bird still arriving. The player is `play.Watcher`, which times presses by a speed
+  it measures off the screen; it survives 20/20 *real* games to the episode cap, so a
+  long run ending would be the model's doing. (With a fixed trigger distance it died
+  at frame 104 in 6/10 real games -- check the player before blaming the model.)
+- **What drifts is the score, at the hundreds carry.** It reads `00299` then `00200`,
+  `00495` then `00400`: the low digits roll over correctly but the hundreds digit does
+  not advance, so every 100 points the score falls back 100 (10 backward steps in a
+  minute, readable in 100% of frames). A hundreds carry comes about once per 10 s of
+  play, so most 32-frame training clips never show one; the tens carry, every second
+  or so, is fine. Within its window the model sees the digits but rarely the rule.
+- In the 60-second run birds were rare and the player never had to duck, so ducking
+  over long runs is untested.
+
 
 ### Flow matching (`flow.py`)
 
@@ -584,6 +653,9 @@ uv pip install -e ".[play,train,modal,notebook,dev]"
 pytest -q
 ruff check .
 python -m games.dino.play
+# artifacts/ is gitignored: modal volume get tiny-world-model runs/<run>/checkpoint_step<N>.pt artifacts/<run>/
+python -m tiny_world_model.play artifacts/dino-dit256x12-causal-rk/checkpoint_step5000.pt
+python -m tiny_world_model.play CKPT --record artifacts/rollouts/run --frames 1800 --keys bot
 ```
 
 ## Modal

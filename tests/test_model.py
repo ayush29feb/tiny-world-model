@@ -9,8 +9,9 @@ torch = pytest.importorskip("torch")
 
 from games.dino import clip_stream  # noqa: E402
 from games.dino.game import Action  # noqa: E402
-from tiny_world_model.dit import DiT, DiTConfig, block_causal_mask  # noqa: E402
+from tiny_world_model.dit import DiT, DiTConfig, block_causal_mask, rope_tables  # noqa: E402
 from tiny_world_model.flow import (  # noqa: E402
+    Stream,
     action_sensitivity,
     clean_prefix,
     drop_actions,
@@ -216,7 +217,7 @@ def test_sampling_with_a_shift_still_gives_bool_clips():
 
 # --- 3D RoPE ----------------------------------------------------------------------
 
-from tiny_world_model.dit import apply_rope, rope_axis_dims, rope_tables  # noqa: E402
+from tiny_world_model.dit import apply_rope, rope_axis_dims  # noqa: E402
 
 GRID = (16, 6, 16)  # (time, rows, columns) of the default 32-frame clip
 
@@ -794,3 +795,106 @@ def test_rollout_only_reads_the_prompt_up_to_its_context():
 def test_rollout_rejects_a_context_with_nothing_left_to_generate():
     with pytest.raises(ValueError, match="context"):
         rollout(DiT(CAUSAL), real_clips(1, frames=CAUSAL.frames), context=CAUSAL.grid[0])
+
+
+# --- the KV cache and streaming ---------------------------------------------------
+
+CAUSAL_ACT = replace(CAUSAL, actions=len(Action))
+
+
+def _with_null_first(config: DiTConfig, actions: torch.Tensor) -> torch.Tensor:
+    """Per-frame actions: frame f was produced by actions[f - 1]; frame 0 by nothing."""
+    return torch.cat([torch.full((actions.shape[0], 1), config.actions), actions], dim=1)
+
+
+def _append(past, kv):
+    if past is None:
+        return kv
+    pairs = zip(past, kv, strict=True)
+    return [(torch.cat([a, c], 2), torch.cat([b, d], 2)) for (a, b), (c, d) in pairs]
+
+
+def test_a_cached_tubelet_frame_matches_the_full_model():
+    """The cache's whole claim: 96 tokens plus the cached past give the velocity the
+    full causal model gives for that tubelet-frame, with the past clean at t = 1."""
+    config = CAUSAL_ACT
+    model = woken(config)
+    hw = tubelet_frames(config)
+    x1 = patchify(to_signed(real_clips(2, frames=config.frames)), config.patching)
+    actions = real_actions(2, frames=config.frames)
+    per_frame = _with_null_first(config, actions)
+    k, t = 2, 0.4
+    noisy = x1.clone()
+    noisy[:, k * hw :] = (1 - t) * torch.randn_like(noisy[:, k * hw :]) + t * x1[:, k * hw :]
+    times = torch.tensor([[1.0] * k + [t] * (config.grid[0] - k)] * 2)
+    with torch.no_grad():
+        full = model(noisy, times, actions)[:, k * hw : (k + 1) * hw]
+
+    past = None
+    for j in range(k):
+        _, kv = model.forward_block(
+            x1[:, j * hw : (j + 1) * hw], torch.ones(2), per_frame[:, 2 * j : 2 * j + 2], past, j
+        )
+        past = _append(past, kv)
+    cached, _ = model.forward_block(
+        noisy[:, k * hw : (k + 1) * hw], torch.full((2,), t), per_frame[:, 2 * k : 2 * k + 2],
+        past, k,
+    )
+
+    assert torch.allclose(cached, full, atol=1e-5)
+
+
+def test_rope_tables_for_one_tubelet_frame_are_rows_of_the_full_table():
+    full_cos, full_sin = rope_tables((4, 6, 16), 16, 100.0)
+    cos, sin = rope_tables((1, 6, 16), 16, 100.0, offset=2)
+    assert torch.equal(cos, full_cos[2 * 96 : 3 * 96])
+    assert torch.equal(sin, full_sin[2 * 96 : 3 * 96])
+
+
+def test_sliding_along_changes_nothing_but_the_positions():
+    """With RoPE only differences of position count, so two tubelet-frames give the
+    same velocity at positions 0 and 1 as at 40 and 41 -- which is what makes a
+    window that slides past the clip length sound."""
+    model = woken(CAUSAL_ACT)
+    hw = tubelet_frames(CAUSAL_ACT)
+    x1 = patchify(to_signed(real_clips(2, frames=CAUSAL_ACT.frames)), CAUSAL_ACT.patching)
+    keys = torch.zeros(2, 2, dtype=torch.long)
+
+    def velocity(start):
+        _, past = model.forward_block(x1[:, :hw], torch.ones(2), keys, None, start)
+        v, _ = model.forward_block(
+            0.3 * x1[:, hw : 2 * hw], torch.full((2,), 0.3), keys, past, start + 1
+        )
+        return v
+
+    assert torch.allclose(velocity(0), velocity(40), atol=1e-4)
+
+
+def _stream(model, seed=0, **kw):
+    prompt = real_clips(2, frames=CAUSAL_ACT.frames)[:, :4]
+    actions = real_actions(2, frames=CAUSAL_ACT.frames)[:, :3]
+    return Stream(model, prompt, actions, steps=2, generator=torch.Generator().manual_seed(seed),
+                  **kw)
+
+
+def test_a_stream_rolls_far_past_the_clip_and_keeps_its_window():
+    model = woken(CAUSAL_ACT)  # built for 4 tubelet-frames
+    stream = _stream(model)
+    for _ in range(10):
+        frames = stream.step(torch.full((2, 2), Action.JUMP))
+        assert frames.shape == (2, 2, 48, 128) and frames.dtype == torch.bool
+    assert stream.position == 2 + 10  # the 2 prompt tubelet-frames, then 10 more
+    # The window is 4 tubelet-frames, the new one included: 3 stay cached.
+    assert all(k.shape[2] == 3 * tubelet_frames(CAUSAL_ACT) for k, _ in stream.cache)
+
+
+def test_a_stream_is_reproducible_from_its_generator():
+    model = woken(CAUSAL_ACT)
+    a, b = _stream(model), _stream(model)
+    keys = torch.zeros(2, 2, dtype=torch.long)
+    assert all(torch.equal(a.step(keys), b.step(keys)) for _ in range(3))
+
+
+def test_a_stream_needs_a_causal_model():
+    with pytest.raises(ValueError, match="block-causal"):
+        _stream(woken(replace(CAUSAL_ACT, causal=False)))

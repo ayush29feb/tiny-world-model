@@ -332,3 +332,125 @@ def rollout(
             x[:, start:] += (t_next - t) * v[:, start:]
         x[:, start : start + hw] = torch.where(x[:, start : start + hw] > 0, 1.0, -1.0)
     return to_bool(unpatchify(x, c.frames, c.height, c.width, c.patching))
+
+
+class Stream:
+    """Roll a causal model forward a tubelet-frame at a time, for as long as you like.
+
+    The sampler behind real-time play: it keeps the keys and values of the frames
+    already generated (a KV cache), so each sampling step runs only the new
+    tubelet-frame's tokens, and it slides a window along so the model never sees
+    more of the past than it was trained on.
+
+        stream = Stream(model, prompt_frames, prompt_actions, steps=4)
+        frames = stream.step(keys)  # (B, patch_t) actions -> (B, patch_t, H, W) bool
+
+    `prompt_frames` (B, F, H, W) bool are real frames to start from, F a multiple of
+    patch_t; `prompt_actions` (B, F - 1) the keys between them, or None. `keys[:, i]`
+    is the key that produces new frame i: keys[:, 0] is pressed between the last frame
+    so far and the first new one. Each new tubelet-frame is sampled with `steps`
+    Euler steps at its own noise level, the past held clean, then thresholded to
+    exact +-1 and cached -- the same thing `rollout` does, without recomputing the
+    past every step. On the dino model 4 steps behave and look like 20.
+
+    `window` is how many tubelet-frames the model sees at once, the new one included:
+    at most the clip it was trained on, which is the default. Older ones leave the
+    cache. Positions keep counting past the clip length; with RoPE only their
+    differences matter, so a window that has slid along is the same as a fresh clip.
+    Whether the model stays coherent that far is a separate question -- training
+    never went past one clip. No classifier-free guidance: its unconditional branch
+    would need a second cache, built without actions. Run the model in float32.
+    """
+
+    def __init__(
+        self,
+        model: DiT,
+        prompt_frames: torch.Tensor,
+        prompt_actions: torch.Tensor | None = None,
+        steps: int = 4,
+        window: int | None = None,
+        shift: float = 3.0,
+        generator: torch.Generator | None = None,
+        start: int = 0,
+    ) -> None:
+        c = model.config
+        gt, gh, gw = c.grid
+        pt = c.patching.patch_t
+        self.model, self.generator = model, generator
+        self.window = window or gt
+        if not 1 <= self.window <= gt:
+            raise ValueError(f"window must be 1..{gt} tubelet-frames, got {self.window}")
+        b, f = prompt_frames.shape[:2]
+        if f == 0 or f % pt:
+            raise ValueError(f"prompt must be a positive multiple of {pt} frames, got {f}")
+        self.batch, self.hw, self.pt = b, gh * gw, pt
+        self.device = next(model.parameters()).device
+        self.times = sampling_times(steps, shift, self.device)
+        self.cache: list[tuple[torch.Tensor, torch.Tensor]] | None = None
+        self.position = start
+
+        tokens = patchify(to_signed(prompt_frames.to(self.device)), c.patching)
+        per_frame = None
+        if c.actions:
+            null = torch.full((b, 1), c.actions, device=self.device, dtype=torch.long)
+            if prompt_actions is None:
+                per_frame = null.expand(b, f)
+            else:
+                per_frame = torch.cat([null, prompt_actions.to(self.device).long()], dim=1)
+        for j in range(f // pt):
+            fa = None if per_frame is None else per_frame[:, j * pt : (j + 1) * pt]
+            self._commit(tokens[:, j * self.hw : (j + 1) * self.hw], fa)
+
+    def _commit(self, tokens: torch.Tensor, frame_actions: torch.Tensor | None) -> None:
+        """Cache a finished tubelet-frame's keys and values, from a pass at t = 1."""
+        ones = torch.ones(self.batch, device=self.device)
+        _, kv = self.model.forward_block(tokens, ones, frame_actions, self.cache, self.position)
+        if self.cache is not None:
+            kv = [
+                (torch.cat([k0, k1], dim=2), torch.cat([v0, v1], dim=2))
+                for (k0, v0), (k1, v1) in zip(self.cache, kv, strict=True)
+            ]
+        keep = (self.window - 1) * self.hw
+        self.cache = [(k[:, :, -keep:], v[:, :, -keep:]) for k, v in kv] if keep else None
+        self.position += 1
+
+    def step(self, keys: torch.Tensor | None = None) -> torch.Tensor:
+        """Generate the next tubelet-frame. keys: (B, patch_t) ints, or None."""
+        work = self.work(keys)
+        while True:
+            try:
+                next(work)
+            except StopIteration as done:
+                return done.value
+
+    @torch.no_grad()
+    def work(self, keys: torch.Tensor | None = None):
+        """`step` in pieces: a generator that yields after each pass through the model
+        and returns the frames. For a caller with other things to do in between --
+        showing frames on time -- that would rather not use a thread: on a Mac, a
+        main thread waking every frame slows a worker thread's block by a quarter."""
+        c = self.model.config
+        frame_actions = None
+        if c.actions:
+            if keys is None:
+                frame_actions = torch.full(
+                    (self.batch, self.pt), c.actions, device=self.device, dtype=torch.long
+                )
+            else:
+                if tuple(keys.shape) != (self.batch, self.pt):
+                    raise ValueError(
+                        f"keys must be ({self.batch}, {self.pt}), got {tuple(keys.shape)}"
+                    )
+                frame_actions = keys.to(self.device).long()
+        x = torch.randn(
+            self.batch, self.hw, c.patching.patch_dim, generator=self.generator, device=self.device
+        )
+        for t, t_next in zip(self.times[:-1], self.times[1:], strict=True):
+            v, _ = self.model.forward_block(
+                x, t.expand(self.batch), frame_actions, self.cache, self.position
+            )
+            x = x + (t_next - t) * v
+            yield
+        x = torch.where(x > 0, 1.0, -1.0)
+        self._commit(x, frame_actions)
+        return to_bool(unpatchify(x, self.pt, c.height, c.width, c.patching))

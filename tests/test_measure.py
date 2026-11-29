@@ -101,3 +101,20 @@ def test_game_over_survives_a_slightly_wrong_drawing():
     rows, cols = np.nonzero(frame[10:24, 30:100])
     frame[rows[::10] + 10, cols[::10] + 30] = False  # knock out a tenth of the pixels
     assert measure.shows_game_over(frame)
+
+
+def test_the_score_reads_back_exactly_from_real_frames():
+    game = DinoGame(seed=3)
+    for _ in range(400):
+        frame = game.step(Action.JUMP)  # jumping keeps it alive past a rock or two
+        if game.done:
+            break
+        assert measure.read_score(frame) == game.score
+
+
+def test_a_smudged_score_reads_as_unreadable_not_as_a_guess():
+    game = DinoGame(seed=3)
+    for _ in range(40):
+        frame = game.step(0).copy()
+    frame[1:6, 108:128] = ~frame[1:6, 108:128]  # invert the whole score
+    assert measure.read_score(frame) is None

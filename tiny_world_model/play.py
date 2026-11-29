@@ -1,0 +1,474 @@
+"""Play the dino world model: the game as the model imagines it, driven by your keys.
+
+    python -m tiny_world_model.play CHECKPOINT                 # a window; you play
+    python -m tiny_world_model.play CHECKPOINT --record out    # scripted keys, no window
+
+Space or Up jumps, Down ducks, R starts over from a new real prompt, Esc or Q quits.
+Needs a block-causal model trained with actions (`--causal --actions 3`), ideally
+with `--context-prob` and `--random-keys` too: see CLAUDE.md, "Rolling forward".
+
+Every run starts from 8 real frames played by a bot, then the model takes over and
+generates two frames (one tubelet-frame) at a time from the keys held when it starts
+them (`flow.Stream`). In the window that happens in a background thread while the
+previous two frames are on screen, so play keeps the game's 30 fps as long as a
+block takes under 66 ms -- about 41 ms at 4 sampling steps on an M-series Mac. Keys
+therefore land 2-4 frames later than in the real game.
+
+Under the picture is a key bar: the key held now, and a tape of the last 128 frames'
+keys (JUMP green, DUCK blue, a red mark where a new real prompt began).
+
+`--record` plays without a window, restarting from a new prompt a little after each
+crash, and writes `<out>.gif` with the key bar and `<out>_timeline.png`: the keys,
+the dino's altitude and height as read from the generated frames against what the
+real engine does with the same keys and no obstacles, and the score read off the
+frames. `--keys script` (the default) presses keys on a timetable that ignores the
+screen -- the test of whether the keys are followed. `--keys bot` uses `Watcher`, a
+player that looks only at the generated frames, so the dino survives and long runs
+show whether the world stays coherent.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+from PIL import Image, ImageDraw, ImageFont
+
+from games.dino import Action, Bot
+from games.dino.game import DinoConfig
+from games.dino.measure import (
+    REST_ROW,
+    altitude,
+    altitude_trace,
+    height_trace,
+    play,
+    read_score,
+    shows_game_over,
+)
+from tiny_world_model.dit import DiT, DiTConfig
+from tiny_world_model.flow import Stream
+from tiny_world_model.tokenizer import Patching
+
+FOREGROUND = (83, 83, 83)
+BACKGROUND = (247, 247, 247)
+KEY_COLORS = {
+    Action.NOOP: (215, 215, 215),
+    Action.JUMP: (60, 170, 90),
+    Action.DUCK: (70, 120, 220),
+}
+RESTART_COLOR = (220, 60, 60)
+PROMPT_FRAMES = 8  # real frames each run starts from: 4 tubelet-frames
+# The engine with nothing to run into: what the keys alone make the dino do.
+NO_OBSTACLES = dataclasses.replace(DinoConfig(), first_obstacle_frame=10**9)
+FROZEN_BEFORE_RESTART = 16  # frames to keep showing GAME OVER before a new prompt
+# Start a model pass (~9-10 ms on an M-series Mac) only if at least this long remains
+# before the next frame is due. Below the pass time on purpose: a frame a couple of ms
+# late is invisible, while refusing to start wastes enough time to miss the next block.
+PASS_HEADROOM = 0.007
+
+
+def load(checkpoint: str | Path, device: str) -> DiT:
+    """The EMA weights of a training checkpoint, ready to roll out."""
+    state = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    settings = state["config"]["model"]
+    config = DiTConfig(**{**settings, "patching": Patching(**settings["patching"])})
+    if not (config.causal and config.actions):
+        raise SystemExit(f"{checkpoint} is not a block-causal model with actions")
+    model = DiT(config)
+    model.load_state_dict(state["ema"])
+    return model.to(device).eval()
+
+
+class Prompts:
+    """Real starting points: 8 frames of a bot's game, the dino on the ground."""
+
+    def __init__(self, rng: np.random.Generator) -> None:
+        self.rng = rng
+        self.bots = [Bot(rng, max_noise=0.02, max_episode_frames=3000) for _ in range(8)]
+        for bot in self.bots:
+            bot.fast_forward(int(rng.integers(3000)))
+
+    def next(self) -> tuple[np.ndarray, np.ndarray]:
+        while True:
+            bot = self.bots[int(self.rng.integers(len(self.bots)))]
+            bot.fast_forward(int(self.rng.integers(30, 300)))
+            clip = bot.record(PROMPT_FRAMES - 1)
+            on_ground = (altitude_trace(clip.frames) == 0).all()
+            if on_ground and not clip.done.any() and not (clip.actions == Action.JUMP).any():
+                return clip.frames, clip.actions
+
+
+def scripted_keys(rng: np.random.Generator, n: int) -> np.ndarray:
+    """Mostly nothing, with jumps (held 8-14 frames) and ducks (held 12-30) between."""
+    keys = np.zeros(n, dtype=np.int64)
+    i = int(rng.integers(6, 20))
+    while i < n:
+        if rng.random() < 0.65:
+            hold, key = int(rng.integers(8, 15)), Action.JUMP
+        else:
+            hold, key = int(rng.integers(12, 31)), Action.DUCK
+        keys[i : i + hold] = key
+        i += hold + int(rng.integers(18, 50))
+    return keys
+
+
+class Watcher:
+    """A player that only looks at the screen -- here, the generated frames.
+
+    It jumps what comes along the ground and ducks birds flying at head height,
+    deciding once per tubelet-frame from the last frame shown, as a person at the
+    keyboard would. Because it reads the model's frames, it plays the model's world,
+    which keeps the dino alive for long runs. It is not a test of following: a model
+    could predict its presses from the screen without reading the keys (the bot
+    confound), which is what `scripted_keys` is for.
+    """
+
+    FRONT = 26  # the first column in front of the dino, even when it ducks
+    GROUND_Y = DinoConfig().ground_y
+
+    def __init__(self) -> None:
+        self.ducking = 0
+        self.last_gap: int | None = None
+        self.speed = 2.0  # px per frame, re-estimated from how far obstacles move
+
+    def key(self, frame: np.ndarray, frames_since_last: int = 2) -> int:
+        """The key for the next frames, from the latest one. Like the engine's own bot
+        it times jumps by speed -- jump at 4 frames out, duck at 6 -- but it has to
+        measure the speed off the screen."""
+        ahead = frame[10 : self.GROUND_Y, self.FRONT :]  # below the score, ahead of the dino
+        cols = np.flatnonzero(ahead.any(axis=0))
+        gap = int(cols[0]) if len(cols) else None
+        if gap is not None and self.last_gap is not None:
+            moved = (self.last_gap - gap) / frames_since_last
+            if 1 <= moved <= 6:  # the same obstacle, a plausible speed
+                self.speed = moved
+        self.last_gap = gap
+        if self.ducking:
+            self.ducking -= 1
+            return Action.DUCK
+        if gap is None or altitude(frame) > 0:
+            return Action.NOOP  # nothing coming, or already in the air
+        bottom = 10 + int(np.flatnonzero(ahead[:, gap : gap + 16].any(axis=1))[-1])
+        if bottom <= REST_ROW - 6:  # a bird high enough to duck under
+            if gap <= self.speed * 6:
+                self.ducking = 8  # decisions: long enough for it to pass over
+                return Action.DUCK
+            return Action.NOOP
+        # One decision covers two frames, so allow for the second: jump a frame early.
+        return Action.JUMP if gap <= self.speed * 5 else Action.NOOP
+
+
+def picture(
+    frame: np.ndarray, tape: list[tuple[int, bool]], note: str, scale: int = 4
+) -> np.ndarray:
+    """The frame, enlarged, over a key bar. tape: (key, restart here) per frame so far."""
+    h, w = frame.shape
+    game = np.where(frame[..., None], FOREGROUND, BACKGROUND).astype(np.uint8)
+    game = game.repeat(scale, axis=0).repeat(scale, axis=1)
+    bar = Image.new("RGB", (w * scale, 12 * scale), BACKGROUND)
+    draw = ImageDraw.Draw(bar)
+    font = ImageFont.load_default()
+    key = tape[-1][0] if tape else Action.NOOP
+    for i, action in enumerate((Action.NOOP, Action.JUMP, Action.DUCK)):
+        x0, y0 = 4 + i * 16 * scale, scale
+        box = (x0, y0, x0 + 14 * scale, y0 + 5 * scale)
+        lit = action == key
+        draw.rectangle(box, fill=KEY_COLORS[action] if lit else BACKGROUND,
+                       outline=KEY_COLORS[action] if not lit else FOREGROUND)
+        draw.text((x0 + 3 * scale, y0 + scale), action.name, fill=FOREGROUND, font=font)
+    draw.text((52 * scale, 2 * scale), note, fill=FOREGROUND, font=font)
+    top = 7 * scale
+    recent = tape[-w:]
+    for i, (k, restart) in enumerate(recent):
+        x = (w - len(recent) + i) * scale
+        draw.rectangle((x, top, x + scale - 1, top + 4 * scale), fill=KEY_COLORS[Action(k)])
+        if restart:
+            draw.rectangle((x, top - scale, x + scale - 1, top + 4 * scale), fill=RESTART_COLOR)
+    return np.concatenate([game, np.asarray(bar)], axis=0)
+
+
+def new_stream(model: DiT, prompts: Prompts, steps: int, seed: int) -> tuple[Stream, np.ndarray]:
+    frames, actions = prompts.next()
+    gen = torch.Generator(device=next(model.parameters()).device).manual_seed(seed)
+    stream = Stream(
+        model,
+        torch.from_numpy(frames)[None],
+        torch.from_numpy(actions)[None],
+        steps=steps,
+        generator=gen,
+    )
+    return stream, frames
+
+
+def timed_step(stream: Stream, keys: np.ndarray) -> tuple[np.ndarray, float]:
+    t0 = time.perf_counter()
+    frames = stream.step(torch.from_numpy(keys)[None]).cpu().numpy()[0]  # .cpu() waits
+    return frames, (time.perf_counter() - t0) * 1000
+
+
+# --- record: a long scripted rollout ----------------------------------------------
+
+
+def record(
+    model: DiT, out: Path, frames: int, steps: int, seed: int, keys: str = "script",
+    scale: int = 4,
+) -> None:
+    rng = np.random.default_rng(seed)
+    prompts = Prompts(rng)
+    script = scripted_keys(rng, frames)
+    watcher = Watcher()
+    pictures, tape, ms = [], [], []
+    generated, keys_used, segment_of = [], [], []  # per generated frame
+    segment, restarts = 0, [0]
+    stream, prompt = new_stream(model, prompts, steps, seed)
+    for f in prompt:
+        tape.append((Action.NOOP, len(tape) == 0))
+        pictures.append(picture(f, tape, "real prompt", scale))
+    last = prompt[-1]
+    frozen = 0
+    i = 0
+    while i < frames:
+        if keys == "bot":
+            pressed = np.full(2, watcher.key(last))
+        else:
+            pressed = np.pad(script[i : i + 2], (0, max(0, i + 2 - frames)))
+        block, took = timed_step(stream, pressed)
+        last = block[-1]
+        ms.append(took)
+        for f, k in zip(block, pressed, strict=True):
+            tape.append((int(k), False))
+            generated.append(f)
+            keys_used.append(int(k))
+            segment_of.append(segment)
+            pictures.append(picture(f, tape, f"model  frame {i}  {took:.0f} ms/2 frames", scale))
+            frozen = frozen + 1 if shows_game_over(f) else 0
+        i += 2
+        if frozen >= FROZEN_BEFORE_RESTART and i < frames:
+            segment += 1
+            restarts.append(len(generated))
+            stream, prompt = new_stream(model, prompts, steps, seed + segment)
+            watcher, last, frozen = Watcher(), prompt[-1], 0
+            for j, f in enumerate(prompt):
+                tape.append((Action.NOOP, j == 0))
+                pictures.append(picture(f, tape, "crashed: new real prompt", scale))
+
+    gif = out.with_suffix(".gif")
+    images = [Image.fromarray(p).convert("P", palette=Image.ADAPTIVE, colors=16) for p in pictures]
+    images[0].save(gif, save_all=True, append_images=images[1:], duration=33, loop=0)
+
+    generated = np.stack(generated)
+    keys_used = np.array(keys_used)
+    segment_of = np.array(segment_of)
+    # What the engine does with the same keys from the end of each prompt, no obstacles.
+    want_alt, want_height = np.empty(len(generated), int), np.empty(len(generated), int)
+    for s in np.unique(segment_of):
+        idx = np.flatnonzero(segment_of == s)
+        engine = play(keys_used[idx], config=NO_OBSTACLES)[1:]
+        want_alt[idx], want_height[idx] = altitude_trace(engine), height_trace(engine)
+    alt, height = altitude_trace(generated), height_trace(generated)
+    crashes = [j for j in range(1, len(generated)) if shows_game_over(generated[j])
+               and not shows_game_over(generated[j - 1])]
+    summary = follow_summary(want_alt, alt, want_height, height, segment_of, crashes)
+    scores = np.array([read_score(f) if read_score(f) is not None else -1 for f in generated])
+    summary += "\n" + score_summary(scores, segment_of, crashes)
+    timeline(out, keys_used, alt, want_alt, height, want_height, scores, restarts, crashes,
+             summary)
+    print(f"{len(generated)} generated frames, {segment + 1} runs, {len(crashes)} crashes; "
+          f"{np.median(ms):.0f} ms per 2-frame block (median), "
+          f"{2000 / np.median(ms):.0f} fps possible")
+    print(summary)
+    print(f"wrote {gif} and {out.with_name(out.stem + '_timeline.png')}")
+
+
+def follow_summary(want_alt, alt, want_height, height, segment_of, crashes) -> str:
+    """How many jumps and ducks the keys asked for, and how many the model made.
+
+    A jump counts as followed if the model is 4 px up within a frame of when the
+    engine is; a duck if the sprite is duck-height within a frame. Requests after a
+    crash in the same run are skipped: a crashed dino rightly ignores the keys.
+    """
+    crash_seg = {segment_of[c]: c for c in crashes}
+    jumps = [j for j in range(1, len(alt)) if want_alt[j] >= 4 > want_alt[j - 1]]
+    ducks = [j for j in range(1, len(alt)) if want_height[j] < 10 <= want_height[j - 1]]
+
+    def live(j):
+        return j < crash_seg.get(segment_of[j], len(alt))
+
+    def near(trace, j, ok):
+        return any(ok(trace[k]) for k in range(max(0, j - 1), min(len(trace), j + 2)))
+
+    jumps, ducks = [j for j in jumps if live(j)], [j for j in ducks if live(j)]
+    jumped = sum(near(alt, j, lambda a: a >= 4) for j in jumps)
+    ducked = sum(near(height, j, lambda h: 0 < h < 10) for j in ducks)
+    return (f"jumps asked for {len(jumps)}, made within a frame {jumped}; "
+            f"ducks asked for {len(ducks)}, made within a frame {ducked}")
+
+
+def score_summary(scores, segment_of, crashes) -> str:
+    """How the score read off the frames behaves: it should only ever rise."""
+    crash_seg = {segment_of[c]: c for c in crashes}
+    live = np.array([j < crash_seg.get(segment_of[j], len(scores)) for j in range(len(scores))])
+    readable = (scores >= 0) & live
+    pairs = [(scores[j - 1], scores[j]) for j in range(1, len(scores))
+             if readable[j] and readable[j - 1] and segment_of[j] == segment_of[j - 1]]
+    back = sum(b < a for a, b in pairs)
+    leaps = sum(b - a > 3 for a, b in pairs)
+    return (f"score: readable in {readable.sum() / max(live.sum(), 1):.0%} of live frames; "
+            f"of {len(pairs)} consecutive readings, went backwards {back}, leapt by more than "
+            f"3 {leaps}")
+
+
+def timeline(out, keys, alt, want_alt, height, want_height, scores, restarts, crashes,
+             summary) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    n = len(keys)
+    fig, axes = plt.subplots(4, 1, figsize=(max(12, n / 40), 8), sharex=True,
+                             gridspec_kw={"height_ratios": [1, 3, 2, 2]})
+    for k, name in ((Action.JUMP, "JUMP"), (Action.DUCK, "DUCK")):
+        axes[0].fill_between(range(n), 0, keys == k, step="mid", label=name,
+                             color=np.array(KEY_COLORS[k]) / 255)
+    axes[0].set_yticks([])
+    axes[0].legend(loc="upper right", ncol=2, fontsize=8)
+    axes[0].set_title(summary, fontsize=9)
+    axes[1].plot(want_alt, "--", color="0.6", label="engine, same keys, no obstacles")
+    axes[1].plot(np.where(alt < 0, np.nan, alt), color="black", label="model (read from frames)")
+    axes[1].set_ylabel("altitude, px")
+    axes[1].legend(loc="upper right", fontsize=8)
+    axes[2].plot(want_height, "--", color="0.6")
+    axes[2].plot(np.where(height < 0, np.nan, height), color="black")
+    axes[2].set_ylabel("sprite height, px\n12 stand / 7 duck")
+    axes[3].plot(np.where(scores < 0, np.nan, scores), ".", ms=2, color="black")
+    axes[3].set_ylabel("score read\nfrom frames")
+    axes[3].set_xlabel("generated frame (30 per second)")
+    for ax in axes:
+        for r in restarts[1:]:
+            ax.axvline(r, color=np.array(RESTART_COLOR) / 255, lw=1)
+        for c in crashes:
+            ax.axvline(c, color="black", lw=0.8, ls=":")
+    fig.tight_layout()
+    fig.savefig(out.with_name(out.stem + "_timeline.png"), dpi=110)
+    plt.close(fig)
+
+
+# --- the window -------------------------------------------------------------------
+
+
+def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int) -> None:
+    """The window. One thread: between frame deadlines the loop advances the next
+    block's sampling a model pass at a time (`Stream.work`), so the next block is
+    being made while the current two frames are on screen. A worker thread measured
+    worse on a Mac: woken every frame by the drawing loop, it took 63 ms a block
+    instead of 50."""
+    import sys
+
+    try:
+        import pygame
+    except ImportError:
+        sys.exit("Playing needs pygame-ce. Install it with:  pip install -e '.[play]'")
+
+    def read_key() -> int:
+        pressed = pygame.key.get_pressed()
+        if pressed[pygame.K_DOWN]:
+            return Action.DUCK
+        if pressed[pygame.K_SPACE] or pressed[pygame.K_UP]:
+            return Action.JUMP
+        return Action.NOOP
+
+    rng = np.random.default_rng(seed)
+    prompts = Prompts(rng)
+    pygame.init()
+    clock = pygame.time.Clock()
+    runs = 0
+    stream, prompt = new_stream(model, prompts, steps, seed)
+    tape: list[tuple[int, bool]] = []
+    first = picture(prompt[-1], [(Action.NOOP, False)], "", scale)
+    screen = pygame.display.set_mode((first.shape[1], first.shape[0]))
+    pygame.display.set_caption("dino, as the model imagines it")
+
+    def show(rgb):
+        screen.blit(pygame.surfarray.make_surface(rgb.swapaxes(0, 1)), (0, 0))
+        pygame.display.flip()
+
+    def play_prompt():
+        for i, f in enumerate(prompt):
+            tape.append((Action.NOOP, i == 0))
+            show(picture(f, tape, "real prompt", scale))
+            clock.tick(fps)
+
+    def start():
+        key = read_key()
+        keys = torch.tensor([[key, key]])
+        return stream.work(keys), key, time.perf_counter()
+
+    frame_time = 1 / fps
+    play_prompt()
+    queue: list[tuple[np.ndarray, int]] = []  # frames made, waiting for their moment
+    job, job_key, job_start = start()
+    took = 0.0
+    next_show = time.perf_counter()
+    running = True
+    while running:
+        for event in pygame.event.get():
+            quit_key = event.type == pygame.KEYDOWN and event.key in (pygame.K_ESCAPE, pygame.K_q)
+            if event.type == pygame.QUIT or quit_key:
+                running = False
+            elif event.type == pygame.KEYDOWN and event.key == pygame.K_r:
+                runs += 1
+                stream, prompt = new_stream(model, prompts, steps, seed + runs)
+                play_prompt()
+                queue.clear()
+                job, job_key, job_start = start()
+                next_show = time.perf_counter()
+        now = time.perf_counter()
+        if queue and now >= next_show:
+            frame, key = queue.pop(0)
+            tape.append((key, False))
+            show(picture(frame, tape, f"{took:.0f} ms / 2 frames   R: restart", scale))
+            next_show = max(next_show + frame_time, now)
+            continue
+        if job is not None and (not queue or next_show - now > PASS_HEADROOM):
+            try:
+                next(job)
+            except StopIteration as done:
+                took = (time.perf_counter() - job_start) * 1000
+                frames = done.value.cpu().numpy()[0]
+                queue.extend((f, job_key) for f in frames)
+                # The next block's keys are read now and it is made while these two
+                # frames are shown: that is the input lag, 2-4 frames.
+                job, job_key, job_start = start()
+            continue
+        time.sleep(max(0.0, min(next_show - now, 0.002)))
+    pygame.quit()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Play the dino world model.")
+    parser.add_argument("checkpoint")
+    parser.add_argument("--record", type=Path, help="write <name>.gif and a timeline; no window")
+    parser.add_argument("--frames", type=int, default=600, help="frames to generate with --record")
+    parser.add_argument("--keys", choices=("script", "bot"), default="script",
+                        help="with --record: a fixed timetable, or a player watching the frames")
+    parser.add_argument("--steps", type=int, default=4, help="sampling steps per two frames")
+    parser.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
+    parser.add_argument("--scale", type=int, default=4, help="screen pixels per game pixel")
+    parser.add_argument("--fps", type=int, default=30)
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
+
+    model = load(args.checkpoint, args.device)
+    if args.record:
+        record(model, args.record, args.frames, args.steps, args.seed, args.keys, args.scale)
+    else:
+        interactive(model, args.steps, args.scale, args.fps, args.seed)
+
+
+if __name__ == "__main__":
+    main()

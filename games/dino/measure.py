@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from games.bitmap import FONT, GLYPH_H, GLYPH_W, text_width
 from games.dino import sprites
 from games.dino.game import DinoConfig, DinoGame, draw_game_over
 
@@ -26,6 +27,29 @@ EMPTY = -1  # no sprite found in the band
 _CONFIG = DinoConfig()
 _GAME_OVER = np.zeros((_CONFIG.height, _CONFIG.width), dtype=bool)
 draw_game_over(_GAME_OVER, _CONFIG)
+
+
+_DIGITS = {d: FONT[d] for d in "0123456789"}
+_SCORE_X = _CONFIG.width - 1 - text_width("00000")  # where render() puts the 5 digits
+
+
+def read_score(frame: np.ndarray) -> int | None:
+    """The 5-digit score in the top-right corner, or None if a digit is unreadable.
+
+    Each digit is matched against the font; one wrong pixel is forgiven, more is
+    not, so a generated frame that smudged a digit reads as None, not as a guess.
+    In the real game the score is distance / 8 and only ever rises, so a generated
+    score that stalls, jumps or runs backwards is the world coming apart.
+    """
+    digits = []
+    for i in range(5):
+        x = _SCORE_X + i * (GLYPH_W + 1)
+        cell = frame[1 : 1 + GLYPH_H, x : x + GLYPH_W]
+        best = min(_DIGITS, key=lambda d: int((cell != _DIGITS[d]).sum()))
+        if (cell != _DIGITS[best]).sum() > 1:
+            return None
+        digits.append(best)
+    return int("".join(digits))
 
 
 def shows_game_over(frame: np.ndarray, min_share: float = 0.8) -> bool:
