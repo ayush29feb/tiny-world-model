@@ -1,0 +1,594 @@
+"""A side-scrolling run-and-gun on an endless level, as a headless engine of 16-colour
+frames.
+
+You run left or right, jump, and shoot. Soldiers run at you and bunkers fire along
+the ground; one touch or one shot costs a life, and so does falling into the water
+in a pit. Three lives, then GAME OVER and the frame freezes. The camera keeps you a
+little left of centre and follows you both ways.
+
+    game = GunnerGame(seed=0)
+    frame = game.reset()                          # (64, 96) uint8 palette indices
+    frame = game.step(action(RIGHT, jump=True))   # one of 12 key combinations
+
+The level is endless and never stored: a column's ground height, pits, ledges,
+bushes and where soldiers and bunkers stand are pure functions of (seed, column),
+like the explorer's map. It runs through zones of 48 columns (four screens), each one
+of four biomes -- jungle, desert, snow and fortress -- with its own ground, sky,
+backdrop, decoration and pits, and its own mix of hills, pits, ledges and enemies.
+Walk away and come back and the ground is the same; what changed is only what you
+changed -- the soldiers already sent, the bunkers already shot -- which the engine
+keeps as state.
+
+Everything that matters is drawn: lives top left, a tally of kills top right (one
+pixel each), GAME OVER on the frozen last frame. What isn't: the shot cooldown, how
+long you have left blinking after a respawn, and when a bunker fires next.
+"""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass
+
+import numpy as np
+
+from games import bitmap
+from games.explore.game import _unit, _value_noise
+from games.gunner import sprites as S
+from games.palette import TRANSPARENT, Color, stamp
+
+# --- keys: 3 ways to move x jump or not x shoot or not = 12 actions ----------------
+
+NONE, LEFT, RIGHT = 0, 1, 2
+NUM_ACTIONS = 12
+
+
+def action(move: int = NONE, jump: bool = False, shoot: bool = False) -> int:
+    """The action index for a key combination: move * 4 + jump * 2 + shoot."""
+    return move * 4 + int(jump) * 2 + int(shoot)
+
+
+def parts(a: int) -> tuple[int, bool, bool]:
+    """(move, jump, shoot) of an action index."""
+    a = int(a)
+    if not 0 <= a < NUM_ACTIONS:
+        raise ValueError(f"action must be 0..{NUM_ACTIONS - 1}, got {a}")
+    return a // 4, bool(a & 2), bool(a & 1)
+
+
+ACTION_NAMES = tuple(
+    ("" if m == NONE else "L" if m == LEFT else "R") + ("J" if j else "") + ("S" if s else "")
+    or "NOOP"
+    for m, j, s in (parts(a) for a in range(NUM_ACTIONS))
+)
+
+
+@dataclass(frozen=True)
+class GunnerConfig:
+    height: int = 64
+    width: int = 96
+    tile: int = 8
+    screen_x: int = 36  # the camera keeps your left edge this far from the screen's
+
+    run_speed: int = 2  # pixels a frame
+    gravity: float = 0.35
+    jump_speed: float = 3.9  # a jump peaks ~21 px up: two tiles, onto a ledge
+    max_fall: float = 4.0
+    bullet_speed: int = 4
+    shot_cooldown: int = 6  # frames between shots
+    max_bullets: int = 3
+    lives: int = 3
+    dying_frames: int = 16
+    invulnerable_frames: int = 45  # after a respawn; you blink meanwhile
+
+    soldier_speed: int = 1
+    turret_period: int = 48  # frames between a bunker's shots
+    turret_range: int = 80  # it fires when you are this close, sideways
+    turret_hits: int = 2
+    enemy_bullet_speed: int = 2
+    blast_frames: int = 8
+
+    # The level, in stretches of `segment` columns of one height (1-3 tiles), in zones
+    # of `zone` columns of one biome (BIOMES: how often pits, ledges and enemies come).
+    # A pit is 2 columns inside one segment, so both banks are the same height and
+    # every pit can be jumped; a ledge is one-way, two tiles up.
+    segment: int = 4
+    zone: int = 48
+    level_scale: float = 2.5  # segments between the noise's lattice points
+    safe: int = 8  # columns either side of the start without pits or enemies
+
+
+class Biome:
+    """How one kind of zone looks and plays. Chances are per segment (pits, ledges) or
+    per column (soldiers, bunkers, decoration); `hills` is how many ground heights it
+    uses, from 1 tile up."""
+
+    def __init__(self, name, sky, far, stars, ridge, top, body, ledge, decor, pit,
+                 pit_fill, hills, pit_chance, ledge_chance, soldier_chance, turret_chance,
+                 decor_chance):
+        self.__dict__.update(locals())
+        del self.__dict__["self"]
+
+
+BIOMES = (
+    Biome("jungle", Color.NAVY, Color.DEEP, True, "hills", S.GROUND_TOP, S.GROUND, S.LEDGE,
+          S.BUSH, S.WATER_TOP, Color.DEEP, 3, 0.15, 0.2, 0.07, 0.05, 0.25),
+    Biome("desert", Color.DEEP, Color.SAND_DARK, False, "dunes", S.SAND_TOP, S.SAND_BODY,
+          S.PLANK, S.CACTUS, S.CHASM, Color.INK, 2, 0.1, 0.12, 0.09, 0.03, 0.15),
+    Biome("snow", Color.INK, Color.ROCK, True, "peaks", S.SNOW_TOP, S.SNOW_BODY, S.ICE,
+          S.PINE, S.ICY_WATER, Color.WATER, 3, 0.2, 0.25, 0.05, 0.05, 0.3),
+    Biome("fortress", Color.INK, Color.NAVY, False, "walls", S.STONE_TOP, S.STONE_BODY,
+          S.STONE_LEDGE, S.TORCH, S.FIRE, Color.RED, 3, 0.12, 0.35, 0.06, 0.1, 0.2),
+)
+
+
+NO_GROUND = 10_000  # ground top of a pit column: nothing to stand on
+WINDOW = 256  # columns of level kept as arrays around you; see _level
+STAR_WINDOW = 512
+
+# Salts for the level's hashes.
+(SALT_LEVEL, SALT_PIT, SALT_BIOME, SALT_LEDGE, SALT_SOLDIER, SALT_TURRET, SALT_BUSH,
+ SALT_PHASE, SALT_STAR, SALT_STAR_Y, SALT_RIDGE) = range(20, 31)
+_TABLE = {k: np.array([getattr(b, k) for b in BIOMES]) for k in (
+    "hills", "pit_chance", "ledge_chance", "soldier_chance", "turret_chance", "decor_chance")}
+
+
+def level(seed: int, columns, config: GunnerConfig = GunnerConfig()) -> dict[str, np.ndarray]:
+    """The level at `columns` (world tile indices), the same every time: its biome
+    (an index into BIOMES), ground height in tiles (0 in a pit), ledge top in pixels
+    (-1 for none), flags for a soldier, a bunker and a decoration, and each bunker's
+    firing phase."""
+    c = config
+    col = np.asarray(columns, np.int64)
+    seg = np.floor_divide(col, c.segment)
+    zero = np.zeros_like(seg)
+    zone = np.floor_divide(col, c.zone)
+    biome = np.minimum((_unit(seed, zone, zero, SALT_BIOME) * len(BIOMES)).astype(np.int64),
+                       len(BIOMES) - 1)
+    t = {k: v[biome] for k, v in _TABLE.items()}
+    noise = _value_noise(seed, seg.astype(np.float64), zero.astype(np.float64), c.level_scale,
+                         SALT_LEVEL)
+    seg_height = np.clip(1 + np.floor(t["hills"] * noise), 1, 3).astype(np.int64)
+    safe = np.abs(col) <= c.safe
+    safe_seg = np.abs(seg) <= (c.safe // c.segment) + 1
+
+    pit = (_unit(seed, seg, zero, SALT_PIT) < t["pit_chance"]) & ~safe_seg
+    offset = col - seg * c.segment
+    in_pit = pit & (offset >= 1) & (offset < 3)
+    height = np.where(in_pit, 0, seg_height)
+
+    ledge = _unit(seed, seg, zero, SALT_LEDGE) < t["ledge_chance"]
+    ledge_top = np.where(ledge, c.height - c.tile * (seg_height + 2), -1)
+
+    open_ground = (height > 0) & ~safe
+    soldier = open_ground & (_unit(seed, col, zero, SALT_SOLDIER) < t["soldier_chance"])
+    turret = open_ground & ~soldier & (_unit(seed, col, zero, SALT_TURRET) < t["turret_chance"])
+    decor = (height > 0) & ~turret & (_unit(seed, col, zero, SALT_BUSH) < t["decor_chance"])
+    phase = (_unit(seed, col, zero, SALT_PHASE) * c.turret_period).astype(np.int64)
+    return {"biome": biome, "height": height, "ledge_top": ledge_top, "soldier": soldier,
+            "turret": turret, "decor": decor, "phase": phase}
+
+
+def backdrop(seed: int, u, config: GunnerConfig = GunnerConfig()) -> dict[str, np.ndarray]:
+    """The far layer at parallax columns `u` (pixels), which scrolls at half your
+    speed: the row of a star (or -1), and the height of the skyline in each biome's
+    style -- rolling hills, low dunes, jagged peaks, battlements."""
+    u = np.asarray(u, np.int64)
+    zero = np.zeros_like(u)
+    uf, zf = u.astype(np.float64), zero.astype(np.float64)
+    n = _value_noise(seed, uf, zf, 18.0, SALT_RIDGE)
+    fine = _value_noise(seed, uf, zf, 4.0, SALT_RIDGE + 1)
+    star = np.where(_unit(seed, u, zero, SALT_STAR) < 0.04,
+                    2 + (_unit(seed, u, zero, SALT_STAR_Y) * 24).astype(np.int64), -1)
+    return {
+        "star": star,
+        "hills": 10 + np.floor(14 * n).astype(np.int64),
+        "dunes": 8 + np.floor(8 * _value_noise(seed, uf, zf, 30.0, SALT_RIDGE + 2)).astype(
+            np.int64),
+        "peaks": 12 + np.floor(18 * n + 8 * fine).astype(np.int64),
+        # battlements, with a tower every 120 px
+        "walls": 16 + 6 * (np.floor_divide(u, 5) % 2 == 0) + 10 * (np.floor_divide(u, 40) % 3 == 0),
+    }
+
+
+def shows_game_over(frame: np.ndarray) -> bool:
+    """True if a frame shows the GAME OVER banner: a dark box with white text in
+    the middle. For frames a model drew, so it reads pixels, not game state."""
+    box = frame[22:38, 12:84]
+    return (box == Color.INK).mean() > 0.6 and (box == Color.WHITE).sum() > 60
+
+
+def _mask(sprite: np.ndarray) -> np.ndarray:
+    return sprite != TRANSPARENT
+
+
+_PLAYER_SPRITES = {"stand": S.PLAYER_STAND, "jump": S.PLAYER_JUMP,
+                   "run0": S.PLAYER_RUN[0], "run1": S.PLAYER_RUN[1]}
+_FACING = {
+    (name, d): spr if d > 0 else S.mirrored(spr)
+    for name, spr in _PLAYER_SPRITES.items() for d in (-1, 1)
+}
+_SOLDIER = {(k, d): S.SOLDIER_RUN[k] if d < 0 else S.mirrored(S.SOLDIER_RUN[k])
+            for k in (0, 1) for d in (-1, 1)}
+_TURRET = {(hit, d): (S.TURRET_HIT if hit else S.TURRET) if d < 0
+           else S.mirrored(S.TURRET_HIT if hit else S.TURRET)
+           for hit in (False, True) for d in (-1, 1)}
+_BULLET_MASK, _ENEMY_BULLET_MASK = _mask(S.BULLET), _mask(S.ENEMY_BULLET)
+
+
+@dataclass
+class Soldier:
+    x: int
+    y: float
+    direction: int  # -1 left, +1 right
+    vy: float = 0.0
+
+
+class GunnerGame:
+    def __init__(self, seed: int | None = None, config: GunnerConfig | None = None) -> None:
+        self.config = config or GunnerConfig()
+        self.reset(seed)
+
+    def reset(self, seed: int | None = None) -> np.ndarray:
+        """A fresh game: a new level if `seed` is given, else the same one again."""
+        if seed is not None or not hasattr(self, "seed"):
+            self.seed = int(np.random.default_rng(seed).integers(2**31))
+        c = self.config
+        self._lo = None
+        self._ulo = None
+        self.tick = 0
+        self.done = False
+        self.lives = c.lives
+        self.kills = 0
+        self.x = 2 * c.tile
+        self.y = float(self.ground_top_under(self.x) - 10)
+        self.vy = 0.0
+        self.on_ground = True
+        self.facing = 1
+        self.running = False
+        self.cooldown = 0
+        self.dying = 0
+        self.invulnerable = 0
+        self.safe = (self.x, self.y)  # where you last stood: where you come back
+        self.bullets: list[list[int]] = []  # [x, y, direction]
+        self.enemy_bullets: list[list[int]] = []
+        self.soldiers: list[Soldier] = []
+        self.sent: set[int] = set()  # columns whose soldier has come out already
+        self.turret_hits: dict[int, int] = {}
+        self.blasts: list[list[int]] = []  # [x, y, frames left]
+        self._frame = None
+        return self.render()
+
+    def clone(self) -> GunnerGame:
+        return copy.deepcopy(self)
+
+    # --- the level around you ------------------------------------------------------
+
+    def _level(self, column: int) -> int:
+        """Index of `column` in the cached level arrays, refilling them around it if
+        it is near their edge. The arrays are a cache; level() is the truth."""
+        if self._lo is None or not (self._lo + 32 <= column < self._lo + WINDOW - 32):
+            self._lo = column - WINDOW // 2
+            self._arrays = level(self.seed, np.arange(self._lo, self._lo + WINDOW), self.config)
+        return column - self._lo
+
+    def column_info(self, column: int, key: str):
+        i = self._level(column)  # first: it may refill the arrays
+        return self._arrays[key][i]
+
+    def ground_top(self, column: int) -> int:
+        """The row a column's ground starts at, or NO_GROUND over a pit."""
+        h = int(self.column_info(column, "height"))
+        return self.config.height - self.config.tile * h if h else NO_GROUND
+
+    def ledge_top(self, column: int) -> int:
+        return int(self.column_info(column, "ledge_top"))
+
+    def ground_top_under(self, x: int) -> int:
+        """The highest ground under a body at x (columns x+1 .. x+6)."""
+        t = self.config.tile
+        return min(self.ground_top((x + 1) // t), self.ground_top((x + 6) // t))
+
+    @property
+    def camera(self) -> int:
+        return self.x - self.config.screen_x
+
+    # --- moving bodies -------------------------------------------------------------
+
+    def _landing(self, x: int, feet: float, new_feet: float) -> float | None:
+        """The surface a body at x lands on while its feet go from `feet` down to
+        `new_feet`: ground, or a ledge it was above. None if it keeps falling."""
+        t = self.config.tile
+        tops = []
+        for col in {(x + 1) // t, (x + 6) // t}:
+            for top in (self.ground_top(col), self.ledge_top(col)):
+                if top >= 0 and feet <= top + 1e-6 and new_feet >= top:
+                    tops.append(top)
+        return min(tops) if tops else None
+
+    def _blocked(self, x: int, feet: float, direction: int) -> bool:
+        """True if a body at x moving one way would walk into a wall of ground."""
+        lead = x + 6 if direction > 0 else x + 1
+        return self.ground_top(lead // self.config.tile) < feet - 0.5
+
+    def _fall(self, x: int, y: float, vy: float) -> tuple[float, float, bool]:
+        """One frame of gravity for a 10-pixel-tall body: new y, vy, on the ground."""
+        c = self.config
+        vy = min(vy + c.gravity, c.max_fall)
+        feet, new_feet = y + 10, y + vy + 10
+        if vy >= 0:
+            top = self._landing(x, feet, new_feet)
+            if top is not None:
+                return float(top - 10), 0.0, True
+        return y + vy, vy, False
+
+    # --- one frame -----------------------------------------------------------------
+
+    def step(self, a: int, render: bool = True) -> np.ndarray | None:
+        """Advance one frame with key combination `a` (see `action`). After GAME OVER
+        the frame is frozen. With render=False nothing is drawn (fast-forwarding)."""
+        if self.done:
+            return self.render() if render else None
+        move, jump, shoot = parts(a)
+        c = self.config
+        self.tick += 1
+        self._frame = None
+
+        if self.dying:
+            self.dying -= 1
+            if self.dying == 0:
+                if self.lives == 0:
+                    self.done = True
+                else:
+                    self.x, self.y = self.safe
+                    self.vy, self.on_ground = 0.0, True
+                    self.invulnerable = c.invulnerable_frames
+                    self.enemy_bullets.clear()
+        else:
+            self._move_player(move, jump, shoot)
+        self.invulnerable = max(0, self.invulnerable - 1)
+        self.cooldown = max(0, self.cooldown - 1)
+
+        self._move_bullets()
+        self._spawn_soldiers()
+        self._move_soldiers()
+        self._fire_turrets()
+        self._hits()
+        self.blasts = [[x, y, n - 1] for x, y, n in self.blasts if n > 1]
+        return self.render() if render else None
+
+    def _move_player(self, move: int, jump: bool, shoot: bool) -> None:
+        c = self.config
+        self.running = False
+        if move != NONE:
+            self.facing = -1 if move == LEFT else 1
+            nx = self.x + self.facing * c.run_speed
+            if not self._blocked(nx, self.y + 10, self.facing):
+                self.x = nx
+                self.running = True
+        if jump and self.on_ground:
+            self.vy = -c.jump_speed
+        self.y, self.vy, self.on_ground = self._fall(self.x, self.y, self.vy)
+        if self.on_ground:
+            self.safe = (self.x, self.y)
+        if self.y > c.height:  # into the water
+            self._die()
+            return
+        if shoot and self.cooldown == 0 and len(self.bullets) < c.max_bullets:
+            bx = self.x + 8 if self.facing > 0 else self.x - 3
+            self.bullets.append([bx, int(self.y) + 4, self.facing])
+            self.cooldown = c.shot_cooldown
+
+    def _die(self) -> None:
+        self.blasts.append([self.x, int(self.y) + 1, self.config.dying_frames])
+        self.dying = self.config.dying_frames
+        self.lives -= 1
+
+    def _on_screen(self, x: int, margin: int) -> bool:
+        cam = self.camera
+        return cam - margin <= x < cam + self.config.width + margin
+
+    def _solid(self, x: int, y: int) -> bool:
+        return y >= self.ground_top(x // self.config.tile)
+
+    def _move_bullets(self) -> None:
+        c = self.config
+        for group, speed in ((self.bullets, c.bullet_speed), (self.enemy_bullets,
+                                                              c.enemy_bullet_speed)):
+            kept = []
+            for b in group:
+                b[0] += b[2] * speed
+                front = b[0] + (2 if b[2] > 0 else 0)
+                if self._on_screen(b[0], 8) and not self._solid(front, b[1]):
+                    kept.append(b)
+            group[:] = kept
+
+    def _spawn_soldiers(self) -> None:
+        c = self.config
+        cam = self.camera
+        for col in range((cam - 16) // c.tile, (cam + c.width + 16) // c.tile + 1):
+            if col in self.sent or not self.column_info(col, "soldier"):
+                continue
+            self.sent.add(col)
+            x = col * c.tile
+            direction = -1 if self.x < x else 1
+            self.soldiers.append(Soldier(x, float(self.ground_top_under(x) - 10), direction))
+
+    def _move_soldiers(self) -> None:
+        c = self.config
+        kept = []
+        for s in self.soldiers:
+            nx = s.x + s.direction * c.soldier_speed
+            if self._blocked(nx, s.y + 10, s.direction):
+                s.direction = -s.direction
+            else:
+                s.x = nx
+            s.y, s.vy, _ = self._fall(s.x, s.y, s.vy)
+            if s.y <= c.height and self._on_screen(s.x, 64):
+                kept.append(s)
+        self.soldiers = kept
+
+    def turrets_near(self) -> list[tuple[int, int, int]]:
+        """(column, x, ground top) of the bunkers in or just off the screen."""
+        c = self.config
+        cam = self.camera
+        out = []
+        for col in range((cam - 8) // c.tile, (cam + c.width) // c.tile + 1):
+            if self.column_info(col, "turret"):
+                out.append((col, col * c.tile, self.ground_top(col)))
+        return out
+
+    def turret_alive(self, col: int) -> bool:
+        return self.turret_hits.get(col, 0) < self.config.turret_hits
+
+    def _turret_sprite(self, col: int, x: int) -> np.ndarray:
+        """A bunker aims at you: barrel left if you are left of it."""
+        return _TURRET[(col in self.turret_hits, -1 if self.x < x else 1)]
+
+    def _fire_turrets(self) -> None:
+        c = self.config
+        for col, x, top in self.turrets_near():
+            if not self.turret_alive(col) or self.dying or not self._on_screen(x, 0):
+                continue
+            if abs(self.x - x) > c.turret_range:
+                continue
+            if (self.tick + int(self.column_info(col, "phase"))) % c.turret_period == 0:
+                d = -1 if self.x < x else 1
+                self.enemy_bullets.append([x - 2 if d < 0 else x + 8, top - 6, d])
+
+    def _hits(self) -> None:
+        """Bullets against soldiers and bunkers; soldiers and enemy bullets against
+        you. Pixel-perfect, from the same placements the frame is drawn from."""
+        c = self.config
+        hit_bullets = set()
+        for i, (bx, by, _) in enumerate(self.bullets):
+            for s in self.soldiers:
+                spr = _SOLDIER[(0, s.direction)]
+                if bitmap.overlaps(_mask(spr), s.x, int(s.y), _BULLET_MASK, bx, by):
+                    self.soldiers.remove(s)
+                    self.blasts.append([s.x, int(s.y) + 1, c.blast_frames])
+                    self.kills += 1
+                    hit_bullets.add(i)
+                    break
+            if i in hit_bullets:
+                continue
+            for col, x, top in self.turrets_near():
+                if self.turret_alive(col) and bitmap.overlaps(
+                        _mask(self._turret_sprite(col, x)), x, top - 8, _BULLET_MASK, bx, by):
+                    self.turret_hits[col] = self.turret_hits.get(col, 0) + 1
+                    if not self.turret_alive(col):
+                        self.blasts.append([x, top - 8, c.blast_frames])
+                        self.kills += 1
+                    hit_bullets.add(i)
+                    break
+        self.bullets = [b for i, b in enumerate(self.bullets) if i not in hit_bullets]
+
+        if self.dying or self.invulnerable or self.done:
+            return
+        me = _mask(self._player_sprite())
+        py = int(self.y)
+        hit = any(bitmap.overlaps(me, self.x, py, _mask(_SOLDIER[(0, s.direction)]), s.x,
+                                  int(s.y)) for s in self.soldiers)
+        for b in self.enemy_bullets:
+            if bitmap.overlaps(me, self.x, py, _ENEMY_BULLET_MASK, b[0], b[1]):
+                hit = True
+                self.enemy_bullets.remove(b)
+                break
+        if hit:
+            self._die()
+
+    # --- drawing -------------------------------------------------------------------
+
+    def _player_sprite(self) -> np.ndarray:
+        """Standing, jumping, or one of two strides. The stride follows your
+        position, not a clock, so the frame alone says which leg is forward."""
+        if not self.on_ground:
+            name = "jump"
+        elif self.running:
+            name = "run0" if (self.x // 4) % 2 else "run1"
+        else:
+            name = "stand"
+        return _FACING[(name, self.facing)]
+
+    def _backdrop(self, u0: int) -> dict[str, np.ndarray]:
+        if self._ulo is None or not (self._ulo <= u0 and u0 + self.config.width
+                                     <= self._ulo + STAR_WINDOW):
+            self._ulo = u0 - STAR_WINDOW // 2
+            self._stars = backdrop(self.seed, np.arange(self._ulo, self._ulo + STAR_WINDOW),
+                                   self.config)
+        i = u0 - self._ulo
+        return {k: v[i : i + self.config.width] for k, v in self._stars.items()}
+
+    def render(self) -> np.ndarray:
+        if self._frame is not None:
+            return self._frame
+        c = self.config
+        H, W, T = c.height, c.width, c.tile
+        cam = self.camera
+        # The sky and far layer of each screen column follow the biome of the ground
+        # under it, so crossing into a new zone sweeps a new sky in from the edge.
+        under = np.array([self.column_info((cam + x) // T, "biome") for x in range(0, W, T)]
+                         + [self.column_info((cam + W) // T, "biome")])
+        first_px = (cam // T) * T - cam  # where the first column starts, 0..-7
+        biome_x = under[(np.arange(W) - first_px) // T]
+        far = self._backdrop(cam // 2)
+        frame = np.empty((H, W), np.uint8)
+        rows = np.arange(H)[:, None]
+        for i, b in enumerate(BIOMES):
+            here = biome_x == i
+            if not here.any():
+                continue
+            frame[:, here] = b.sky
+            if b.stars:
+                lit = here & (far["star"] >= 0)
+                frame[far["star"][lit], np.flatnonzero(lit)] = Color.WHITE
+            skyline = (rows >= H - far[b.ridge][None, :]) & here[None, :]
+            frame[skyline] = b.far
+
+        first = cam // T
+        for col in range(first, (cam + W) // T + 1):
+            sx = col * T - cam
+            b = BIOMES[int(self.column_info(col, "biome"))]
+            h = int(self.column_info(col, "height"))
+            if h == 0:
+                stamp(frame, b.pit, sx, H - 6)
+                frame[H - 4 :, max(sx, 0) : max(sx + T, 0)] = b.pit_fill
+                continue
+            top = H - T * h
+            stamp(frame, b.top, sx, top)
+            for y in range(top + T, H, T):
+                stamp(frame, b.body, sx, y)
+            if self.column_info(col, "decor"):
+                stamp(frame, b.decor, sx, top - b.decor.shape[0])
+        for col in range(first, (cam + W) // T + 1):
+            lt = self.ledge_top(col)
+            if lt >= 0:
+                stamp(frame, BIOMES[int(self.column_info(col, "biome"))].ledge, col * T - cam, lt)
+        for col, x, top in self.turrets_near():
+            if not self.turret_alive(col):
+                stamp(frame, S.RUBBLE, x - cam, top - 8)
+            else:
+                stamp(frame, self._turret_sprite(col, x), x - cam, top - 8)
+        for s in self.soldiers:
+            stamp(frame, _SOLDIER[((s.x // 4) % 2, s.direction)], s.x - cam, int(s.y))
+        visible = not self.dying and not (self.invulnerable and (self.invulnerable // 3) % 2)
+        if visible and not self.done:
+            stamp(frame, self._player_sprite(), self.x - cam, int(self.y))
+        for bx, by, _ in self.bullets:
+            stamp(frame, S.BULLET, bx - cam, by)
+        for bx, by, _ in self.enemy_bullets:
+            stamp(frame, S.ENEMY_BULLET, bx - cam, by)
+        for bx, by, n in self.blasts:
+            stamp(frame, S.BLAST[0] if n > c.blast_frames // 2 else S.BLAST[1], bx - cam, by)
+
+        for i in range(self.lives):
+            stamp(frame, S.LIFE, 2 + 4 * i, 2)
+        for k in range(min(self.kills, 48)):
+            frame[2 + 2 * (k // 24), W - 3 - 2 * (k % 24)] = Color.YELLOW
+        if self.done:
+            text = np.zeros((H, W), bool)
+            w = bitmap.text_width("GAME OVER", 2)
+            frame[22:38, (W - w) // 2 - 3 : (W + w) // 2 + 3] = Color.INK
+            bitmap.draw_text(text, "GAME OVER", (W - w) // 2, 25, scale=2)
+            frame[text] = Color.WHITE
+        self._frame = frame
+        return frame

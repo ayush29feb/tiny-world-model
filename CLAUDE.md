@@ -38,6 +38,13 @@ games/
     rollout.py     clip_stream: a new map per clip, randomly pre-explored (numpy only)
     dataset.py     ExploreClips, a PyTorch IterableDataset
     play.py        pygame window: arrows or WASD walk, N new map, --bot to watch
+  gunner/          a side-scrolling run-and-gun in 16 colours (same layout as explore/)
+    sprites.py     letter-art sprites and the four biomes' tiles
+    game.py        GunnerGame, action()/parts(), level(), BIOMES
+    bots.py        Gunner: runs, shoots, jumps walls, pits and shots
+    rollout.py     clip_stream: a new level per clip, entered at a random point
+    dataset.py     GunnerClips
+    play.py        pygame window; --bot to watch
 tiny_world_model/  the model (all torch)
   tokenizer.py     patchify / unpatchify clips into 2x8x8 tubelet tokens (lossless)
   dit.py           DiT: the diffusion transformer, DiTConfig
@@ -266,6 +273,57 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
   ~6% on blocks 8+ back. Back at the start the view matches the engine on 76% of
   pixels, against 93% at the far end: returning ground is redrawn mostly from the
   minimap and recent frames. Movement itself matched the engine on every frame.
+
+## The run-and-gun (`games/gunner/`)
+
+An original side-scroller in the run-and-gun genre (its own name, sprites and levels;
+not a copy of any existing game). You run, jump and shoot; soldiers run at you,
+bunkers fire along the ground, pits hold water (or a chasm, icy water, fire). Three
+lives, then GAME OVER and the frame freezes. No model yet.
+
+- **Frame 64 x 96 `uint8`, the explorer's palette and shape**, so 96 tokens a
+  2-frame block and the same model fits. Lives top left (yellow medals), one yellow
+  pixel per kill top right, GAME OVER banner on the frozen frame
+  (`shows_game_over` reads it off pixels, for model frames).
+- **12 actions: every key combination**, `action(move, jump, shoot)` = move * 4 +
+  jump * 2 + shoot, move 0 none / 1 left / 2 right; names in `ACTION_NAMES`
+  (NOOP, S, J, JS, L, ... RJS). The window ORs a tapped jump or shot into what is held.
+- **The level is a pure function of (seed, column)** (`level()`), like the explorer's
+  map: ground height 1-3 tiles in segments of 4 columns, pits (2 columns inside one
+  segment, so both banks are the same height and every pit can be jumped), one-way
+  ledges two tiles up, decorations, soldier and bunker spots, each bunker's firing
+  phase. Cached as arrays over 256 columns around you. Kills are state: `sent`
+  soldiers never come back, shot bunkers stay rubble.
+- **Biomes:** zones of 48 columns (four screens), each one of `BIOMES` -- jungle,
+  desert, snow, fortress -- with its own sky, far skyline (hills, dunes, peaks,
+  battlements, half-speed parallax), ground, ledges, decoration, pit fill, and mix:
+  desert is flatter (heights 1-2) with more soldiers, snow has the most pits,
+  fortress the most ledges and twice the bunkers. Each screen column's sky follows
+  the biome of the ground under it, so a new zone sweeps in from the edge.
+- **Physics:** run 2 px a frame, jump 3.9 up, gravity 0.35 (peak ~21 px, two tiles),
+  integer x. Shots 4 px a frame, cooldown 6 frames, at most 3. Soldiers 1 px a frame
+  toward you, turning at walls, falling into pits. Bunkers fire every 48 frames when
+  you are within 80 px. Collisions are pixel-perfect from the drawn placements. A
+  lost life: 16 frames of blast, then back where you last stood, blinking 45 frames.
+- **Hidden state** (not in the frame): shot cooldown, invulnerability left, bunker
+  timers. The running stride is a function of x, so the frame says which leg is out.
+- **~100 us a frame drawn, ~12 us not** (`step(a, render=False)` for skipping).
+- **Gunner bot:** mostly right (15% of stretches left), shoots what's ahead, turns to
+  shoot a soldier closing from behind, jumps walls, pits (from the higher step when a
+  pit follows a step down), soldiers too close to shoot and incoming shots. Median
+  ~600 frames to GAME OVER over 20 seeds. Deaths before the pit fix: pits 39, soldiers
+  34 (many are point-blank bunker shots), bullets 17 in 30 games.
+- **Clips (`GunnerClips`, `clip_stream`):** a new level per clip, the bot plays 0-900
+  frames undrawn, then 32 frames recorded, half with random keys (one of 12 held
+  ~6 frames) on the clip's own game. A game over on the way in is kept 10% of the
+  time. **~81 clips/s per core** -- use 4-6 DataLoader workers on an A100.
+- **Training:** `modal run --detach modal_app.py --game gunner --actions 12
+  --random-keys 0.5 --context-prob 0.5 --causal ...` (`--game gunner` sets 64 x 96,
+  4 planes, `predict="data"`). A local smoke run (width 64 x 2, batch 4, 200 steps,
+  MPS) trains, validates, samples and checkpoints: loss 1.85 -> 0.33, ~73 clips/s.
+- **MPS gotcha (fixed in `train.py`):** `.to(device, non_blocking=True)` of an unpinned
+  batch on MPS hung the next `.cpu()` -- the checkpoint save -- forever. Async copies
+  are now CUDA-only (pinned memory).
 
 ## Training data
 

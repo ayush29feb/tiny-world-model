@@ -78,8 +78,9 @@ class TrainConfig:
     # comparable with every earlier run.
     random_keys: float = 0.0
 
-    # Which game's clips to train on: "dino" (48 x 128, black and white, 3 actions) or
-    # "explore" (64 x 96, 16 colours, 5 actions). The model must match; see GAMES.
+    # Which game's clips to train on: "dino" (48 x 128, black and white, 3 actions),
+    # "explore" (64 x 96, 16 colours, 5 actions) or "gunner" (64 x 96, 16 colours, 12
+    # key combinations). The model must match; see GAMES.
     game: str = "dino"
     data_seed: int = 0
     num_workers: int = 2
@@ -161,6 +162,7 @@ def describe_samples(clips) -> str:
 GAMES = {
     "dino": {"height": 48, "width": 128, "channels": 1, "actions": 3},
     "explore": {"height": 64, "width": 96, "channels": 4, "actions": 5},
+    "gunner": {"height": 64, "width": 96, "channels": 4, "actions": 12},
 }
 
 
@@ -181,6 +183,10 @@ def game_dataset(cfg: TrainConfig, seed: int):
         from games.explore.dataset import ExploreClips
 
         return ExploreClips(seed=seed, clip_len=cfg.model.frames - 1, random_keys=cfg.random_keys)
+    if cfg.game == "gunner":
+        from games.gunner.dataset import GunnerClips
+
+        return GunnerClips(seed=seed, clip_len=cfg.model.frames - 1, random_keys=cfg.random_keys)
     from games.dino.dataset import DinoClips
 
     return DinoClips(seed=seed, clip_len=cfg.model.frames - 1, random_keys=cfg.random_keys)
@@ -192,6 +198,8 @@ def game_clips(cfg: TrainConfig, seed: int, n: int) -> list:
     usual half-random mix (its data has no bot-only past to stay comparable with)."""
     if cfg.game == "explore":
         from games.explore.rollout import clip_stream
+    elif cfg.game == "gunner":
+        from games.gunner.rollout import clip_stream
     else:
         from games.dino import clip_stream
     return list(itertools.islice(clip_stream(seed, clip_len=cfg.model.frames - 1), n))
@@ -562,6 +570,7 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
     _lr_at(0, cfg)  # fail now, not mid-run, on an unknown lr_decay
     keep_before_cooldown = cfg.lr_decay == "wsd" and cooldown_start(cfg) < cfg.steps
 
+    async_copy = device == "cuda"
     model.train()
     # The running loss stays on the device and is read only when logging, so the CPU
     # never waits for the GPU between steps and can queue work ahead.
@@ -570,8 +579,12 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
     window_start, paused = time.perf_counter(), 0.0
     for step in range(start, cfg.steps):
         batch = next(batches)
-        frames = batch["frames"].to(device, non_blocking=True)
-        actions = batch["actions"].to(device, non_blocking=True) if cfg.model.actions else None
+        # Async copies only from pinned memory on CUDA. On MPS a non_blocking copy of an
+        # unpinned batch hung the next .cpu() (a checkpoint save) for good.
+        frames = batch["frames"].to(device, non_blocking=async_copy)
+        actions = None
+        if cfg.model.actions:
+            actions = batch["actions"].to(device, non_blocking=async_copy)
 
         for group in opt.param_groups:
             group["lr"] = _lr_at(step, cfg) * group.get("lr_mult", 1.0)

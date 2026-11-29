@@ -1,0 +1,198 @@
+"""The run-and-gun: engine rules, the level, the bot and the clip stream."""
+
+import itertools
+
+import numpy as np
+
+from games.gunner import LEFT, NONE, NUM_ACTIONS, RIGHT, GunnerGame, action, level, parts
+from games.gunner.bots import Gunner
+from games.gunner.game import NO_GROUND, Soldier, shows_game_over
+from games.gunner.rollout import clip_stream, random_keys
+
+
+def flat_start(min_columns: int = 12) -> GunnerGame:
+    """A game whose first `min_columns` columns are one height, with no ledge over them."""
+    for seed in range(200):
+        g = GunnerGame(seed=seed)
+        cols = range(min_columns)
+        if len({g.ground_top(c) for c in cols}) == 1 and all(g.ledge_top(c) < 0 for c in cols):
+            return g
+    raise AssertionError("no flat start in 200 seeds")
+
+
+def test_actions_are_the_twelve_key_combinations():
+    combos = {parts(a) for a in range(NUM_ACTIONS)}
+    assert len(combos) == NUM_ACTIONS
+    assert action(RIGHT, jump=True, shoot=True) == 11 and parts(11) == (RIGHT, True, True)
+    assert action() == 0 and parts(action(LEFT, shoot=True)) == (LEFT, False, True)
+
+
+def test_frames_are_palette_indices_and_deterministic():
+    keys = random_keys(np.random.default_rng(0), 300, 6.0)
+    runs = []
+    for _ in range(2):
+        g = GunnerGame(seed=3)
+        runs.append(np.stack([g.render()] + [g.step(int(k)) for k in keys]))
+    assert runs[0].shape == (301, 64, 96) and runs[0].dtype == np.uint8
+    assert runs[0].max() < 16
+    assert np.array_equal(*runs)
+
+
+def test_the_level_is_a_pure_function_of_seed_and_column():
+    a = level(5, np.arange(-300, 300))
+    b = level(5, np.arange(100, 200))
+    for key in a:
+        assert np.array_equal(a[key][400:500], b[key])
+    g = GunnerGame(seed=0)
+    h = int(level(g.seed, [630])["height"][0])  # far away: the cached window is refilled
+    assert g.ground_top(630) == (64 - 8 * h if h else NO_GROUND)  # from the same function
+
+
+def test_pits_are_two_columns_with_banks_of_one_height():
+    cols = np.arange(-4000, 4000)
+    h = level(9, cols)["height"]
+    starts = np.flatnonzero((h[1:] == 0) & (h[:-1] > 0)) + 1
+    assert len(starts) > 50
+    for s in starts:
+        assert h[s + 1] == 0 and h[s + 2] > 0  # two wide
+        assert h[s - 1] == h[s + 2]  # both banks the same height: every pit can be jumped
+
+
+def test_a_jump_clears_two_tiles_and_lands():
+    g = flat_start()
+    floor = g.y
+    peak = floor
+    g.step(action(NONE, jump=True), render=False)
+    for _ in range(40):
+        g.step(action(), render=False)
+        peak = min(peak, g.y)
+    assert floor - peak >= 16  # two tiles: up onto a ledge
+    assert g.on_ground and g.y == floor
+
+
+def test_a_shot_kills_a_soldier_and_counts_it():
+    g = flat_start()
+    g.soldiers = [Soldier(g.x + 40, g.y, -1)]
+    g.sent.update(range(-50, 50))  # no others
+    for _ in range(12):
+        g.step(action(NONE, shoot=True))
+    assert g.soldiers == [] and g.kills == 1 and g.lives == 3
+
+
+def test_shots_are_limited_by_a_cooldown():
+    g = flat_start()
+    g.sent.update(range(-50, 50))
+    g.step(action(NONE, shoot=True), render=False)
+    g.step(action(NONE, shoot=True), render=False)
+    assert len(g.bullets) == 1
+    for _ in range(g.config.shot_cooldown):
+        g.step(action(NONE, shoot=True), render=False)
+    assert len(g.bullets) == 2
+
+
+def test_falling_in_a_pit_costs_a_life_then_game_over_freezes_the_frame():
+    g = GunnerGame(seed=11)
+    cols = np.arange(10, 2000)
+    pit = int(cols[level(g.seed, cols)["height"] == 0][0])
+    g.lives = 1
+    g.x, g.y, g.on_ground = pit * 8 + 2, 10.0, False
+    for _ in range(g.config.dying_frames + 30):
+        frame = g.step(action())
+    assert g.done and g.lives == 0
+    assert shows_game_over(frame)
+    assert np.array_equal(g.step(action(RIGHT, jump=True, shoot=True)), frame)
+
+
+def test_a_lost_life_respawns_where_you_last_stood():
+    g = GunnerGame(seed=11)
+    cols = np.arange(10, 2000)
+    pit = int(cols[level(g.seed, cols)["height"] == 0][0])
+    g.safe = (pit * 8 - 16, float(g.ground_top(pit - 2) - 10))
+    g.x, g.y, g.on_ground = pit * 8 + 2, 10.0, False
+    for _ in range(40):
+        g.step(action(), render=False)
+        if g.lives < 3 and not g.dying:
+            break
+    assert g.lives == 2 and not g.done and g.invulnerable > 0
+    assert g.x == pit * 8 - 16
+
+
+def test_a_ledge_is_one_way():
+    for seed in range(100):
+        g = GunnerGame(seed=seed)
+        cols = [c for c in range(12, 600) if g.ledge_top(c) >= 0 and g.ground_top(c) < NO_GROUND
+                and g.ledge_top(c + 1) >= 0 and g.ground_top(c + 1) == g.ground_top(c)]
+        if cols:
+            break
+    c = cols[0]
+    g.soldiers, g.enemy_bullets = [], []
+    g.sent.update(range(c - 40, c + 40))
+    g.turret_hits.update({k: 9 for k in range(c - 40, c + 40)})
+    g.x, g.y, g.on_ground, g.vy = c * 8, float(g.ground_top(c) - 10), True, 0.0
+    g.step(action(NONE, jump=True), render=False)  # up through it from below ...
+    for _ in range(40):
+        g.step(action(), render=False)
+    assert g.on_ground and g.y == g.ledge_top(c) - 10  # ... and lands on top
+
+
+def test_clone_is_independent():
+    g = flat_start()
+    h = g.clone()
+    g.step(action(RIGHT), render=False)
+    assert h.x != g.x and h.tick == 0
+
+
+def test_the_bot_runs_shoots_and_survives_a_while():
+    lasted, kills = [], []
+    for seed in range(8):
+        g = GunnerGame(seed=seed)
+        bot = Gunner(np.random.default_rng(seed))
+        n = 0
+        while not g.done and n < 2000:
+            g.step(bot.act(g), render=False)
+            n += 1
+        lasted.append(n)
+        kills.append(g.kills)
+    assert np.median(lasted) > 300 and np.mean(kills) > 2
+
+
+def test_clips_have_the_documented_shapes_and_mix():
+    clips = list(itertools.islice(clip_stream(0), 60))
+    c = clips[0]
+    assert c.frames.shape == (33, 64, 96) and c.frames.dtype == np.uint8
+    assert c.actions.shape == (32,) and c.actions.dtype == np.int64
+    assert all(cl.actions.min() >= 0 and cl.actions.max() < NUM_ACTIONS for cl in clips)
+    share = np.mean([cl.random for cl in clips])
+    assert 0.3 < share < 0.7
+    again = list(itertools.islice(clip_stream(0), 3))
+    assert all(np.array_equal(a.frames, b.frames) for a, b in zip(clips, again, strict=False))
+
+
+def test_the_level_runs_through_zones_of_four_biomes():
+    from games.gunner.game import BIOMES
+
+    cfg = GunnerGame(seed=0).config
+    cols = np.arange(0, cfg.zone * 200)
+    lv = level(4, cols)
+    zones = lv["biome"].reshape(200, cfg.zone)
+    assert (zones == zones[:, :1]).all()  # one biome per zone
+    assert set(zones[:, 0].tolist()) == set(range(len(BIOMES)))  # all four come up
+    desert = lv["biome"] == [b.name for b in BIOMES].index("desert")
+    assert lv["height"][desert].max() <= 2  # dunes: flatter ground
+
+
+def test_each_biome_draws_its_own_ground():
+    from games.gunner.game import BIOMES
+
+    g = GunnerGame(seed=4)
+    zones = level(g.seed, np.arange(0, g.config.zone * 60))["biome"][:: g.config.zone]
+    seen = set()
+    for i, b in enumerate(BIOMES):
+        z = int(np.flatnonzero(zones == i)[1])
+        h = g.clone()
+        h.soldiers, h._frame = [], None
+        h.x = z * g.config.zone * 8 + 200
+        frame = h.render()
+        assert (frame[:, 48] == b.sky).any()
+        seen.add(frame[-8:, :].tobytes())
+    assert len(seen) == len(BIOMES)

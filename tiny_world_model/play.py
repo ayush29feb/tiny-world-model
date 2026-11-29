@@ -163,6 +163,9 @@ class GameSpec:
     held: object  # (pygame, pressed) -> action or None
     tapped: object  # (pygame, key) -> action or None
     clear: int = 0  # px of open ground ahead a window prompt needs (dino only)
+    # How held keys and keys tapped since the last block make one action, for games
+    # whose actions are key combinations; None: what's held wins, else what was tapped.
+    combine: object = None  # (held or None, tapped or None) -> action
 
 
 def _dino_rgb(frame):
@@ -204,6 +207,79 @@ DINO = GameSpec(
     prompts=Prompts, to_rgb=_dino_rgb, crashed=shows_game_over,
     held=_dino_held, tapped=_dino_tapped, clear=64,
 )
+class GunnerPrompts:
+    """Real starting points for the run-and-gun, made like its training clips: a new
+    level, the bot playing a random way in, then 8 frames of it playing on."""
+
+    def __init__(self, rng: np.random.Generator) -> None:
+        self.rng = rng
+
+    def next(self, clear: int = 0) -> tuple[np.ndarray, np.ndarray]:
+        from games.gunner.bots import Gunner
+        from games.gunner.game import GunnerGame
+        from games.gunner.rollout import skip
+
+        while True:
+            game = GunnerGame(seed=int(self.rng.integers(2**31)))
+            player = Gunner(np.random.default_rng(int(self.rng.integers(2**31))))
+            skip(game, player, int(self.rng.integers(0, 301)))
+            if game.done or game.dying:
+                continue
+            frames, keys = [game.render()], []
+            for _ in range(PROMPT_FRAMES - 1):
+                key = int(player.act(game))
+                frames.append(game.step(key))
+                keys.append(key)
+            if not game.dying:
+                return np.stack(frames), np.array(keys, np.int64)
+
+
+def _gunner_held(pygame, pressed):
+    from games.gunner.game import LEFT, NONE, RIGHT, action
+
+    left, right, jump, shoot = _gunner_keys(pygame)
+    held = lambda ks: any(pressed[k] for k in ks)  # noqa: E731
+    move = LEFT if held(left) else RIGHT if held(right) else NONE
+    a = action(move, held(jump), held(shoot))
+    return a or None
+
+
+def _gunner_keys(pygame):
+    return ((pygame.K_LEFT, pygame.K_a), (pygame.K_RIGHT, pygame.K_d),
+            (pygame.K_z, pygame.K_SPACE, pygame.K_UP, pygame.K_w), (pygame.K_x, pygame.K_j))
+
+
+def _gunner_tapped(pygame, key):
+    _, _, jump, shoot = _gunner_keys(pygame)
+    return 2 if key in jump else 1 if key in shoot else None  # the jump and shoot bits
+
+
+def _gunner_combine(held, tapped):
+    return (held or 0) | (tapped or 0)  # move from what's held, jump/shoot from either
+
+
+def _gunner_colours():
+    from games.gunner.game import LEFT, NONE, NUM_ACTIONS, RIGHT, parts
+
+    base = {NONE: (130, 130, 125), LEFT: (208, 138, 44), RIGHT: (176, 79, 176)}
+    out = []
+    for a in range(NUM_ACTIONS):
+        move, jump, shoot = parts(a)
+        c = np.array(base[move], float)
+        if jump:
+            c = 0.5 * c + 0.5 * np.array((60, 170, 90))
+        if shoot:
+            c = 0.6 * c + 0.4 * np.array((242, 209, 74))
+        out.append(tuple(int(v) for v in c))
+    return tuple(out)
+
+
+def _gunner_crashed(frame):
+    from games.gunner.game import shows_game_over
+
+    return shows_game_over(frame)
+
+
 EXPLORE = GameSpec(
     name="explore", keys=("NOOP", "UP", "DOWN", "LEFT", "RIGHT"),
     colours=((215, 215, 215), (60, 170, 90), (70, 120, 220), (230, 150, 50), (170, 90, 200)),
@@ -212,9 +288,21 @@ EXPLORE = GameSpec(
 )
 
 
+GUNNER = GameSpec(
+    name="gunner",
+    keys=("NOOP", "S", "J", "JS", "L", "LS", "LJ", "LJS", "R", "RS", "RJ", "RJS"),
+    colours=_gunner_colours(), prompts=GunnerPrompts, to_rgb=_explore_rgb,
+    crashed=_gunner_crashed, held=_gunner_held, tapped=_gunner_tapped,
+    combine=_gunner_combine,
+)
+
+
 def game_for(model: DiT) -> GameSpec:
-    """Which game a model plays, from its frame shape."""
-    return EXPLORE if model.config.channels == 4 else DINO
+    """Which game a model plays, from its frame shape and how many keys it has."""
+    c = model.config
+    if c.channels == 4:
+        return GUNNER if c.actions == len(GUNNER.keys) else EXPLORE
+    return DINO
 
 
 def scripted_keys(rng: np.random.Generator, n: int) -> np.ndarray:
@@ -290,14 +378,20 @@ def picture(
     font = ImageFont.load_default()
     key = tape[-1][0] if tape else 0
     chip = 16 if len(spec.keys) <= 3 else 14
-    for i, name in enumerate(spec.keys):
-        x0, y0 = 4 + i * chip * scale, scale
-        box = (x0, y0, x0 + (chip - 2) * scale, y0 + 5 * scale)
-        lit = i == key
-        draw.rectangle(box, fill=spec.colours[i] if lit else BACKGROUND,
-                       outline=spec.colours[i] if not lit else FOREGROUND)
-        draw.text((x0 + 2 * scale, y0 + scale), name, fill=FOREGROUND, font=font)
-    draw.text(((len(spec.keys) * chip + 4) * scale, 2 * scale), note, fill=FOREGROUND, font=font)
+    if len(spec.keys) * chip > w:  # too many to show: just the one held, named
+        draw.rectangle((4, scale, 4 + 22 * scale, 6 * scale), fill=spec.colours[key])
+        draw.text((4 + 2 * scale, 2 * scale), spec.keys[key], fill=FOREGROUND, font=font)
+        chip, shown = 24, 1
+    else:
+        shown = len(spec.keys)
+        for i, name in enumerate(spec.keys):
+            x0, y0 = 4 + i * chip * scale, scale
+            box = (x0, y0, x0 + (chip - 2) * scale, y0 + 5 * scale)
+            lit = i == key
+            draw.rectangle(box, fill=spec.colours[i] if lit else BACKGROUND,
+                           outline=spec.colours[i] if not lit else FOREGROUND)
+            draw.text((x0 + 2 * scale, y0 + scale), name, fill=FOREGROUND, font=font)
+    draw.text(((shown * chip + 4) * scale, 2 * scale), note, fill=FOREGROUND, font=font)
     top = 7 * scale
     recent = tape[-w:]
     for i, (k, restart) in enumerate(recent):
@@ -510,7 +604,10 @@ def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int,
     def read_key() -> int:
         nonlocal tapped
         key = spec.held(pygame, pygame.key.get_pressed())
-        key = int(key if key is not None else tapped if tapped is not None else 0)
+        if spec.combine is not None:
+            key = int(spec.combine(key, tapped))
+        else:
+            key = int(key if key is not None else tapped if tapped is not None else 0)
         tapped = None
         return key
 
@@ -556,7 +653,8 @@ def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int,
                         and event.key in (pygame.K_SPACE, pygame.K_UP, pygame.K_RETURN)):
                     restart = True
                 elif spec.tapped(pygame, event.key) is not None:
-                    tapped = spec.tapped(pygame, event.key)
+                    new = spec.tapped(pygame, event.key)
+                    tapped = spec.combine(tapped, new) if spec.combine and tapped else new
         if restart:
             runs += 1
             stream, prompt = new_stream(model, prompts, steps, seed + runs, spec.clear)
