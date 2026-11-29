@@ -534,3 +534,18 @@ commit(s).
   scenarios. And keep early checkpoints: `keep_checkpoints` threw away the explorer
   run's first 20k steps, the part of the curve that would show when each mechanic
   appears.
+
+### 35. A run-and-gun model of its own (started 2026-11-29)
+- **Why:** the two-game model learned to run and nothing else in the run-and-gun
+  (entry 34); a model of this game alone, trained twice as long as the explorer
+  model, says whether that is the mix or the game.
+- **Run `gunner-dit256x12-causal`** from commit `aaf2873` (the code a run uses is
+  whatever is local when it starts -- entry 25's lesson): `--game gunner --actions 12
+  --causal --context-prob 0.5 --random-keys 0.5 --action-dropout 0.1`, width 256 x 12,
+  4 heads, batch 64, lr 1e-3 wsd (cooldown from 48k), 60k steps, compiled, A100-40GB,
+  10 CPUs / 9 workers. Random looks (9 worlds in 10 themed): it is scored on
+  `benchmarks/gunner-random` and `-classic`. Every checkpoint kept (every 2,000 steps,
+  `keep_checkpoints` 30), so the benchmark curve starts at step 2,000 this time.
+- **Measured so far:** ~218 clips/s (the explorer model's run: ~293); GPU busy dips to
+  0-55% in some windows, so 9 workers still don't always keep up with themed
+  run-and-gun clips. ~5 h, ~$11. Results to come.
