@@ -45,7 +45,15 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from tiny_world_model.dit import DiT, apply_rope, gate, modulate, rope_axis_dims, rope_tables
+from tiny_world_model.dit import (
+    DiT,
+    apply_rope,
+    gate,
+    modulate,
+    rope_axis_dims,
+    rope_tables,
+    to_velocity,
+)
 from tiny_world_model.flow import sampling_times
 from tiny_world_model.tokenizer import decode, encode
 
@@ -86,6 +94,8 @@ class BlockGraph(nn.Module):
             new_v.append(v)
         shift, scale = m.final_modulation(cond).chunk(2, dim=-1)
         velocity = m.out(modulate(m.final_norm(h), shift, scale))
+        if c.predict == "data":  # the output is the clean guess (DiTConfig.predict)
+            velocity = to_velocity(velocity, x, t[:, None, None])
         x_next = x + dt * velocity
         x_sign = torch.where(x_next > 0, 1.0, -1.0)
         return x_next, x_sign, torch.stack(new_k), torch.stack(new_v)

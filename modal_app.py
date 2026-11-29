@@ -95,7 +95,9 @@ def build_overrides(
     }
     overrides["game"] = game
     if game == "explore":  # 64 x 96, 16 colours as 4 binary planes
-        overrides["model"].update(height=64, width=96, channels=4)
+        # A 512-value colour token is wider than the model, so predict clean frames,
+        # not velocity (see DiTConfig.predict).
+        overrides["model"].update(height=64, width=96, channels=4, predict="data")
     for key, value in json.loads(config).items():
         if isinstance(value, dict) and isinstance(overrides.get(key), dict):
             overrides[key].update(value)  # e.g. {"model": {"depth": 12}} keeps dim

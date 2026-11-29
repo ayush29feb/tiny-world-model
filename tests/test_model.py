@@ -9,7 +9,13 @@ torch = pytest.importorskip("torch")
 
 from games.dino import clip_stream  # noqa: E402
 from games.dino.game import Action  # noqa: E402
-from tiny_world_model.dit import DiT, DiTConfig, block_causal_mask, rope_tables  # noqa: E402
+from tiny_world_model.dit import (  # noqa: E402
+    MIN_NOISE,
+    DiT,
+    DiTConfig,
+    block_causal_mask,
+    rope_tables,
+)
 from tiny_world_model.flow import (  # noqa: E402
     Stream,
     action_sensitivity,
@@ -814,10 +820,11 @@ def _append(past, kv):
     return [(torch.cat([a, c], 2), torch.cat([b, d], 2)) for (a, b), (c, d) in pairs]
 
 
-def test_a_cached_tubelet_frame_matches_the_full_model():
+@pytest.mark.parametrize("predict", ["velocity", "data"])
+def test_a_cached_tubelet_frame_matches_the_full_model(predict):
     """The cache's whole claim: 96 tokens plus the cached past give the velocity the
     full causal model gives for that tubelet-frame, with the past clean at t = 1."""
-    config = CAUSAL_ACT
+    config = replace(CAUSAL_ACT, predict=predict)
     model = woken(config)
     hw = tubelet_frames(config)
     x1 = patchify(to_signed(real_clips(2, frames=config.frames)), config.patching)
@@ -898,3 +905,28 @@ def test_a_stream_is_reproducible_from_its_generator():
 def test_a_stream_needs_a_causal_model():
     with pytest.raises(ValueError, match="block-causal"):
         _stream(woken(replace(CAUSAL_ACT, causal=False)))
+
+
+def test_a_data_model_returns_the_velocity_its_clean_guess_implies():
+    """predict="data": the network guesses the clean tokens and forward() returns
+    v = (guess - x_t) / (1 - t), with 1 - t clamped, so everything downstream still
+    receives velocity."""
+    config = replace(CAUSAL_ACT, predict="data")
+    model = woken(config)
+    x = torch.randn(2, config.num_tokens, config.token_dim)
+    t = torch.tensor([0.3, 0.99])
+    with torch.no_grad():
+        v = model(x, t)
+        model.config = replace(config, predict="velocity")  # the raw output: the guess
+        guess = model(x, t)
+    expected = (guess - x) / torch.tensor([0.7, MIN_NOISE])[:, None, None]
+    assert torch.allclose(v, expected, atol=1e-5)
+    # Untrained, the guess is all zero: the velocity points from x_t to the origin.
+    fresh = DiT(config)
+    with torch.no_grad():
+        assert torch.allclose(fresh(x, t), -x / torch.tensor([0.7, MIN_NOISE])[:, None, None])
+
+
+def test_predict_must_be_velocity_or_data():
+    with pytest.raises(ValueError, match="predict"):
+        DiT(DiTConfig(predict="noise"))

@@ -13,7 +13,7 @@ from tiny_world_model.flow import Stream, flow_matching_loss, sample  # noqa: E4
 from tiny_world_model.tokenizer import decode, encode, patchify, to_signed  # noqa: E402
 
 COLOR = DiTConfig(frames=8, height=64, width=96, channels=4, dim=32, depth=2, heads=2,
-                  causal=True, actions=len(Action))
+                  causal=True, actions=len(Action), predict="data")
 
 
 def explore_clips(n, frames=8):

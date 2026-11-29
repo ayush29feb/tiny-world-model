@@ -628,7 +628,7 @@ def test_training_reads_clips_with_random_keys():
 # --- the explorer ----------------------------------------------------------------
 
 EXPLORE_TINY = DiTConfig(frames=8, height=64, width=96, channels=4, dim=32, depth=2, heads=2,
-                         causal=True, actions=5)
+                         causal=True, actions=5, predict="data")
 
 
 def test_a_causal_colour_model_trains_on_the_explorer(tmp_path):

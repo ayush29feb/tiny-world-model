@@ -106,3 +106,4 @@ def test_game_explore_sets_the_colour_frame_shape():
     cfg = modal_app.build_config("run10", modal_app.build_overrides(game="explore", actions=5))
     assert cfg.game == "explore"
     assert (cfg.model.height, cfg.model.width, cfg.model.channels) == (64, 96, 4)
+    assert cfg.model.predict == "data"  # its tokens are wider than the model

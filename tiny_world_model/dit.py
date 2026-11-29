@@ -84,6 +84,19 @@ class DiTConfig:
     # classifier-free guidance has an unconditional branch to steer away from.
     actions: int = 0
 
+    # What the output layer predicts. "velocity" (data - noise) is what every model
+    # before the explorer used. "data" predicts the clean tokens and turns them into
+    # velocity outside the network, v = (x_hat - x_t) / (1 - t): needed whenever a
+    # token holds more values than `dim`. The input layer then sees only `dim` of the
+    # token's `token_dim` noise directions, so a velocity model can't know the noise it
+    # is meant to remove, and what it can't see stays in every sample as salt and
+    # pepper (measured: a 512-value colour token at width 256 saw 50.2% of the noise,
+    # and its loss sat at 0.61 even at t = 0.94). Clean frames lie on a much smaller
+    # manifold, which fits through the narrow layer. (Li & He, "Back to Basics: Let
+    # Denoising Generative Models Denoise", 2025.) Either way `forward` returns
+    # velocity, so samplers, the KV cache and the browser export are unchanged.
+    predict: str = "velocity"
+
     @property
     def grid(self) -> tuple[int, int, int]:
         return self.patching.grid(self.frames, self.height, self.width)
@@ -409,6 +422,16 @@ class FactorizedBlock(nn.Module):
         return x + gate(m_gate, self.mlp(h))
 
 
+MIN_NOISE = 0.05  # 1 - t is clamped here when turning predicted data into velocity
+
+
+def to_velocity(data: torch.Tensor, xt: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+    """Velocity from a predicted clean x: on the straight path x_t = (1 - t) x0 + t x1,
+    v = x1 - x0 = (x1 - x_t) / (1 - t). The clamp keeps it finite as t reaches 1
+    (the clean frames of a rollout's context, whose velocity is never used)."""
+    return (data - xt) / (1 - t).clamp_min(MIN_NOISE).to(xt.dtype)
+
+
 class DiT(nn.Module):
     def __init__(self, config: DiTConfig = DiTConfig()) -> None:
         super().__init__()
@@ -416,6 +439,8 @@ class DiT(nn.Module):
         c = config
         gt, gh, gw = c.grid
 
+        if c.predict not in ("velocity", "data"):
+            raise ValueError(f"predict must be 'velocity' or 'data', got {c.predict!r}")
         if c.positions not in ("rope", "learned", "both"):
             raise ValueError(f"positions must be 'rope', 'learned' or 'both', got {c.positions!r}")
         if c.attention not in ("full", "factorized"):
@@ -574,7 +599,11 @@ class DiT(nn.Module):
         for block in self.blocks:
             x = block(x, c, rope, mask)
         shift, scale = self.final_modulation(c).chunk(2, dim=-1)
-        return self.out(modulate(self.final_norm(x), shift, scale))
+        out = self.out(modulate(self.final_norm(x), shift, scale))
+        if self.config.predict == "data":
+            n = self.config.num_tokens // t.shape[1]
+            out = to_velocity(out, tokens, t.repeat_interleave(n, dim=1)[..., None])
+        return out
 
     @torch.no_grad()
     def forward_block(
@@ -627,7 +656,10 @@ class DiT(nn.Module):
             x, kv = block.forward_cached(x, cond, rope, None if past is None else past[i])
             new.append(kv)
         shift, scale = self.final_modulation(cond).chunk(2, dim=-1)
-        return self.out(modulate(self.final_norm(x), shift, scale)), new
+        out = self.out(modulate(self.final_norm(x), shift, scale))
+        if c.predict == "data":
+            out = to_velocity(out, tokens, t[:, None, None])
+        return out, new
 
     def num_params(self) -> int:
         return sum(p.numel() for p in self.parameters())

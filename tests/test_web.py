@@ -69,7 +69,7 @@ def test_the_export_ships_what_the_page_needs(exported):
 
 
 EXPLORE_CONFIG = DiTConfig(frames=8, height=64, width=96, channels=4, dim=32, depth=2, heads=2,
-                           causal=True, actions=5)
+                           causal=True, actions=5, predict="data")
 
 
 @pytest.fixture(scope="module")

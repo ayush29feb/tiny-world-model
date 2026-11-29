@@ -363,6 +363,7 @@ _LEGACY_MODEL_SETTINGS = {
     "actions": 0,
     "causal": False,
     "channels": 1,
+    "predict": "velocity",
 }
 
 
