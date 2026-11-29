@@ -462,3 +462,50 @@ def test_checkpoints_from_before_conditioning_count_as_unconditional(tmp_path):
     del state["config"]["model"]["actions"]
     torch.save(state, path)
     train(tiny_config(steps=8, checkpoint_dir=str(tmp_path)), monitor=Recorder())
+
+
+def test_a_run_can_start_from_another_runs_weights(tmp_path):
+    """The point of init_from: a conditioned model inherits an unconditional one, so
+    the only thing left to learn is what the actions mean."""
+    source, target = tmp_path / "source", tmp_path / "target"
+    train(tiny_config(checkpoint_dir=str(source)), monitor=Recorder())
+    before = torch.load(source / "checkpoint.pt", weights_only=False)["model"]
+
+    # steps=0 so nothing is trained and the weights can be compared as they were loaded.
+    cfg = tiny_config(
+        model=TINY_ACTIONS, steps=0, checkpoint_dir=str(target),
+        init_from=str(source / "checkpoint.pt"),
+    )
+    seeded = train(cfg, monitor=Recorder()).state_dict()
+
+    assert torch.equal(seeded["embed.weight"], before["embed.weight"])
+    assert "action_embed.weight" in seeded, "the new tensor keeps its fresh init"
+    assert not (target / "checkpoint.pt").exists(), "seeding alone is not a resume point"
+
+
+def test_seeding_refuses_a_checkpoint_this_model_has_no_place_for(tmp_path):
+    """Unconditional cannot inherit conditioned: the action embedding would be
+    silently dropped, and the run would look fine while ignoring it."""
+    source = tmp_path / "source"
+    train(tiny_config(model=TINY_ACTIONS, checkpoint_dir=str(source)), monitor=Recorder())
+    cfg = tiny_config(steps=0, init_from=str(source / "checkpoint.pt"))
+    with pytest.raises(ValueError, match="no place for"):
+        train(cfg, monitor=Recorder())
+
+
+def test_a_runs_own_checkpoint_wins_over_init_from(tmp_path):
+    """Otherwise every restart of a long run would throw away its progress."""
+    source, target = tmp_path / "source", tmp_path / "target"
+    train(tiny_config(checkpoint_dir=str(source)), monitor=Recorder())
+    train(tiny_config(checkpoint_dir=str(target)), monitor=Recorder())
+    own = torch.load(target / "checkpoint.pt", weights_only=False)["model"]
+
+    cfg = tiny_config(
+        steps=8, checkpoint_dir=str(target), init_from=str(source / "checkpoint.pt")
+    )
+    train(cfg, monitor=Recorder())
+    resumed = torch.load(target / "checkpoint.pt", weights_only=False)
+
+    assert resumed["step"] == 8, "it resumed its own run rather than starting over"
+    seeded = torch.load(source / "checkpoint.pt", weights_only=False)["model"]
+    assert not torch.equal(own["embed.weight"], seeded["embed.weight"]), "the two differ"

@@ -87,6 +87,14 @@ class TrainConfig:
     val_clips: int = 32
     val_seed: int = 1  # a different seed from training data
 
+    # Start from another run's weights instead of from scratch. Not a resume: the
+    # step counter, the optimizer and the schedule all start at zero, and the model
+    # may differ from the one that saved it -- which is the point. A conditioned
+    # model inherits an unconditional one this way, so the only thing it has to
+    # learn is what the actions mean, rather than how to draw the game again.
+    # Ignored once `checkpoint_dir` holds a checkpoint of this run's own.
+    init_from: str | None = None
+
     checkpoint_dir: str | None = None
     checkpoint_every: int = 1000
     # Numbered copies kept beside checkpoint.pt, newest first; 0 keeps none.
@@ -329,6 +337,25 @@ def save_checkpoint(
     tmp.replace(path)
 
 
+def seed_from_checkpoint(model: DiT, ema: DiT, path: Path) -> list[str]:
+    """Copy another run's weights into this model, and say what did not fit.
+
+    Every tensor the checkpoint holds must have a place in this model, or the two
+    are not related closely enough for this to mean anything and it raises. Tensors
+    this model has and the checkpoint does not -- an action embedding, say -- keep
+    their fresh init, and their names are returned so the caller can report them.
+    """
+    state = torch.load(path, map_location="cpu", weights_only=False)
+    missing, unexpected = model.load_state_dict(state["model"], strict=False)
+    if unexpected:
+        raise ValueError(
+            f"{path} was saved by a different model: it has weights this one has no "
+            f"place for ({', '.join(sorted(unexpected))})"
+        )
+    ema.load_state_dict(model.state_dict())
+    return sorted(missing)
+
+
 def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
     """Train and return the EMA model."""
     cfg = cfg or TrainConfig()
@@ -365,6 +392,15 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
             ema.load_state_dict(state["ema"])
             ema_updates = state["ema_updates"]
             print(f"resumed from {loaded} at step {start}", flush=True)
+
+    if start == 0 and cfg.init_from:
+        fresh = seed_from_checkpoint(model, ema, Path(cfg.init_from))
+        kept = f"; left at their fresh init: {', '.join(fresh)}" if fresh else ""
+        print(
+            f"starting from the weights in {cfg.init_from} at step 0 "
+            f"(new optimizer, new EMA){kept}",
+            flush=True,
+        )
 
     # Clips have one more frame than actions; clip_len = frames - 1 gives the model's size.
     # Offsetting the seed by the resume step avoids replaying clips already trained on.

@@ -60,6 +60,7 @@ def build_overrides(
     actions: int = 0,  # 0 = unconditional; 3 conditions on the dino game's actions
     action_dropout: float = 0.1,
     guidance: float = 1.0,
+    init_from: str = "",  # another run's checkpoint to start from, on the volume
     compile: bool = False,  # noqa: A002 - named after TrainConfig.compile
     num_workers: int = 2,
     config: str = "{}",
@@ -74,6 +75,7 @@ def build_overrides(
         "num_workers": num_workers,
         "action_dropout": action_dropout,
         "guidance": guidance,
+        "init_from": init_from or None,
         "model": {
             "dim": dim,
             "depth": depth,
@@ -189,6 +191,10 @@ def main(
     actions: int = 0,
     action_dropout: float = 0.1,  # share of clips trained with no actions, for guidance
     guidance: float = 1.0,  # classifier-free guidance for the sample GIFs; 1 = off
+    # Start from another run's weights rather than from scratch, e.g.
+    # "/vol/runs/dino-dit256x12-rope/checkpoint.pt". Not a resume: step 0, new
+    # optimizer, and the model may differ from the one that saved it.
+    init_from: str = "",
     compile: bool = False,  # noqa: A002
     num_workers: int = 2,
     config: str = "{}",
@@ -208,6 +214,7 @@ def main(
         actions=actions,
         action_dropout=action_dropout,
         guidance=guidance,
+        init_from=init_from,
         compile=compile,
         num_workers=num_workers,
         config=config,
