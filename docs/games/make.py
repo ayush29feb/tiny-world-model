@@ -92,7 +92,7 @@ def grid_gif(scenario, model_plan, model_control, plan_label: str, control_label
         (a, b, c, d, False) for a, b, c, d in zip(scenario.plan, model_plan, scenario.control,
                                                   model_control, strict=True)]
     seq += [seq[-1]] * 20
-    for i, (ep, mp, ec, mc, real) in enumerate(seq):
+    for ep, mp, ec, mc, real in seq:
         canvas = Image.new("RGB", (2 * W + 3 * pad, 2 * (H + head) + 3 * pad), (255, 255, 255))
         d = ImageDraw.Draw(canvas)
         for r, (left, right, label) in enumerate(((ep, mp, plan_label), (ec, mc, control_label))):
