@@ -85,10 +85,13 @@ tests/             engine, data, model and training tests; no pygame needed
 
 A top-down, 16-colour explorer on an endless map. No bots, data or model yet.
 
-- **Frame 64 x 96 `uint8`:** an 8 x 8-tile view (8 px tiles) and a 32 px panel: a
-  tiles-explored counter and a 15 x 15-tile minimap, 2 px a tile, coloured by ground
-  once explored and ink (fog) before. 64 x 96 is 8 x 12 patches: 96 tokens a frame,
-  the same as dino, so a model of the same shape fits.
+- **Frame 64 x 96 `uint8`:** an 8 x 8-tile view (8 px tiles) and a 32 px panel that
+  is all minimap: 31 x 63 tiles at 1 px a tile, coloured by ground once explored and
+  ink (fog) before, you a white plus in the middle. It shows far more of the world
+  than the view, so what you have seen stays in the frame -- memory a model can read
+  instead of having to keep. There is no score: a counter only tested arithmetic,
+  which drifted in dino. 64 x 96 is 8 x 12 patches: 96 tokens a frame, the same as
+  dino, so a model of the same shape fits.
 - **Actions:** NOOP, UP, DOWN, LEFT, RIGHT. Walking is tile by tile: a key pressed
   while standing still faces that way and, if the next tile is open, starts a step of
   4 frames (2 px a frame) during which keys are ignored. Against water, a tree or a
@@ -100,9 +103,9 @@ A top-down, 16-colour explorer on an endless map. No bots, data or model yet.
   endless and must not depend on the order it is visited. The Generator picks where
   you start, somewhere with at least 150 tiles reachable.
 - About 20% water, 10% sand, 49% grass and flowers, 19% trees, 1% rocks.
-- **~80 us a frame,** with terrain cached in a 48 x 48-tile window around you that is
-  recomputed when you are 12 tiles from its middle (computing every tile every frame
-  was ~400 us).
+- **~27 us a frame,** with terrain and explored-ness kept as arrays over a 96 x 96-tile
+  window around you, rebuilt when you are 16 tiles from its middle (computing every
+  tile every frame was ~400 us; the explored set is the record, the array a cache).
 
 ## Training data
 

@@ -5,7 +5,7 @@ import pytest
 
 from games.explore import Action, ExploreConfig, ExploreGame, Ground, terrain
 from games.explore.game import BLOCKED, STEP
-from games.palette import PALETTE, to_rgb
+from games.palette import PALETTE, Color, to_rgb
 
 C = ExploreConfig()
 VIEW = C.view * C.tile
@@ -110,13 +110,24 @@ def test_coming_back_shows_exactly_the_same_world():
     assert game.explored_count > ExploreGame(seed=4).explored_count
 
 
-def test_exploring_reveals_the_minimap_and_counts_up():
+def test_exploring_reveals_the_minimap():
     game = ExploreGame(seed=6)
     first = game.explored_count
     assert first == (2 * C.reveal + 1) ** 2
+    fog_before = (game.render()[:, VIEW:] == Color.INK).sum()
     a = open_direction(game)
     walk(game, a, tiles=2)
     assert game.explored_count == first + 2 * (2 * C.reveal + 1)
+    fog_after = (game.render()[:, VIEW:] == Color.INK).sum()
+    assert fog_after < fog_before, "the newly explored tiles are drawn on the minimap"
+
+
+def test_you_are_the_white_plus_in_the_middle_of_the_minimap():
+    panel = ExploreGame(seed=6).render()[:, VIEW + 1 :]
+    rows, cols = np.nonzero(panel == Color.WHITE)
+    assert len(rows) == 5  # a plus, one pixel a tile
+    # The map is 31 tiles across and 63 down (odd, so there is a middle tile).
+    assert (rows.mean(), cols.mean()) == (31, 15)
 
 
 def test_every_game_starts_with_room_to_walk():

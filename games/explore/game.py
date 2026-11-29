@@ -1,9 +1,10 @@
 """A top-down explorer on an endless map, as a headless engine of 16-colour frames.
 
 You walk one tile at a time with the arrow keys; the view scrolls to keep you in the
-middle. A side panel shows how many tiles you have explored and a minimap that
-fills in as you go: explored ground clears, explored obstacles turn solid, and what
-you haven't seen yet stays hatched.
+middle. The side panel is a minimap, one pixel a tile, that fills in as you go:
+explored tiles show the colour of their ground, the rest is dark fog, and you are
+the white plus in the middle. It shows far more of the world than the view -- 15
+tiles either side and 31 up and down -- so what you've seen stays in the frame.
 
     game = ExploreGame(seed=0)
     frame = game.reset()               # (64, 96) uint8 palette indices, 0..15
@@ -25,7 +26,6 @@ from enum import IntEnum
 
 import numpy as np
 
-from games.bitmap import draw_text, text_width
 from games.explore import tiles
 from games.palette import Color, stamp
 
@@ -65,8 +65,7 @@ class ExploreConfig:
     panel: int = 32  # pixels of side panel to the right of the view
     step_frames: int = 4  # frames to walk one tile: 2 pixels a frame
     reveal: int = 4  # tiles within this distance of you count as explored
-    map_tiles: int = 15  # tiles across the minimap, centred on you
-    map_scale: int = 2  # minimap pixels per tile
+    map_scale: int = 1  # minimap pixels per tile; the minimap fills the panel
 
     # Terrain. Elevation below `water` is water, below `sand` is beach; forest
     # cover above `forest` grows trees on land.
@@ -148,8 +147,8 @@ def terrain(seed: int, x, y, config: ExploreConfig = ExploreConfig()) -> np.ndar
 # --- the game ------------------------------------------------------------------
 
 
-WINDOW = 48  # tiles of terrain kept around you; see ExploreGame._ground
-RECENTRE = 12  # recompute the window once you are this far from its centre
+WINDOW = 96  # tiles of terrain (and of what's explored) kept around you; see _ground
+RECENTRE = 16  # recompute the window once you are this far from its centre
 MIN_OPEN_AREA = 150  # tiles you must be able to walk to from where you start
 
 
@@ -168,32 +167,42 @@ class ExploreGame:
             self.seed = int(np.random.default_rng(seed).integers(2**31))
         self.rng = np.random.default_rng(self.seed)
         self._window: np.ndarray | None = None
+        self.explored: set[tuple[int, int]] = set()
         self.x, self.y = self._start()
         self.facing = Action.DOWN
         self.moving: Action | None = None
         self.progress = 0
         self.tick = 0
-        self.explored: set[tuple[int, int]] = set()
         self._reveal()
         return self.render()
 
     # -- rules --
 
-    def _ground(self, xs, ys) -> np.ndarray:
-        """Terrain at tiles near you, from a cached window around you.
+    def _ensure_window(self) -> None:
+        """Keep terrain and explored-ness for the tiles around you in arrays.
 
-        Computing the noise for every tile of every frame cost ~400 us a frame. You
-        move one tile per `step_frames` frames, so a 48 x 48-tile window, recomputed
+        Computing the noise for every tile of every frame cost ~400 us a frame, and
+        looking up ~2,000 minimap tiles in the explored set would cost as much again.
+        You move one tile per `step_frames` frames, so a WINDOW-wide square, rebuilt
         only when you are RECENTRE tiles from its middle, serves the view (5 tiles
-        each way), the minimap (7) and the next step (1) from memory.
+        each way), the minimap (15 across, 31 down) and the next step from memory.
         """
         half = WINDOW // 2
-        if (self._window is None or abs(self.x - self._wx - half) > RECENTRE
-                or abs(self.y - self._wy - half) > RECENTRE):
-            self._wx, self._wy = self.x - half, self.y - half
-            gx, gy = np.meshgrid(np.arange(self._wx, self._wx + WINDOW),
-                                 np.arange(self._wy, self._wy + WINDOW))
-            self._window = terrain(self.seed, gx, gy, self.config)
+        if (self._window is not None and abs(self.x - self._wx - half) <= RECENTRE
+                and abs(self.y - self._wy - half) <= RECENTRE):
+            return
+        self._wx, self._wy = self.x - half, self.y - half
+        gx, gy = np.meshgrid(np.arange(self._wx, self._wx + WINDOW),
+                             np.arange(self._wy, self._wy + WINDOW))
+        self._window = terrain(self.seed, gx, gy, self.config)
+        self._seen = np.zeros((WINDOW, WINDOW), bool)
+        for x, y in self.explored:
+            if 0 <= x - self._wx < WINDOW and 0 <= y - self._wy < WINDOW:
+                self._seen[y - self._wy, x - self._wx] = True
+
+    def _ground(self, xs, ys) -> np.ndarray:
+        """Terrain at tiles near you."""
+        self._ensure_window()
         return self._window[np.asarray(ys) - self._wy, np.asarray(xs) - self._wx]
 
     def blocked(self, x: int, y: int) -> bool:
@@ -225,6 +234,9 @@ class ExploreGame:
         r = self.config.reveal
         self.explored.update(
             (self.x + dx, self.y + dy) for dx in range(-r, r + 1) for dy in range(-r, r + 1))
+        self._ensure_window()
+        i, j = self.y - self._wy, self.x - self._wx
+        self._seen[i - r : i + r + 1, j - r : j + r + 1] = True
 
     def step(self, action: int | Action) -> np.ndarray:
         """Advance one frame. A key only matters when you're standing still: it turns
@@ -289,25 +301,24 @@ class ExploreGame:
         return view
 
     def _panel(self, frame: np.ndarray) -> None:
+        """The minimap: the panel filled with the tiles around you, `map_scale` pixels
+        each, coloured by their ground once explored and fog (ink) until then. Odd
+        sizes, so you are exactly in the middle."""
         c = self.config
         left = c.view * c.tile
-        frame[:, left] = Color.INK  # the panel's edge
-        count = f"{min(self.explored_count, 99999):05d}"
-        text = np.zeros_like(frame, dtype=bool)
-        draw_text(text, count, left + (c.panel - text_width(count)) // 2 + 1, 3)
-        frame[text] = Color.WHITE
-        # Minimap: the tiles around you, `map_scale` pixels each, in the colour of
-        # their ground once explored; fog (ink) until then.
-        n, s, half = c.map_tiles, c.map_scale, c.map_tiles // 2
-        xs, ys = np.meshgrid(np.arange(self.x - half, self.x - half + n),
-                             np.arange(self.y - half, self.y - half + n))
-        colours = MAP_COLOR[self._ground(xs, ys)]
-        seen = np.array([[(x, y) in self.explored for x, y in zip(rx, ry, strict=True)]
-                         for rx, ry in zip(xs, ys, strict=True)])
-        cells = np.where(seen, colours, np.uint8(Color.INK))
+        frame[:, left:] = Color.INK  # the panel's edge, and fog wherever the map isn't
+        s = c.map_scale
+        nw, nh = (c.panel - 1) // s, c.height // s
+        nw, nh = nw - (nw + 1) % 2, nh - (nh + 1) % 2
+        self._ensure_window()
+        x0, y0 = self.x - nw // 2 - self._wx, self.y - nh // 2 - self._wy
+        ground = self._window[y0 : y0 + nh, x0 : x0 + nw]
+        seen = self._seen[y0 : y0 + nh, x0 : x0 + nw]
+        cells = np.where(seen, MAP_COLOR[ground], np.uint8(Color.INK))
         minimap = np.repeat(np.repeat(cells, s, axis=0), s, axis=1)
-        top, mx = 13, left + 2
-        frame[top : top + n * s, mx : mx + n * s] = minimap
-        # You: a white dot at the minimap's centre.
-        cx, cy = mx + half * s, top + half * s
-        frame[cy : cy + s, cx : cx + s] = Color.WHITE
+        mx = left + 1
+        frame[: nh * s, mx : mx + nw * s] = minimap
+        # You: a white plus at the centre.
+        cx, cy = mx + (nw // 2) * s, (nh // 2) * s
+        frame[cy : cy + s, cx - s : cx + 2 * s] = Color.WHITE
+        frame[cy - s : cy + 2 * s, cx : cx + s] = Color.WHITE
