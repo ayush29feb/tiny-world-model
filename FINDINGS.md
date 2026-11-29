@@ -387,3 +387,40 @@ commit(s).
   short walk over known ground. It now checks never less, and more by the last clip.
 - **Lesson:** busyness can be fine while a picture is still wrong. Contrast rules say
   what a part must stand apart from; only a list of materials says what it can be.
+
+### 31. What the clips actually show: event coverage in every game (2026-11-29)
+- **What we did:** `python -m games.coverage` runs each game's training stream
+  (`games.mixed.game_clips`, unchanged -- tested frame for frame) with a watcher on
+  the recorded game's `step` that diffs its state before and after each of the 32
+  steps. Events come off the state generically: a list or set that grows (`bullets`,
+  `soldiers`, `collected`, `visited`), `lives` down, `tally` up, `dying`, `done`,
+  `invulnerable`, so a new game is covered with no code. 2,000 clips per game, seed 0,
+  random looks, half bot and half random keys, as training makes them. Tables in
+  `artifacts/coverage/all.md`.
+- **Shots are not rare.** In the run-and-gun 72% of clips contain a shot of yours
+  (1.8 a clip), so the 12k-step mixed run saw ~380k run-and-gun clips and ~700k shots.
+  Entry 25's failure to draw shots is not a shortage of examples; it is how little of
+  the loss a shot is (~0.08% of the pixels). Rarity is ruled out as the cause.
+- **B fires on about 1 frame in 5 it is held** (9.9 B frames, 1.8 shots a clip), the
+  cooldown at work; 66% of clips hold B with nothing fired. Mostly readable from the
+  bullets on screen, but it does make the key a weaker signal than run or jump.
+- **What is rare** (share of clips; for scale, at batch 64 an 8-game mix shows each
+  game 8,000 clips per 1,000 steps, so 1% is 80 examples per 1,000 steps):
+
+  | game | rare events |
+  |---|---|
+  | dungeon | GAME OVER 0.1%, gem 1.5%, respawn 1.4%, death 1.7%, enemy fires 4.2% |
+  | crossing | hop sideways 3.6% (the bot never does it), GAME OVER 2.9% |
+  | explorer | diamond 6.7%; random keys collect almost nothing (gold 6%, diamond 1%) |
+  | glide, ascent, cavern, gunner | GAME OVER 3-4% |
+  | skyraid | GAME OVER 7.8% (the most) |
+
+- **Who causes what differs by game.** Glide's and Crossing's bots never die (0% and
+  0.7% of their clips): every death there comes from random keys. Explorer, Glide,
+  Crossing and Ascent bots never press B (they have no use for it), so "B does
+  nothing" is learned from random-key clips only. Dungeon's bot almost never dies
+  either, and random play there doesn't (3%), so the dungeon barely shows dying at all.
+- **Lesson:** count events before blaming data, and count per game. The obvious
+  suspect for the missing shots (too few examples) was wrong by orders of magnitude;
+  the real gaps are elsewhere -- deaths and GAME OVER in the dungeon, sideways hops,
+  diamonds -- and none would have shown in a validation loss.

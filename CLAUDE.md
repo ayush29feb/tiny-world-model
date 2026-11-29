@@ -66,6 +66,7 @@ games/
   registry.py      every game: make, keys, bot, looks, tunable numbers, warmup
   launcher.py      one pygame window to play and tune any game
   mixed.py         clips of any mix of colour games in controller keys (mixed_dataset.py)
+  coverage.py      what the clips show: % of clips with each event, per game
 tiny_world_model/  the model (all torch)
   tokenizer.py     patchify / unpatchify clips into 2x8x8 tubelet tokens (lossless)
   dit.py           DiT: the diffusion transformer, DiTConfig
