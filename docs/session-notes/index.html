@@ -1,0 +1,826 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dino World Model Notes</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Silkscreen&display=swap">
+<style>
+/* What the artifact host adds around the page, so this copy opens the same from disk. */
+:root { color-scheme: light; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+body { margin: 0; font-size: 14px; }
+img { max-width: 100%; }
+[hidden] { display: none !important; }
+</style>
+<style>
+/* Layout: a reading column beside a sticky chapter rail; chapters run in the order the
+   work happened; figures sit in a "screen" frame that keeps the game's own colours. */
+:root {
+  --bg: #f4f4f1;
+  --surface: #ffffff;
+  --ink: #262624;
+  --ink-2: #57564f;
+  --muted: #84827a;
+  --rule: #dcdbd3;
+  --accent: #237447;
+  --accent-mark: #2e9455;
+  --accent-soft: rgba(46, 148, 85, 0.12);
+  --duck: #3f6fd1;
+  --warn: #a8501f;
+  --warn-soft: rgba(196, 98, 40, 0.10);
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --grid: #e6e5de;
+  --screen: #f7f7f7;
+  --screen-ink: #535353;
+  --font-pixel: "Silkscreen", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --step--1: 0.84rem;
+  --step-0: 1rem;
+  --step-1: 1.2rem;
+  --step-2: 1.55rem;
+  --step-3: 2.1rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+    --rule: #32322e; --accent: #5cc98d; --accent-mark: #4cbb7e; --accent-soft: rgba(76, 187, 126, 0.14);
+    --duck: #7397ea; --warn: #e58a55; --warn-soft: rgba(229, 138, 85, 0.12);
+    --series-1: #3987e5; --series-2: #d95926; --grid: #2a2a27;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+  --rule: #32322e; --accent: #5cc98d; --accent-mark: #4cbb7e; --accent-soft: rgba(76, 187, 126, 0.14);
+  --duck: #7397ea; --warn: #e58a55; --warn-soft: rgba(229, 138, 85, 0.12);
+  --series-1: #3987e5; --series-2: #d95926; --grid: #2a2a27;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: var(--step-0);
+  line-height: 1.62;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 4rem;
+}
+a { color: var(--accent); text-underline-offset: 3px; }
+a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+code, .mono { font-family: var(--font-mono); font-size: 0.9em; }
+code { background: var(--accent-soft); padding: 0.05em 0.35em; border-radius: 3px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.2; }
+p, li { max-width: 68ch; }
+.num { font-variant-numeric: tabular-nums; }
+
+.page {
+  max-width: 1120px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 2.5rem;
+}
+@media (min-width: 1000px) {
+  .page { grid-template-columns: 200px minmax(0, 1fr); gap: 3.5rem; }
+}
+
+/* Chapter rail */
+.rail { padding-top: 2rem; min-width: 0; }
+.rail nav { display: flex; flex-direction: column; gap: 0.15rem; }
+@media (min-width: 1000px) {
+  .rail nav { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 1.5rem); }
+}
+@media (max-width: 999px) {
+  .rail nav { flex-direction: row; flex-wrap: nowrap; gap: 0.35rem; overflow-x: auto; padding-bottom: 0.4rem; }
+  .rail nav a { flex: none; }
+  .rail .rail-title { display: none; }
+}
+.rail-title { font-family: var(--font-pixel); font-size: 0.75rem; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 0.6rem; }
+.rail a {
+  color: var(--ink-2); text-decoration: none; font-size: 0.9rem; padding: 0.3rem 0.6rem;
+  border-left: 2px solid transparent; display: flex; gap: 0.55rem; align-items: baseline;
+}
+.rail a .n { font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); min-width: 1.4em; }
+.rail a:hover { color: var(--ink); }
+.rail a.active { color: var(--ink); border-left-color: var(--accent-mark); background: var(--accent-soft); }
+@media (max-width: 999px) {
+  .rail a { border-left: none; border: 1px solid var(--rule); border-radius: 999px; padding: 0.15rem 0.7rem; font-size: 0.82rem; }
+  .rail a.active { border-color: var(--accent-mark); }
+}
+
+main { min-width: 0; display: flex; flex-direction: column; gap: 4.5rem; padding-top: 2rem; }
+section { display: flex; flex-direction: column; gap: 1.1rem; scroll-margin-top: calc(env(safe-area-inset-top, 0px) + 1rem); }
+.eyebrow { font-family: var(--font-pixel); font-size: 0.8rem; letter-spacing: 0.08em; color: var(--accent); text-transform: uppercase; }
+h2 { font-size: var(--step-3); font-weight: 600; letter-spacing: -0.015em; margin: 0; }
+h3 { font-size: var(--step-1); font-weight: 600; margin: 0.8rem 0 0; }
+.lead { font-size: var(--step-1); color: var(--ink-2); line-height: 1.5; margin: 0; }
+section p { margin: 0; }
+section ul, section ol { margin: 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: 0.4rem; }
+
+/* Hero */
+.hero { display: grid; grid-template-columns: 1fr; gap: 2rem; align-items: center; }
+@media (min-width: 760px) { .hero { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); } }
+.hero-text { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
+.wordmark { display: flex; align-items: flex-end; gap: 1rem; }
+.wordmark canvas { width: 66px; height: 72px; image-rendering: pixelated; flex: none; }
+h1 { font-family: var(--font-pixel); font-weight: 400; font-size: clamp(1.9rem, 5vw, 2.9rem); line-height: 1.05; margin: 0; letter-spacing: 0.01em; }
+.stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; margin-top: 0.5rem; }
+.stat { border-top: 2px solid var(--ink); padding-top: 0.5rem; display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
+.stat b { font-family: var(--font-mono); font-size: 1.35rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+.stat span { font-size: 0.85rem; color: var(--ink-2); line-height: 1.35; }
+
+/* Screen frame for game images */
+figure { margin: 0; display: flex; flex-direction: column; gap: 0.55rem; min-width: 0; }
+figcaption { font-size: 0.88rem; color: var(--ink-2); line-height: 1.5; max-width: 70ch; }
+.screen { background: var(--screen); border: 1px solid var(--rule); border-radius: 6px; padding: 10px; overflow-x: auto; }
+.screen img { display: block; max-width: 100%; height: auto; margin: 0 auto; image-rendering: pixelated; }
+.screen img.smooth { image-rendering: auto; }
+.screen-label { font-family: var(--font-pixel); font-size: 0.68rem; color: var(--screen-ink); letter-spacing: 0.06em; margin-bottom: 6px; }
+
+/* Journey */
+.journey { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.75rem; counter-reset: step; }
+.journey li { max-width: none; }
+.journey a {
+  display: flex; flex-direction: column; gap: 0.3rem; height: 100%;
+  text-decoration: none; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 6px; padding: 0.8rem 0.9rem;
+}
+.journey a:hover { border-color: var(--accent-mark); }
+.journey .step { font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); }
+.journey .t { font-weight: 600; }
+.journey .r { font-size: 0.85rem; color: var(--ink-2); line-height: 1.4; }
+.journey .k { font-family: var(--font-mono); font-size: 0.82rem; color: var(--accent); margin-top: auto; padding-top: 0.3rem; }
+
+/* Tables */
+.table-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; padding: 0.55rem 0.8rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font-weight: 600; color: var(--ink-2); font-size: 0.8rem; letter-spacing: 0.02em; }
+tr:last-child td { border-bottom: none; }
+td.v, th.v { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.good { color: var(--accent); font-weight: 500; }
+td.bad { color: var(--warn); font-weight: 500; }
+
+/* Callouts */
+.note { border: 1px solid var(--rule); background: var(--surface); border-radius: 6px; padding: 0.9rem 1rem; display: flex; flex-direction: column; gap: 0.45rem; }
+.note.lesson { border-color: var(--accent-mark); background: var(--accent-soft); }
+.note .label { font-family: var(--font-pixel); font-size: 0.7rem; letter-spacing: 0.08em; color: var(--accent); }
+details.mistake { border: 1px solid var(--rule); border-radius: 6px; background: var(--warn-soft); }
+details.mistake summary { cursor: pointer; padding: 0.7rem 1rem; font-weight: 500; list-style: none; display: flex; gap: 0.6rem; align-items: baseline; }
+details.mistake summary::-webkit-details-marker { display: none; }
+details.mistake summary::before { content: "+"; font-family: var(--font-mono); color: var(--warn); width: 1ch; }
+details.mistake[open] summary::before { content: "\2212"; }
+details.mistake summary .tag { font-family: var(--font-pixel); font-size: 0.68rem; color: var(--warn); letter-spacing: 0.06em; }
+details.mistake > div { padding: 0 1rem 0.9rem 2.2rem; display: flex; flex-direction: column; gap: 0.5rem; }
+
+/* Toggles */
+.toggle { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; background: var(--surface); flex-wrap: wrap; }
+.toggle button {
+  font: inherit; font-size: 0.85rem; border: 0; background: transparent; color: var(--ink-2);
+  padding: 0.4rem 0.8rem; cursor: pointer;
+}
+.toggle button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+
+/* Diagrams and charts */
+.diagram { color: var(--ink); background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 12px; overflow-x: auto; }
+.diagram svg { display: block; width: 100%; height: auto; min-width: 520px; }
+.chart { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 14px 14px 10px; position: relative; min-width: 0; overflow-x: auto; }
+.chart svg { min-width: 540px; }
+.chart h4 { margin: 0 0 0.2rem; font-size: 0.95rem; font-weight: 600; }
+.chart .sub { margin: 0 0 0.6rem; font-size: 0.82rem; color: var(--ink-2); }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart text { font-family: var(--font-body); }
+.legend { display: flex; flex-wrap: wrap; gap: 1rem; font-size: 0.8rem; color: var(--ink-2); margin-bottom: 0.4rem; }
+.legend span { display: inline-flex; align-items: center; gap: 0.4rem; }
+.legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.tip {
+  position: absolute; pointer-events: none; background: var(--ink); color: var(--bg);
+  font-size: 0.8rem; padding: 0.35rem 0.55rem; border-radius: 4px; white-space: nowrap;
+  transform: translate(-50%, calc(-100% - 10px)); z-index: 2;
+}
+.mask-readout { font-family: var(--font-mono); font-size: 0.85rem; color: var(--ink-2); min-height: 1.5em; }
+
+.grid-2 { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+@media (min-width: 760px) { .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--rule); padding-top: 1rem; }
+</style>
+</head>
+<body>
+<div class="page">
+  <aside class="rail">
+    <nav aria-label="Chapters" id="rail">
+      <div class="rail-title">CHAPTERS</div>
+      <a href="#start"><span class="n">00</span>Overview</a>
+      <a href="#training"><span class="n">01</span>Training longer</a>
+      <a href="#actions"><span class="n">02</span>Action tokens</a>
+      <a href="#causal"><span class="n">03</span>Causal attention</a>
+      <a href="#rollout"><span class="n">04</span>Rolling forward</a>
+      <a href="#confound"><span class="n">05</span>The bot confound</a>
+      <a href="#realtime"><span class="n">06</span>Real time</a>
+      <a href="#window"><span class="n">07</span>The play window</a>
+      <a href="#lessons"><span class="n">08</span>Lessons</a>
+      <a href="#next"><span class="n">09</span>What next</a>
+      <a href="#appendix"><span class="n">A</span>Runs &amp; commands</a>
+    </nav>
+  </aside>
+
+  <main>
+    <!-- 00 Overview -->
+    <section id="start">
+      <div class="hero">
+        <div class="hero-text">
+          <div class="wordmark">
+            <canvas id="dino" width="11" height="12" aria-hidden="true"></canvas>
+            <span class="eyebrow">tiny-world-model · session notes</span>
+          </div>
+          <h1>Dino World Model Notes</h1>
+          <p class="lead">We started with a diffusion transformer that dreams 32-frame dino clips from noise. We ended with a model you can play on a laptop at 30 frames a second, which jumps when you press Space and crashes when you don't.</p>
+          <div class="stats">
+            <div class="stat"><b class="num">24/24</b><span>jumps start on the exact frame the real game would</span></div>
+            <div class="stat"><b class="num">0 → 10</b><span>of 12 crashes drawn when holding NOOP into a rock, before and after fixing the data</span></div>
+            <div class="stat"><b class="num">~50 ms</b><span>to make two frames on an M-series Mac, inside the 66.7 ms budget for 30 fps</span></div>
+            <div class="stat"><b class="num">60 s</b><span>of unbroken play with 31/31 jumps on time; only the score drifts</span></div>
+          </div>
+        </div>
+        <figure>
+          <div class="screen">
+            <div class="screen-label">MODEL · KEYS ON A FIXED TIMETABLE</div>
+            <img src="img/long600.gif" alt="A generated dino game: the dino jumps and ducks as the key bar below it shows JUMP and DUCK presses, and crashes when NOOP is held into a rock." width="512" height="240">
+          </div>
+          <figcaption>Every frame here is generated by the model. The bar underneath shows the key held now and a tape of recent keys: green is JUMP, blue is DUCK, red marks a restart from a fresh real prompt.</figcaption>
+        </figure>
+      </div>
+
+      <h3>The path, in the order we took it</h3>
+      <ol class="journey">
+        <li><a href="#training"><span class="step">01</span><span class="t">Train longer</span><span class="r">Extend the 30k run at a low rate, then anneal again.</span><span class="k">−43.6% from the first cooldown, −0.6% from the second</span></a></li>
+        <li><a href="#actions"><span class="step">02</span><span class="t">Add action tokens</span><span class="r">Condition every frame on the key that produced it.</span><span class="k">1.6% gap: real, but tiny</span></a></li>
+        <li><a href="#causal"><span class="step">03</span><span class="t">Make attention causal</span><span class="r">A frame may only look at the past.</span><span class="k">action gap 1.9% → 16.4%</span></a></li>
+        <li><a href="#rollout"><span class="step">04</span><span class="t">Roll forward</span><span class="r">One noise level per 2-frame block, trained with a clean past.</span><span class="k">JUMP on time 14/16</span></a></li>
+        <li><a href="#confound"><span class="step">05</span><span class="t">Find the bot confound</span><span class="r">The model learned the bot's habits, not just the game.</span><span class="k">NOOP crashes 0/12 → 10/12</span></a></li>
+        <li><a href="#realtime"><span class="step">06</span><span class="t">Real time on a Mac</span><span class="r">KV cache, sliding window, 4 sampling steps.</span><span class="k">~860 ms → ~50 ms per block</span></a></li>
+        <li><a href="#window"><span class="step">07</span><span class="t">Fix the play window</span><span class="r">Keys arrived late, later the longer you played.</span><span class="k">0.9 s → ~110 ms</span></a></li>
+        <li><a href="#next"><span class="step">08</span><span class="t">What next</span><span class="r">Self forcing, the hundreds carry, a bigger world.</span><span class="k">open</span></a></li>
+      </ol>
+    </section>
+
+    <!-- 01 Training -->
+    <section id="training">
+      <span class="eyebrow">01 · Training longer</span>
+      <h2>One cooldown is all there is</h2>
+      <p class="lead">The 30k-step model (width 256, 12 blocks) still looked imperfect, so we continued it at the low rate its cooldown ended on, then cooled it down a second time.</p>
+      <figure>
+        <div class="screen"><img class="smooth" src="img/lr_vs_loss.png" alt="Three panels over 47,500 steps: learning rate (flat 1e-3, cooldown to 1e-4, flat, cooldown to 1e-5), training loss, and validation loss, which drops sharply during the first cooldown and barely moves in the second." width="2684" height="817" loading="lazy"></div>
+        <figcaption>Learning rate, training loss and validation loss across all 47,500 steps. The dashed lines mark the first cooldown (24k), the switch to a flat 1e-4 (30k) and the second cooldown (38k). Best EMA validation loss: 0.0134.</figcaption>
+      </figure>
+      <div class="chart" id="chart-cooldown"></div>
+      <p>The first cooldown recovered from the noise floor of a high learning rate. At 1e-3 the weights bounce around a wide basin, and annealing settles them into it. At 1e-4 they are already settled, so a second anneal has almost nothing to recover. The lesson for the next run: don't cut a still-productive flat phase short to get to a second cooldown.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Phase</th><th class="v">Mean val</th><th class="v">Spread of one reading</th></tr></thead>
+          <tbody>
+            <tr><td>Stable at 1e-3</td><td class="v">0.0289</td><td class="v">29% of the mean</td></tr>
+            <tr><td>First cooldown</td><td class="v">0.0203</td><td class="v">33%</td></tr>
+            <tr><td>Flat at 1e-4</td><td class="v">0.0146</td><td class="v">3%</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="note lesson"><span class="label">LESSON</span><p>Validation noise scales with the learning rate. At 1e-3 a single reading wanders by a third of its own value, so 2,500-step block means are the smallest unit of evidence. At 1e-4 the same block mean is good to about 1%, so a "flattening" threshold tuned for the high-rate phase fires on data that is still improving.</p></div>
+      <details class="mistake">
+        <summary><span class="tag">MY MISTAKE</span>I recommended pulling the second anneal forward</summary>
+        <div><p>I read the flat phase as "buying nothing" and suggested annealing early. Rechecked over 2,000-step blocks it was still giving about 1.8% per block. The flat phase ended up worth −6.7% in total; the anneal that replaced it gave −0.6%. Final model: EMA validation 0.0135 at step 47,500.</p></div>
+      </details>
+    </section>
+
+    <!-- 02 Actions -->
+    <section id="actions">
+      <span class="eyebrow">02 · Action tokens</span>
+      <h2>Telling the model which key was pressed</h2>
+      <p class="lead">The dino game has three keys: NOOP, JUMP and DUCK. Each frame gets an embedding for the key that produced it, added to all of that frame's tokens. Frame 0 and 10% of training clips get a fourth "null" key, so classifier-free guidance has an unconditional branch to steer away from.</p>
+      <p>To know whether the model actually <em>uses</em> its keys, a lower loss isn't enough: a conditioned and an unconditioned model differ in a hundred ways. The probe scores one model on the same clips and the same noise three times:</p>
+      <ul>
+        <li><b>right</b>: with the keys that really produced the clip</li>
+        <li><b>wrong</b>: with another clip's keys</li>
+        <li><b>none</b>: with the null key everywhere</li>
+      </ul>
+      <p>The gap between <b>wrong</b> and <b>right</b> is how much the keys matter to its predictions.</p>
+      <div class="grid-2">
+        <div class="note"><span class="label">THE PATH WORKS</span><p>On a synthetic task where the key alone sets a bar's height, the gap reached <b class="num">16.9%</b> and the embedding grew from 0.07 to 1.84. So the plumbing is right.</p></div>
+        <div class="note"><span class="label">BUT ON THE REAL GAME</span><p>Warm-started from the trained model, the gap at the noisiest levels was only <b class="num">0.4%</b>, and the action embedding <em>shrank</em> (0.64 → 0.59).</p></div>
+      </div>
+      <p>The fix was your suggestion: give the new embedding its own learning rate, 10× the rest, with no weight decay. It grew instead (0.64 → 1.61), and the gap climbed to 1.6% and was still rising. That is now <code>fresh_param_lr_mult</code>.</p>
+      <details class="mistake">
+        <summary><span class="tag">MY MISTAKE</span>I concluded the actions were redundant</summary>
+        <div><p>The action really is recoverable from the pixels (96.5% precision), and one JUMP only changes 1.78% of a clip's pixels. I took the shrinking embedding as the model deciding the keys weren't worth reading. It was weight decay beating the gradient on a parameter that started at 0.02 scale. A flat curve is often a property of the setup, not of the problem.</p></div>
+      </details>
+    </section>
+
+    <!-- 03 Causal -->
+    <section id="causal">
+      <span class="eyebrow">03 · Causal attention</span>
+      <h2>Take away the future and the keys start to matter</h2>
+      <p class="lead">A bidirectional model sees all 32 frames at once. To predict a jump at frame 10 it can just look at frames 9 and 11, so the key label is nearly free to ignore. Block-causal attention removes that shortcut.</p>
+      <div class="diagram">
+        <div class="row" style="justify-content: space-between; margin-bottom: 8px;">
+          <div class="toggle" role="group" aria-label="Attention pattern">
+            <button type="button" id="mask-bi" aria-pressed="false">Bidirectional</button>
+            <button type="button" id="mask-causal" aria-pressed="true">Block-causal</button>
+          </div>
+          <div class="mask-readout" id="mask-readout" aria-live="polite">Hover a row: which blocks it can see.</div>
+        </div>
+        <svg id="mask" viewBox="0 0 640 330" role="img" aria-label="A 16 by 16 grid of 2-frame blocks. In block-causal mode each block may attend to itself and every earlier block, a lower triangle; in bidirectional mode every block attends to every other."></svg>
+      </div>
+      <p>Each square is a pair of 2-frame blocks: one block of 96 tokens (2 frames × 6 × 16 patches) attending to another. Within a block attention stays unrestricted, so the two frames inside a tubelet see each other. The model generates 2 frames at a time, not one.</p>
+      <div class="chart" id="chart-gap"></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>600 steps from the same checkpoint, same clips and noise</th><th class="v">Bidirectional</th><th class="v">Block-causal</th></tr></thead>
+          <tbody>
+            <tr><td>Absolute gap at the noisiest levels</td><td class="v">0.0006</td><td class="v good">0.0068</td></tr>
+            <tr><td>Action embedding norm (from 0.64)</td><td class="v">1.67</td><td class="v good">2.71</td></tr>
+            <tr><td>Loss with the right keys</td><td class="v">0.0195</td><td class="v">0.0268</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The causal model is a worse clip reconstructor: 37% higher loss, because it sees half the context. That's the price of being playable, and it means causal and bidirectional runs can never be compared on validation loss. The mask itself costs 8–11% on the Mac and 37% on an A100, where it rules out flash attention (572 → 360 clips/s).</p>
+    </section>
+
+    <!-- 04 Rollout -->
+    <section id="rollout">
+      <span class="eyebrow">04 · Rolling forward</span>
+      <h2>A clean past next to a noisy present</h2>
+      <p class="lead">Causal attention alone doesn't make a model you can roll forward. With one noise level per clip, the model only ever saw all 32 frames equally noisy. Rolling forward needs finished frames, at t = 1, next to the block being generated.</p>
+      <div class="diagram">
+        <svg viewBox="0 0 720 190" role="img" aria-label="Sixteen 2-frame blocks in a row. Blocks 0 to 8 are finished and clean at t equals 1, with their keys and values cached. Block 9 is being generated from noise over 4 Euler steps and reads the cached past. Blocks 10 to 15 are not computed.">
+          <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+          <g id="rollout-blocks"></g>
+          <path d="M 418 46 C 418 14, 250 14, 210 40" fill="none" stroke="currentColor" stroke-width="1.4" marker-end="url(#arr)"/>
+          <text x="318" y="16" font-size="12" text-anchor="middle" fill="currentColor">reads the cached keys and values</text>
+          <line x1="12" y1="112" x2="400" y2="112" stroke="currentColor" stroke-width="1"/>
+          <text x="206" y="130" font-size="12" text-anchor="middle" fill="currentColor">finished: t = 1, clean, cached once</text>
+          <text x="428" y="130" font-size="12" text-anchor="middle" fill="var(--accent)">t: 0 → 1</text>
+          <text x="428" y="146" font-size="11" text-anchor="middle" fill="currentColor">4 Euler steps</text>
+          <text x="590" y="130" font-size="12" text-anchor="middle" fill="currentColor">not computed</text>
+          <text x="590" y="146" font-size="11" text-anchor="middle" fill="currentColor">(can't affect the past)</text>
+          <text x="360" y="180" font-size="12" text-anchor="middle" fill="currentColor">window: 16 blocks = 32 frames ≈ 1 second; it slides, and positions keep counting</text>
+        </svg>
+      </div>
+      <p>The model now takes a flow time per 2-frame block, <code>t</code> of shape (B, 16), and adaLN modulates each block with its own. There are no new weights, so old checkpoints accept it too.</p>
+      <div class="note"><span class="label">WHY NOT DIFFUSION FORCING</span><p>The obvious recipe is an independent noise level per block. But the training schedule is shifted toward noise and puts only <b class="num">0.05%</b> of draws above t = 0.9. The model would almost never see the clean past that rollout hands it. Instead, half the training clips get a clean prefix of 1 to 15 blocks, left out of the loss, with the rest at one shared noise level (<code>context_prob</code>). That is exactly what a rollout step looks like.</p></div>
+      <p>To score it we need ground truth, and the game provides it. The dino's altitude depends only on the keys, never on obstacles, so the engine gives the exact true trace for any key sequence. We read the altitude back out of the generated pixels and compare.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>A100 run <code>causal-ctx</code>, 16 real prompts</th><th class="v">step 2,000</th><th class="v">step 6,000</th><th class="v">step 10,000</th></tr></thead>
+          <tbody>
+            <tr><td>JUMP held: jumped</td><td class="v">16/16</td><td class="v">16/16</td><td class="v">15/16</td></tr>
+            <tr><td>JUMP held: lift-off on the exact frame</td><td class="v">12</td><td class="v good">14</td><td class="v good">14</td></tr>
+            <tr><td>NOOP: jumped anyway (should be 0)</td><td class="v bad">5</td><td class="v bad">7</td><td class="v bad">7</td></tr>
+            <tr><td>Wrong-keys gap with a clean past (noisiest)</td><td class="v">20% (73%)</td><td class="v">36% (97%)</td><td class="v">36% (99%)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <figure>
+        <div class="screen"><img src="img/eval_checkpoint_step2000.gif" alt="Sixteen generated clips in pairs, NOOP then JUMP from the same prompt and noise; the JUMP clips lift off while the NOOP clips mostly run on." loading="lazy"></div>
+        <figcaption>Step 2,000: each row holds two pairs, NOOP then JUMP, from the same prompt and the same noise. When the dino jumps, its arc matches the engine's pixel for pixel. That run cost about $1 on an A100.</figcaption>
+      </figure>
+    </section>
+
+    <!-- 05 Confound -->
+    <section id="confound">
+      <span class="eyebrow">05 · The bot confound</span>
+      <h2>The model learned the bot, not just the game</h2>
+      <p class="lead">Every NOOP false jump happened in a clip where the real bot jumped, and in 6 of 7 within a frame of the bot's own jump. Told to do nothing as a rock arrived, the model jumped anyway, on the bot's schedule.</p>
+      <p>The scripted bot presses JUMP exactly when a rock comes close, and crashes were only 1.6% of clips. So in the data, a rock arriving and the dino jumping always happened together. More training made it worse, because the model learned the bot's policy better (5/16 → 7/16). A Mario clone with a scripted bot would have the same problem: the bias lives in the data, not the game.</p>
+      <div class="diagram">
+        <svg viewBox="0 0 720 200" role="img" aria-label="The bot's game runs along a line. At a clip's start the game is copied. The copy is played with random keys and recorded; it may crash. The original carries on with the bot's keys, unrecorded, so it never restarts.">
+          <defs><marker id="arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+          <line x1="20" y1="130" x2="250" y2="130" stroke="currentColor" stroke-width="2"/>
+          <text x="20" y="152" font-size="12" fill="currentColor">bot's game, deep into play</text>
+          <circle cx="250" cy="130" r="6" fill="var(--accent-mark)"/>
+          <text x="250" y="160" font-size="12" text-anchor="middle" fill="currentColor">clip starts: copy the game</text>
+          <path d="M 256 126 C 300 70, 330 60, 380 60 L 560 60" fill="none" stroke="var(--accent-mark)" stroke-width="2.5" marker-end="url(#arr2)"/>
+          <text x="470" y="46" font-size="12" text-anchor="middle" fill="var(--accent)">copy: random keys, recorded as the clip</text>
+          <text x="610" y="64" font-size="12" fill="currentColor">may crash</text>
+          <line x1="256" y1="130" x2="690" y2="130" stroke="currentColor" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arr2)"/>
+          <text x="470" y="120" font-size="12" text-anchor="middle" fill="currentColor">original: bot's keys, not recorded</text>
+          <text x="470" y="186" font-size="12" text-anchor="middle" fill="currentColor">same obstacles in both (the game's randomness ignores the keys); the original never restarts, so coverage stays late-game</text>
+        </svg>
+      </div>
+      <p>Random keys alone would crash the bot's own game and restart it, piling the data into the slow opening. So each random-key clip is played on a <em>copy</em> of a bot's game (<code>random_keys</code>). Keys are chosen uniformly and held for a few frames, so jumps still happen. With <code>random_keys=0</code> the data stream is byte-identical to before, which a hash test now pins, because validation clips come from it.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>random_keys</th><th class="v">late game</th><th class="v">clips with a crash</th><th class="v">JUMP with a rock near vs clear</th></tr></thead>
+          <tbody>
+            <tr><td>0 (old data)</td><td class="v">26%</td><td class="v">1.6%</td><td class="v">45.8% vs 13.5%</td></tr>
+            <tr><td>0.5 (used)</td><td class="v">31%</td><td class="v">20.0%</td><td class="v">38.1% vs 23.2%</td></tr>
+            <tr><td>random clips only</td><td class="v">25%</td><td class="v">36.7%</td><td class="v good">32.2% vs 33.9%</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>We fine-tuned for 5,000 steps on the new mix (about $0.60) and scored both models on 24 prompts taken straight from bots. Each prompt kept a copy of its game, so the engine could replay what NOOP or JUMP <em>really</em> does from there, obstacles included.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Same 24 prompts, against the real game</th><th class="v">Before</th><th class="v">After</th></tr></thead>
+          <tbody>
+            <tr><td>NOOP into a rock: crashed (should be 12/12)</td><td class="v bad">0/12</td><td class="v good">10/12</td></tr>
+            <tr><td>NOOP into a rock: jumped over it instead</td><td class="v bad">9/12</td><td class="v good">0/12</td></tr>
+            <tr><td>NOOP, nothing coming: jumped or crashed</td><td class="v bad">3/12</td><td class="v good">0/12</td></tr>
+            <tr><td>JUMP held: lift-off on the exact frame</td><td class="v">23/24</td><td class="v good">24/24</td></tr>
+            <tr><td>Validation loss, bot-only clips (EMA)</td><td class="v">0.0169</td><td class="v good">0.0161</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <figure>
+        <div class="row">
+          <div class="toggle" role="group" aria-label="Which model">
+            <button type="button" data-crash="before" aria-pressed="true">Before: bot-only data</button>
+            <button type="button" data-crash="after" aria-pressed="false">After: random keys</button>
+          </div>
+        </div>
+        <div class="screen">
+          <img id="crash-img" src="img/crash_noop_causal-ctx.gif" alt="Twelve rollouts holding NOOP into a rock, from the model trained on bot-only data: the dino jumps over the rocks." loading="lazy">
+        </div>
+        <figcaption id="crash-cap">Holding NOOP into a rock, 12 prompts where the real game crashes. The old model never once draws a crash: it had learned that this dino does not die.</figcaption>
+      </figure>
+    </section>
+
+    <!-- 06 Real time -->
+    <section id="realtime">
+      <span class="eyebrow">06 · Real time</span>
+      <h2>From 860 ms to 50 ms per block</h2>
+      <p class="lead">At 30 fps the model has 66.7 ms to make each 2-frame block. The first rollout re-ran all 1,536 tokens on every sampling step and took about 860 ms.</p>
+      <div class="chart" id="chart-latency"></div>
+      <ul>
+        <li><b>A KV cache, and it's exact.</b> A finished block sits at t = 1 and never sees what comes after, so its keys and values never change. Each step runs only the 96 new tokens, and the result matches the full model to 1e-5.</li>
+        <li><b>A sliding window.</b> The cache keeps the last 15 blocks and positions keep counting past the clip length. RoPE only sees position differences, so a slid window behaves exactly like a fresh clip.</li>
+        <li><b>4 sampling steps are enough.</b> On the crash test, 4, 8 and 20 steps gave identical results, and the frames look the same. Thresholding to exact pixels hides the coarser sampling.</li>
+      </ul>
+      <figure>
+        <div class="screen"><img src="img/steps_compare.png" alt="The same moment in twelve crash rollouts, generated with 20 sampling steps on top and 4 on the bottom; they are practically identical." loading="lazy"></div>
+        <figcaption>The same moment of 12 rollouts: 20 sampling steps (top) against 4 (bottom). Only two scores differ, by one point.</figcaption>
+      </figure>
+      <p>A cached pass is only about 5× cheaper than a full one, not the 16× its arithmetic suggests. At 96 tokens the Mac is limited by launching kernels, not by compute. A block breaks down as four 9.2 ms passes, a 9.4 ms pass to cache the result, and 7.6 ms waiting for the GPU.</p>
+
+      <h3>Long rollouts</h3>
+      <div class="row">
+        <div class="toggle" role="group" aria-label="Which long rollout">
+          <button type="button" data-long="script" aria-pressed="true">Keys that ignore the screen · 20 s</button>
+          <button type="button" data-long="bot" aria-pressed="false">A player reading the frames · 60 s</button>
+        </div>
+      </div>
+      <figure>
+        <div class="screen"><img id="long-gif" src="img/long600.gif" alt="Generated play with keys on a fixed timetable." loading="lazy"></div>
+        <div class="screen"><img id="long-timeline" class="smooth" src="img/long600_timeline.png" alt="Timeline of keys, altitude, sprite height and score for the rollout." loading="lazy"></div>
+        <figcaption id="long-cap">Keys on a fixed timetable that ignores the screen: every jump (6/6) and duck (1/1) arrived within a frame of when the real engine makes it. Mostly-NOOP keys run into rocks, so this is 9 short runs, each ended by a real crash. In the timeline, the dashed line is the engine with the same keys and no obstacles. Mid-jump dips to ~4 px are a rock passing under the dino, which the reader sees as one tall object.</figcaption>
+      </figure>
+      <div class="note"><span class="label">WHAT DRIFTS: THE HUNDREDS CARRY</span><p>Over a minute the frames stay clean: sprites intact, ground scrolling, rocks and birds still arriving. The score is what goes wrong. It reads <code>00299</code> then <code>00200</code>: the low digits roll over but the hundreds digit doesn't advance. That is the model itself, not the fast sampler. From 24 real prompts that cross a hundred inside one clip, the full 20-step sampler got the hundreds digit wrong <b>4/24</b>, the fast one 2/24. Only about 1 training clip in 9 contains a hundreds carry.</p></div>
+    </section>
+
+    <!-- 07 Window -->
+    <section id="window">
+      <span class="eyebrow">07 · The play window</span>
+      <h2>Why it felt unresponsive, and what fixed it</h2>
+      <p class="lead">The first version held a steady 30 fps and still felt broken. A frame-rate measurement can't see the problem; only timing a key press to its effect on screen can.</p>
+      <div class="chart" id="chart-lag"></div>
+      <ul>
+        <li><b>It ran ahead of the screen.</b> A block takes ~54 ms to make and 67 ms to show, and the next one started as soon as the last finished. Frames piled up, and each key landed later the longer you played. Now each block starts just after the previous block's first frame goes up.</li>
+        <li><b>It only read the key held at that instant.</b> A quick tap between two readings was lost. Jump presses are now remembered from the key-down event.</li>
+        <li><b>After a crash, nothing happened.</b> The model shows GAME OVER forever. Space now restarts, as in the real game, and a new game starts with 64 px of clear ground ahead.</li>
+        <li><b>Frames go up before the cache pass.</b> A finished block is shown first and stored second, which takes about 9 ms off the critical path.</li>
+      </ul>
+      <details class="mistake">
+        <summary><span class="tag">GOTCHA</span>On a Mac, threads that wake often slow the model down</summary>
+        <div><p>A background generator thread took 63 ms a block instead of 50 when the drawing loop woke beside it every frame. Changing Python's GIL switch interval made no difference. The same thing hit the test harness: a driver thread waking every 5 ms to inject taps caused stalls of its own. The window is single-threaded now, and tests inject input from inside the loop.</p></div>
+      </details>
+    </section>
+
+    <!-- 08 Lessons -->
+    <section id="lessons">
+      <span class="eyebrow">08 · Lessons</span>
+      <h2>What I'd do the same way next time</h2>
+      <ol>
+        <li><b>Test inside one model, not across models.</b> The right/wrong/none probe and the paired NOOP-vs-JUMP rollouts from the same noise are why every result here can be trusted. Comparing two different runs is always confounded.</li>
+        <li><b>Use the engine as ground truth.</b> The game knows the dino's true altitude for any keys, and a copied game state replays any counterfactual exactly. Generated pixels can be read back and checked against it.</li>
+        <li><b>Check the reference before blaming the model.</b> The first long-rollout score said "1 jump asked for" because the reference ran a real game whose own rocks crashed its dino. The first frame-reading player died at frame 104 in 6/10 real games. Both were my measuring tools, not the model.</li>
+        <li><b>A flat curve is usually the setup.</b> Twice I read a flat curve as a property of the problem: the "finished" flat phase, and the shrinking action embedding. Both were learning-rate effects.</li>
+        <li><b>Measure the thing the user feels.</b> 30 fps looked fine while every key arrived up to 0.9 s late.</li>
+        <li><b>The bias lives in the data.</b> A scripted player's keys are a function of the screen. Any game recorded that way will teach its policy along with its physics.</li>
+      </ol>
+    </section>
+
+    <!-- 09 Next -->
+    <section id="next">
+      <span class="eyebrow">09 · What next</span>
+      <h2>Open threads</h2>
+      <div class="grid-2">
+        <div class="note"><span class="label">SELF FORCING</span><p>Train on the model's own rollouts instead of real past frames, so it learns to recover from its own mistakes. The KV cache is already here. What's missing is a loss for self-generated frames (a distribution-matching loss with the bidirectional model as teacher) and a few-step sampler to unroll during training.</p></div>
+        <div class="note"><span class="label">THE HUNDREDS CARRY</span><p>About 1 in 6 to 1 in 20 crossings of a hundred go wrong. Options: weight the score region, oversample clips that contain a carry, or train longer and re-measure with the carry test.</p></div>
+        <div class="note"><span class="label">A BIGGER WORLD</span><p>A Mario-like side-scroller with an infinite procedurally generated map. LEFT/RIGHT would move the camera, so keys change the whole frame, and walking back tests whether the world remembers what scrolled off screen. Random keys and random spawn points from day one.</p></div>
+        <div class="note"><span class="label">SMALLER FILES</span><p>A checkpoint is 232 MB: training weights, EMA weights and two optimizer buffers, each 58 MB. Playing needs only the EMA weights: 58 MB, or ~29 MB in half precision.</p></div>
+      </div>
+    </section>
+
+    <!-- Appendix -->
+    <section id="appendix">
+      <span class="eyebrow">A · Runs &amp; commands</span>
+      <h2>Runs, costs and how to play</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Run</th><th>What</th><th class="v">Steps</th><th class="v">Result</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">dino-dit256x12-rope</td><td>Bidirectional, unconditional; two cooldowns</td><td class="v">47,500</td><td class="v">EMA val 0.0135</td></tr>
+            <tr><td class="mono">dino-dit256x12-causal-ctx</td><td>Causal + actions + clean prefix, from the 47.5k model</td><td class="v">10,000</td><td class="v">~$1 · JUMP on time 14/16</td></tr>
+            <tr><td class="mono">dino-dit256x12-causal-rk</td><td>+ random keys, from causal-ctx</td><td class="v">5,000</td><td class="v">~$0.60 · crashes 10/12</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Play the model (Space or Up jumps, Down ducks, Space after a crash or R restarts):</p>
+      <div class="table-wrap"><table><tbody>
+        <tr><td class="mono">python -m tiny_world_model.play artifacts/dino-dit256x12-causal-rk/checkpoint_step5000.pt</td></tr>
+        <tr><td class="mono">python -m tiny_world_model.play CKPT --record artifacts/rollouts/run --frames 1800 --keys bot</td></tr>
+      </tbody></table></div>
+      <p>The code is on <code>main</code> (commits <code>a4058f9</code>, <code>c30a379</code>, <code>a27a69d</code>), and the details with every measurement are in <code>CLAUDE.md</code>.</p>
+    </section>
+
+    <footer>Notes from one long working session on tiny-world-model. All numbers are from runs and tests in that session.</footer>
+  </main>
+</div>
+
+<script>
+(() => {
+  const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const NS = "http://www.w3.org/2000/svg";
+  const el = (tag, attrs = {}, parent) => {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    if (parent) parent.appendChild(e);
+    return e;
+  };
+
+  /* The real 11 x 12 standing sprite from games/dino/sprites.py */
+  const DINO = [
+    "......#####", ".....##.###", ".....######", ".....###...", ".....#####.",
+    "#...####...", "##.######..", "#######.#..", ".######....", "..####.....",
+    "..#..#.....", "..##.##....",
+  ];
+  function drawDino() {
+    const c = document.getElementById("dino");
+    const g = c.getContext("2d");
+    g.clearRect(0, 0, 11, 12);
+    g.fillStyle = css("--ink");
+    DINO.forEach((row, y) => [...row].forEach((ch, x) => { if (ch === "#") g.fillRect(x, y, 1, 1); }));
+  }
+
+  /* Chapter rail: highlight the chapter in view */
+  const links = [...document.querySelectorAll("#rail a")];
+  const sections = links.map((a) => document.querySelector(a.getAttribute("href")));
+  function spy() {
+    const y = window.scrollY + window.innerHeight * 0.25;
+    let current = 0;
+    sections.forEach((s, i) => { if (s && s.offsetTop <= y) current = i; });
+    links.forEach((a, i) => a.classList.toggle("active", i === current));
+  }
+  window.addEventListener("scroll", spy, { passive: true });
+
+  /* Tooltip helper */
+  function tipFor(box) {
+    const tip = document.createElement("div");
+    tip.className = "tip"; tip.hidden = true; box.appendChild(tip);
+    return {
+      show(evt, html) {
+        const r = box.getBoundingClientRect();
+        tip.innerHTML = html; tip.hidden = false;
+        const x = Math.min(Math.max(evt.clientX - r.left, 70), r.width - 70);
+        tip.style.left = x + "px"; tip.style.top = (evt.clientY - r.top) + "px";
+      },
+      hide() { tip.hidden = true; },
+    };
+  }
+
+  /* Horizontal bar chart: rows x series, one scale, direct value labels */
+  function barChart(id, { title, sub, rows, series, fmt, budget, max }) {
+    const box = document.getElementById(id);
+    box.innerHTML = "";
+    const h4 = document.createElement("h4"); h4.textContent = title; box.appendChild(h4);
+    const p = document.createElement("p"); p.className = "sub"; p.textContent = sub; box.appendChild(p);
+    if (series.length > 1) {
+      const lg = document.createElement("div"); lg.className = "legend";
+      series.forEach((s) => { lg.insertAdjacentHTML("beforeend", `<span><i style="background:var(${s.color})"></i>${s.name}</span>`); });
+      box.appendChild(lg);
+    }
+    const W = 640, labelW = 236, right = 70, barH = 16, gap = 4, rowGap = 16;
+    const rowH = series.length * barH + (series.length - 1) * gap;
+    const H = rows.length * rowH + (rows.length - 1) * rowGap + 26;
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": title }, box);
+    const top = 4;
+    const maxV = max ?? Math.max(...rows.flatMap((r) => r.values), budget ?? 0);
+    const x = (v) => labelW + (v / maxV) * (W - labelW - right);
+    // gridlines at quarters
+    for (let i = 0; i <= 4; i++) {
+      const gx = x((maxV * i) / 4);
+      el("line", { x1: gx, x2: gx, y1: top, y2: H - 20, stroke: css("--grid"), "stroke-width": 1 }, svg);
+      el("text", { x: gx, y: H - 6, "font-size": 11, "text-anchor": "middle", fill: css("--muted") }, svg).textContent = fmt(maxV * i / 4, true);
+    }
+    el("line", { x1: labelW, x2: labelW, y1: top, y2: H - 20, stroke: css("--muted"), "stroke-width": 1 }, svg);
+    const tip = tipFor(box);
+    rows.forEach((r, ri) => {
+      const y0 = top + ri * (rowH + rowGap);
+      const lab = el("text", { x: labelW - 10, y: y0 + rowH / 2 + 4, "font-size": 12, "text-anchor": "end", fill: css("--ink") }, svg);
+      lab.textContent = r.label;
+      r.values.forEach((v, si) => {
+        const y = y0 + si * (barH + gap);
+        const w = Math.max(x(v) - labelW, 2);
+        const rect = el("rect", { x: labelW, y, width: w, height: barH, rx: 3, fill: css(series[si].color) }, svg);
+        el("text", { x: labelW + w + 6, y: y + barH - 4, "font-size": 12, fill: css("--ink-2"), "font-family": "IBM Plex Mono, monospace" }, svg).textContent = fmt(v);
+        const hit = el("rect", { x: labelW, y: y - 2, width: W - labelW, height: barH + 4, fill: "transparent" }, svg);
+        const show = (e) => { rect.setAttribute("opacity", 0.8); tip.show(e, `${r.label}<br>${series[si].name}: <b>${fmt(v)}</b>`); };
+        hit.addEventListener("mousemove", show);
+        hit.addEventListener("mouseleave", () => { rect.setAttribute("opacity", 1); tip.hide(); });
+      });
+    });
+    if (budget) {
+      const bx = x(budget);
+      el("line", { x1: bx, x2: bx, y1: top - 2, y2: H - 20, stroke: css("--accent"), "stroke-width": 2, "stroke-dasharray": "5 4" }, svg);
+      el("text", { x: bx + 6, y: top + 10, "font-size": 11, fill: css("--accent") }, svg).textContent = `30 fps budget: ${budget} ms`;
+    }
+  }
+
+  /* Line chart with markers: lag per tap over time */
+  function lagChart() {
+    const box = document.getElementById("chart-lag");
+    box.innerHTML = `<h4>Time from a tap to its effect on screen</h4>
+      <p class="sub">Simulated taps in a headless window. Before: until a frame made with the tap's key appeared. After: until the dino was visibly 4 px up, which takes a little longer, so the comparison flatters the old loop.</p>
+      <div class="legend"><span><i style="background:var(--series-2)"></i>Before: blocks made ahead</span><span><i style="background:var(--series-1)"></i>After: blocks made just in time</span></div>`;
+    const before = [[2, 232], [4.5, 599], [7, 700], [9.5, 885], [12, 700], [14.5, 532], [17, 766], [19.5, 866]];
+    const after = [[3, 117], [4.5, 313], [6, 105], [7.5, 140], [9, 91], [10.5, 125], [12, 139], [13.5, 92], [18, 103], [19.5, 70], [22.5, 78], [24, 93], [25.5, 60], [27, 93]];
+    const W = 640, H = 250, L = 52, R = 16, T = 10, B = 34;
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Lag per tap: before the fix it grows from 232 ms to about 900 ms; after, it stays near 100 ms." }, box);
+    const xs = (t) => L + (t / 30) * (W - L - R);
+    const ys = (ms) => T + (1 - ms / 1000) * (H - T - B);
+    [0, 250, 500, 750, 1000].forEach((v) => {
+      el("line", { x1: L, x2: W - R, y1: ys(v), y2: ys(v), stroke: css("--grid") }, svg);
+      el("text", { x: L - 8, y: ys(v) + 4, "font-size": 11, "text-anchor": "end", fill: css("--muted") }, svg).textContent = v + " ms";
+    });
+    [0, 5, 10, 15, 20, 25, 30].forEach((t) => {
+      el("text", { x: xs(t), y: H - 12, "font-size": 11, "text-anchor": "middle", fill: css("--muted") }, svg).textContent = t + " s";
+    });
+    el("line", { x1: L, x2: W - R, y1: ys(0), y2: ys(0), stroke: css("--muted") }, svg);
+    const tip = tipFor(box);
+    [[before, "--series-2", "Before"], [after, "--series-1", "After"]].forEach(([pts, color, name]) => {
+      el("polyline", { points: pts.map(([t, v]) => `${xs(t)},${ys(v)}`).join(" "), fill: "none", stroke: css(color), "stroke-width": 2 }, svg);
+      pts.forEach(([t, v]) => {
+        const c = el("circle", { cx: xs(t), cy: ys(v), r: 4.5, fill: css(color), stroke: css("--surface"), "stroke-width": 2 }, svg);
+        const hit = el("circle", { cx: xs(t), cy: ys(v), r: 12, fill: "transparent" }, svg);
+        hit.addEventListener("mousemove", (e) => { c.setAttribute("r", 6); tip.show(e, `${name}: tap at ${t} s<br><b>${v} ms</b>`); });
+        hit.addEventListener("mouseleave", () => { c.setAttribute("r", 4.5); tip.hide(); });
+      });
+    });
+    el("text", { x: xs(19.5) + 8, y: ys(866) - 8, "font-size": 11, fill: css("--ink-2") }, svg).textContent = "0.87 s behind";
+    el("text", { x: xs(27) - 4, y: ys(93) - 12, "font-size": 11, "text-anchor": "end", fill: css("--ink-2") }, svg).textContent = "median ~100 ms";
+  }
+
+  /* Attention mask: 16 x 16 blocks, toggle bidirectional / block-causal */
+  let causal = true;
+  function drawMask() {
+    const svg = document.getElementById("mask");
+    svg.innerHTML = "";
+    const N = 16, cell = 16, ox = 190, oy = 34;
+    el("text", { x: ox + (N * cell) / 2, y: 18, "font-size": 12, "text-anchor": "middle", fill: css("--ink") }, svg).textContent = "block it looks at (key) →";
+    const side = el("text", { x: 0, y: 0, "font-size": 12, "text-anchor": "middle", fill: css("--ink"), transform: `translate(${ox - 30} ${oy + (N * cell) / 2}) rotate(-90)` }, svg);
+    side.textContent = "block being made (query) →";
+    const cells = [];
+    for (let r = 0; r < N; r++) {
+      const row = [];
+      for (let c = 0; c < N; c++) {
+        const on = !causal || c <= r;
+        row.push(el("rect", { x: ox + c * cell + 1, y: oy + r * cell + 1, width: cell - 2, height: cell - 2, rx: 2,
+          fill: on ? css("--accent-mark") : css("--grid") }, svg));
+      }
+      cells.push(row);
+      if (r % 3 === 0 || r === 15) el("text", { x: ox - 8, y: oy + r * cell + 12, "font-size": 10, "text-anchor": "end", fill: css("--muted") }, svg).textContent = r;
+    }
+    [0, 5, 10, 15].forEach((c) => {
+      el("text", { x: ox + c * cell + cell / 2, y: oy + N * cell + 14, "font-size": 10, "text-anchor": "middle", fill: css("--muted") }, svg).textContent = c;
+    });
+    // explanation to the right
+    const tx = ox + N * cell + 34;
+    const lines = causal
+      ? ["Block-causal: each 2-frame block", "sees itself and every earlier", "block, never a later one.", "", "Allowed pairs: 136 of 256.", "", "Perturbing the last block leaves", "every earlier output identical", "to the bit (tested)."]
+      : ["Bidirectional: every block sees", "all 16, past and future.", "", "To predict a jump at frame 10,", "it can read frames 9 and 11.", "", "The key label is nearly", "free to ignore."];
+    lines.forEach((t, i) => { el("text", { x: tx, y: oy + 14 + i * 18, "font-size": 12, fill: css(i === 0 ? "--ink" : "--ink-2") }, svg).textContent = t; });
+    const readout = document.getElementById("mask-readout");
+    for (let r = 0; r < N; r++) {
+      const hit = el("rect", { x: ox, y: oy + r * cell, width: N * cell, height: cell, fill: "transparent" }, svg);
+      hit.addEventListener("mouseenter", () => {
+        cells[r].forEach((c) => c.setAttribute("stroke", css("--ink")));
+        readout.textContent = causal ? `Block ${r} (frames ${2 * r}–${2 * r + 1}) sees blocks 0–${r}.` : `Block ${r} (frames ${2 * r}–${2 * r + 1}) sees all 16 blocks.`;
+      });
+      hit.addEventListener("mouseleave", () => { cells[r].forEach((c) => c.removeAttribute("stroke")); readout.textContent = "Hover a row: which blocks it can see."; });
+    }
+  }
+  const biBtn = document.getElementById("mask-bi"), caBtn = document.getElementById("mask-causal");
+  biBtn.addEventListener("click", () => { causal = false; biBtn.setAttribute("aria-pressed", "true"); caBtn.setAttribute("aria-pressed", "false"); drawMask(); });
+  caBtn.addEventListener("click", () => { causal = true; caBtn.setAttribute("aria-pressed", "true"); biBtn.setAttribute("aria-pressed", "false"); drawMask(); });
+
+  /* Rollout blocks diagram */
+  function drawRollout() {
+    const g = document.getElementById("rollout-blocks");
+    g.innerHTML = "";
+    for (let i = 0; i < 16; i++) {
+      const x = 12 + i * 44, y = 50, w = 38, h = 50;
+      if (i < 9) el("rect", { x, y, width: w, height: h, rx: 3, fill: css("--ink"), opacity: 0.85 }, g);
+      else if (i === 9) {
+        el("rect", { x, y, width: w, height: h, rx: 3, fill: css("--accent-soft"), stroke: css("--accent-mark"), "stroke-width": 2 }, g);
+        for (let k = 0; k < 14; k++) el("rect", { x: x + 4 + ((k * 7) % 30), y: y + 6 + ((k * 11) % 38), width: 3, height: 3, fill: css("--accent-mark") }, g);
+      } else el("rect", { x: x + 1, y: y + 1, width: w - 2, height: h - 2, rx: 3, fill: "none", stroke: css("--muted"), "stroke-dasharray": "4 3" }, g);
+      el("text", { x: x + w / 2, y: y + h + 14, "font-size": 10, "text-anchor": "middle", fill: css("--muted") }, g).textContent = i;
+    }
+  }
+
+  /* Crash before / after toggle */
+  const crashCaps = {
+    before: ["img/crash_noop_causal-ctx.gif", "Holding NOOP into a rock, 12 prompts where the real game crashes. The old model never once draws a crash: it had learned that this dino does not die.", "Twelve rollouts holding NOOP into a rock, from the model trained on bot-only data: the dino jumps over the rocks."],
+    after: ["img/crash_noop_causal-rk.gif", "The same 12 prompts after 5,000 steps with random keys: the dino runs into the rock and GAME OVER appears, mostly within a frame of the real crash, usually one frame early.", "The same twelve rollouts from the model trained with random keys: the dino crashes into the rocks and GAME OVER appears."],
+  };
+  document.querySelectorAll("[data-crash]").forEach((b) => b.addEventListener("click", () => {
+    document.querySelectorAll("[data-crash]").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+    const [src, cap, alt] = crashCaps[b.dataset.crash];
+    const img = document.getElementById("crash-img"); img.src = src; img.alt = alt;
+    document.getElementById("crash-cap").textContent = cap;
+  }));
+
+  /* Long rollout toggle */
+  const longs = {
+    script: ["img/long600.gif", "img/long600_timeline.png", "Keys on a fixed timetable that ignores the screen: every jump (6/6) and duck (1/1) arrived within a frame of when the real engine makes it. Mostly-NOOP keys run into rocks, so this is 9 short runs, each ended by a real crash. In the timeline, the dashed line is the engine with the same keys and no obstacles. Mid-jump dips to ~4 px are a rock passing under the dino, which the reader sees as one tall object."],
+    bot: ["img/bot1800.gif", "img/bot1800_timeline.png", "A player that only reads the generated frames: one unbroken minute, no crash, 31/31 jumps on time, frames clean throughout. The score panel shows the drift: two drops of 100 where the hundreds digit failed to carry. The player survives 20/20 real games, so a crash here would be the model's doing."],
+  };
+  document.querySelectorAll("[data-long]").forEach((b) => b.addEventListener("click", () => {
+    document.querySelectorAll("[data-long]").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+    const [gif, tl, cap] = longs[b.dataset.long];
+    document.getElementById("long-gif").src = gif;
+    document.getElementById("long-timeline").src = tl;
+    document.getElementById("long-cap").textContent = cap;
+  }));
+
+  function drawCharts() {
+    barChart("chart-cooldown", {
+      title: "Validation improvement per phase (EMA)",
+      sub: "Same run, steps 24,000 to 47,500. The second cooldown bought almost nothing.",
+      rows: [
+        { label: "Cooldown 1e-3 → 1e-4 (6k steps)", values: [43.6] },
+        { label: "Flat at 1e-4 (8k steps)", values: [6.7] },
+        { label: "Cooldown 1e-4 → 1e-5 (9.5k steps)", values: [0.6] },
+      ],
+      series: [{ name: "Improvement", color: "--series-1" }],
+      fmt: (v, axis) => axis ? `${Math.round(v)}%` : `−${v}%`,
+      max: 50,
+    });
+    barChart("chart-gap", {
+      title: "How much worse the loss gets with another clip's keys",
+      sub: "Same checkpoint, clips, noise and batches; only the attention mask differs. 600 steps on a laptop.",
+      rows: [
+        { label: "All noise levels", values: [0.7, 6.9] },
+        { label: "Two noisiest levels", values: [1.9, 16.4] },
+      ],
+      series: [{ name: "Bidirectional", color: "--series-1" }, { name: "Block-causal", color: "--series-2" }],
+      fmt: (v, axis) => axis ? `${Math.round(v)}%` : `${v}%`,
+      max: 20,
+    });
+    barChart("chart-latency", {
+      title: "Time to make one 2-frame block on an M-series Mac",
+      sub: "Width 256 × 12, batch 1. The last bar is measured end to end; the others from per-pass timings.",
+      rows: [
+        { label: "No cache, 20 steps", values: [860] },
+        { label: "KV cache, 20 steps", values: [175] },
+        { label: "KV cache, 8 steps", values: [75] },
+        { label: "KV cache, 4 steps (what plays)", values: [50] },
+      ],
+      series: [{ name: "ms per block", color: "--series-1" }],
+      fmt: (v, axis) => axis ? `${Math.round(v)}` : `~${v} ms`,
+      budget: 66.7,
+      max: 900,
+    });
+    lagChart();
+  }
+
+  function drawAll() { drawDino(); drawMask(); drawRollout(); drawCharts(); spy(); }
+  drawAll();
+  // Redraw in the other theme's colours when it changes.
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawAll);
+  new MutationObserver(drawAll).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+})();
+</script>
+</body>
+</html>

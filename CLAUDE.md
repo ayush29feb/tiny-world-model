@@ -32,6 +32,8 @@ tiny_world_model/  the model (all torch)
   play.py          play the model in a window, or record long rollouts with a key bar
 notebooks/
   train_dino_dit.ipynb   Colab: clone, install, train with live display
+docs/
+  session-notes/   learning notes on the action-conditioning work: open index.html
 modal_app.py       submit a training run to a GPU on Modal (the other way to train)
 tests/             engine, data, model and training tests; no pygame needed
 ```
