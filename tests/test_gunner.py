@@ -169,7 +169,7 @@ def test_clips_have_the_documented_shapes_and_mix():
 
 
 def test_the_level_runs_through_zones_of_four_biomes():
-    from games.gunner.game import BIOMES
+    from games.gunner.game import CLASSIC_BIOMES as BIOMES
 
     cfg = GunnerGame(seed=0).config
     cols = np.arange(0, cfg.zone * 200)
@@ -182,9 +182,9 @@ def test_the_level_runs_through_zones_of_four_biomes():
 
 
 def test_each_biome_draws_its_own_ground():
-    from games.gunner.game import BIOMES
+    from games.gunner.game import CLASSIC_BIOMES as BIOMES
 
-    g = GunnerGame(seed=4)
+    g = GunnerGame(seed=4, theme="classic")
     zones = level(g.seed, np.arange(0, g.config.zone * 60))["biome"][:: g.config.zone]
     seen = set()
     for i, b in enumerate(BIOMES):
@@ -203,7 +203,7 @@ def test_clips_show_every_state_of_the_hud():
     from games.gunner.rollout import random_hud
 
     rng = np.random.default_rng(0)
-    games = [GunnerGame(seed=i) for i in range(200)]
+    games = [GunnerGame(seed=i, theme="classic") for i in range(200)]
     for g in games:
         random_hud(g, rng)
     kills = np.array([g.kills for g in games])
@@ -211,3 +211,36 @@ def test_clips_show_every_state_of_the_hud():
     assert {g.lives for g in games} == {1, 2, 3}
     frame = games[int(np.argmax(kills))].render()
     assert (frame[4, 70:94] == 14).sum() == 12  # the second row of the tally, drawn
+
+
+def test_every_world_has_its_own_look_and_physics_from_its_seed():
+    from games.gunner.theme import gunner_theme
+
+    a, b = GunnerGame(seed=5), GunnerGame(seed=5)
+    assert np.array_equal(a.render(), b.render())  # the same seed, the same world
+    frames = {GunnerGame(seed=s).render().tobytes() for s in range(30)}
+    assert len(frames) == 30
+    physics = {round(gunner_theme(s).physics.get("gravity", 0), 3) for s in range(30)}
+    assert len(physics) > 10
+    for s in range(30):  # every world can clear two tiles
+        t = gunner_theme(s)
+        g = t.physics.get("gravity", 0.35)
+        v = t.physics.get("jump_speed", 3.9)
+        assert v * v / (2 * g) >= 18
+
+
+def test_the_cast_stands_out_in_every_zone():
+    from games.theme import distinct
+
+    for s in range(60):
+        t = GunnerGame(seed=s).theme
+        if t.name == "classic":
+            continue
+        for look in t.looks:
+            for who in ("hero", "enemy", "shot", "enemy_shot"):
+                assert distinct(t.colours[who], look.sky, 50), (s, look.name, who)
+
+
+def test_classic_keeps_the_hand_made_look():
+    g = GunnerGame(seed=3, theme="classic")
+    assert g.theme.name == "classic" and len(g.theme.looks) == 4

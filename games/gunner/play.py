@@ -4,8 +4,9 @@
     python -m games.gunner.play --bot      # watch the bot
 
 Left/Right (or A/D) run, Z, Space or Up jumps, X or J shoots -- hold them together
-to run, jump and shoot at once. R restarts the level, N starts a new one, Esc or Q
-quits. You have three lives (top left); the dots top right count your kills.
+to run, jump and shoot at once. R restarts the level, N starts a new one -- a new
+world, with its own look and physics -- Esc or Q quits. Your lives are in one top
+corner, your kills counted as dots in the other. --classic keeps the hand-made look.
 """
 
 from __future__ import annotations
@@ -50,9 +51,11 @@ def main() -> None:
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--seed", type=int, default=None, help="make the first level repeatable")
     parser.add_argument("--bot", action="store_true", help="watch the bot play instead")
+    parser.add_argument("--classic", action="store_true",
+                        help="the hand-made four biomes, not a new world each level")
     args = parser.parse_args()
 
-    game = GunnerGame(seed=args.seed)
+    game = GunnerGame(seed=args.seed, theme="classic" if args.classic else "random")
     bot = None
     if args.bot:
         from games.gunner.bots import Gunner
@@ -61,7 +64,7 @@ def main() -> None:
     pygame.init()
     height, width = frame.shape
     screen = pygame.display.set_mode((width * args.scale, height * args.scale))
-    pygame.display.set_caption("gunner")
+    pygame.display.set_caption(f"gunner: {game.theme.name}")
     clock = pygame.time.Clock()
 
     tapped: set[str] = set()
@@ -77,6 +80,7 @@ def main() -> None:
                     game.reset()
                 elif event.key == pygame.K_n:
                     game.reset(seed=int(np.random.default_rng().integers(2**31)))
+                    pygame.display.set_caption(f"gunner: {game.theme.name}")
                 elif taps(pygame, event.key):
                     tapped.add(taps(pygame, event.key))
         a = bot.act(game) if bot is not None else read(pygame, pygame.key.get_pressed(), tapped)

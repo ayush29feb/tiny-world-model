@@ -31,6 +31,7 @@ games/
     measure.py     read a frame back: altitude, sprite height, score, GAME OVER
     play.py        pygame window for a human (the only pygame import in games/)
   palette.py       the 16-colour palette, letter-art colour sprites, to_rgb
+  theme.py         parametric art direction: colour roles, textures, skylines, sprites
   explore/
     tiles.py       colour tiles (grass, sand, water, trees, rocks) and the explorer
     game.py        headless engine: ExploreGame, Action, ExploreConfig, terrain()
@@ -39,8 +40,9 @@ games/
     dataset.py     ExploreClips, a PyTorch IterableDataset
     play.py        pygame window: arrows or WASD walk, N new map, --bot to watch
   gunner/          a side-scrolling run-and-gun in 16 colours (same layout as explore/)
-    sprites.py     letter-art sprites and the four biomes' tiles
-    game.py        GunnerGame, action()/parts(), level(), BIOMES
+    sprites.py     letter-art sprites and the classic four biomes' tiles
+    theme.py       each world's looks, cast and physics, drawn from its seed
+    game.py        GunnerGame, action()/parts(), level(), CLASSIC_BIOMES
     bots.py        Gunner: runs, shoots, jumps walls, pits and shots
     rollout.py     clip_stream: a new level per clip, entered at a random point
     dataset.py     GunnerClips
@@ -296,12 +298,24 @@ lives, then GAME OVER and the frame freezes. No model yet.
   ledges two tiles up, decorations, soldier and bunker spots, each bunker's firing
   phase. Cached as arrays over 256 columns around you. Kills are state: `sent`
   soldiers never come back, shot bunkers stay rubble.
-- **Biomes:** zones of 48 columns (four screens), each one of `BIOMES` -- jungle,
-  desert, snow, fortress -- with its own sky, far skyline (hills, dunes, peaks,
-  battlements, half-speed parallax), ground, ledges, decoration, pit fill, and mix:
-  desert is flatter (heights 1-2) with more soldiers, snow has the most pits,
-  fortress the most ledges and twice the bunkers. Each screen column's sky follows
-  the biome of the ground under it, so a new zone sweeps in from the edge.
+- **Themes: every world its own look and physics, the same rules**
+  (`games/gunner/theme.py`, from the shared kit `games/theme.py`). A level's seed
+  draws 1-4 zone looks -- sky (bands, stars, a sun or moon), 1-3 parallax layers
+  (hills, peaks, dunes, city, forest, spires, waves, mesas, battlements at 1/4, 1/2,
+  3/4 speed), ground and ledge textures (12 pattern families), 2 kinds of prop,
+  pits of liquid, void or spikes, and the zone's mix of hills, pits, ledges, soldiers
+  and bunkers -- plus one cast (a hero whose build and hat vary; enemies that are
+  people or mirrored creatures; bunker shape; shots; blasts; lives icon and HUD
+  corner) and physics (gravity 0.25-0.45, jump peak 19-26 px, shot speed and
+  cooldown, bunker rate, enemy shot speed). Colour roles keep the cast clear of every
+  zone's backdrop (`roles(rng, cast)`), tested over 60 worlds. Zones are 48 columns;
+  each screen column's sky follows the zone of the ground under it.
+- **Classic** (`theme="classic"`, and 1 world in 10 at random): the hand-made jungle,
+  desert, snow and fortress (`CLASSIC_BIOMES`): desert flatter with more soldiers,
+  snow the most pits, fortress the most ledges and bunkers.
+- **The model sees palette indices, not RGB**, so variety comes from which index plays
+  which part and from shapes, textures and layouts; recolouring an index would change
+  nothing it sees. 16 colours = 4 bit planes; 32 would be one more plane.
 - **Physics:** run 2 px a frame, jump 3.9 up, gravity 0.35 (peak ~21 px, two tiles),
   integer x. Shots 4 px a frame, cooldown 6 frames, at most 3. Soldiers 1 px a frame
   toward you, turning at walls, falling into pits. Bunkers fire every 48 frames when
@@ -309,17 +323,18 @@ lives, then GAME OVER and the frame freezes. No model yet.
   lost life: 16 frames of blast, then back where you last stood, blinking 45 frames.
 - **Hidden state** (not in the frame): shot cooldown, invulnerability left, bunker
   timers. The running stride is a function of x, so the frame says which leg is out.
-- **~100 us a frame drawn, ~12 us not** (`step(a, render=False)` for skipping).
+- **~140 us a frame drawn with a theme, ~12 us not** (`step(a, render=False)`).
 - **Gunner bot:** mostly right (15% of stretches left), shoots what's ahead, turns to
   shoot a soldier closing from behind, jumps walls, pits (from the higher step when a
   pit follows a step down), soldiers too close to shoot and incoming shots. Median
-  ~600 frames to GAME OVER over 20 seeds. Deaths before the pit fix: pits 39, soldiers
+  ~745 frames to GAME OVER over 30 themed worlds. Deaths before the pit fix: pits 39, soldiers
   34 (many are point-blank bunker shots), bullets 17 in 30 games.
 - **Clips (`GunnerClips`, `clip_stream`):** a new level per clip, half of them started
   with a random HUD (`random_hud`: 0-60 kills, 1-3 lives), the bot plays 0-900
   frames undrawn, then 32 frames recorded, half with random keys (one of 12 held
   ~6 frames) on the clip's own game. A game over on the way in is kept 10% of the
-  time. **~81 clips/s per core** -- use 4-6 DataLoader workers on an A100.
+  time. **~73 clips/s per core** with themes (mixed with the explorer ~103) -- use
+  6+ DataLoader workers on an A100.
 - **Coverage, 1,500 clips (as `games.mixed` makes them):** every biome ~equally, a
   zone boundary on screen in 23%, shots 69%, kills 19%, bunker hits 12%, deaths 12%
   (pit 6%, hit 6%), respawn blinking 20%, on a ledge 16%, soldiers on screen 36%,
