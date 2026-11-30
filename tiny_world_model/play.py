@@ -227,9 +227,15 @@ class GunnerPrompts:
             skip(game, player, int(self.rng.integers(0, 301)))
             if game.done or game.dying:
                 continue
-            frames, keys = [game.render()], []
-            for _ in range(PROMPT_FRAMES - 1):
-                key = int(player.act(game))
+            from games.gunner.rollout import decides
+
+            # Keys change once per tubelet and held buttons are cleared, as in the
+            # training clips (games/gunner/rollout.py).
+            game.jump_held = game.shoot_held = False
+            frames, keys, key = [game.render()], [], 0
+            for t in range(PROMPT_FRAMES - 1):
+                if decides(t, 2):
+                    key = int(player.act(game))
                 frames.append(game.step(key))
                 keys.append(key)
             if not game.dying:
