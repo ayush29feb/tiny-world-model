@@ -493,3 +493,16 @@ New ideas land here first, then get a home above.
 - (2026-11-30) Inverse dynamics as an auxiliary objective: predict the key from two
   frames, a general way to make few-pixel action effects matter.
 - (2026-11-30) Does it generalise or memorise one game? Unseen physics and looks.
+- (2026-11-30) Where this sits among DIAMOND and Oasis (read side by side): all three are
+  autoregressive, action-conditioned diffusion you can play. DIAMOND: 4M-param U-Net
+  over pixels, last 4 frames stacked as channels, EDM, 3 Euler steps, a separate
+  reward/termination net. Oasis: ViT-VAE latents + DiT, Diffusion Forcing, "dynamic
+  noising" of the context. Ours differs in exact thresholded pixels, a block-causal
+  exact KV cache, a clean prefix instead of Diffusion Forcing, engines in the loop with
+  random keys, and benchmarks scored against the engine. Possible related-work episode.
+- (2026-11-30) DIAMOND chose EDM over DDPM because DDPM drifted at few steps, and EDM
+  predicts the clean image when noise dominates: the same argument as `predict="data"`
+  (explorer model). Cite it beside JiT.
+- (2026-11-30) Noise on the context (Oasis's dynamic noising, GameNGen's augmentation)
+  against our clean prefix plus thresholding, for long-rollout drift. A 1 / 2 / 4 / 8-step
+  sweep scored on the benchmarks, like DIAMOND's 1-vs-3-step ablation (HNS 1.96 vs 3.05).
