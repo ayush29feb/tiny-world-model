@@ -830,3 +830,8 @@ commit(s).
   **Why 512, not 768:** the 768 was better per step in the sweep, but it can't reuse
   stage 2's weights; it is the next lever if this run plateaus.
 
+- **Paused at step ~11,650 (2026-11-30),** by hand (`modal app stop -y`), after the 10k
+  checkpoint played cleanly in the window (`play` picks the jungle look from it).
+  Training loss ~0.010 at full lr 3e-4. The last checkpoint on the volume is step
+  10,000, so resuming (re-run the same `modal run`) starts there and redoes ~1,650
+  steps; the schedule is unchanged (flat to 48k, cooldown to 60k).
