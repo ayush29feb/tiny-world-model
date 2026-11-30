@@ -338,3 +338,16 @@ def test_styles_change_only_the_drawing():
         assert set(level(g.seed, np.arange(0, 400), g.config, g._table)["biome"]) == {0}
         frames.add(g.render().tobytes())
     assert len(frames) == 40 and 1 <= sum(n == "jungle" for n in names) <= 10
+
+
+def test_held_out_styles_never_come_up_unless_asked_for():
+    from games import theme as K
+    from games.gunner.theme import style_theme
+
+    seen = {K.roles(np.random.default_rng(s))["style"] for s in range(600)}
+    assert seen == set(K.STYLES) and not seen & set(K.HELDOUT_STYLES)
+    frames = {GunnerGame(seed=s, theme="styles-heldout").render().tobytes() for s in range(20)}
+    assert len(frames) == 20 and all(style_theme(s, held_out=True).name.startswith("style")
+                                     for s in range(20))
+    g = GunnerGame(seed=3, theme="styles-heldout")
+    assert g.config == GunnerConfig() and len(g.theme.looks) == 1

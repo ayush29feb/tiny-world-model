@@ -131,7 +131,7 @@ CLASSIC_BIOMES = (
 )
 
 
-THEMES = ("random", "styles", "classic", *(b.name for b in CLASSIC_BIOMES))
+THEMES = ("random", "styles", "styles-heldout", "classic", *(b.name for b in CLASSIC_BIOMES))
 NO_GROUND = 10_000  # ground top of a pit column: nothing to stand on
 WINDOW = 256  # columns of level kept as arrays around you; see _level
 STAR_WINDOW = 512
@@ -228,6 +228,7 @@ class GunnerGame:
             mode = self.theme_mode
             self.theme = (gunner_theme(self.seed) if mode == "random"
                           else style_theme(self.seed) if mode == "styles"
+                          else style_theme(self.seed, held_out=True) if mode == "styles-heldout"
                           else classic_theme() if mode == "classic"
                           else classic_theme(only=(mode,)))
             self._art = _Art(self.theme)

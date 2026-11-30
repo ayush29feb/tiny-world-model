@@ -452,7 +452,12 @@ lives, then GAME OVER and the frame freezes. No model yet.
 - **Styles** (`theme="styles"`, `style_theme`): only the drawing changes. One art style
   per level (no zones, so no transitions), a cast drawn in it, and the jungle's physics
   and level mix in every world; one in ten is the jungle itself. The first frame shows
-  the whole style. Median busyness 0.09 over 24 worlds.
+  the whole style. Median busyness 0.09 over 24 worlds. **Held out:** `styles-heldout`
+  draws only from two art directions no training run sees (`games/theme.py`
+  HELDOUT_STYLES: an overcast marsh and a stone city by day; `roles()` picks from
+  `STYLES` unless one is named, so every existing world is unchanged).
+  `benchmarks/gunner-styles` (seen directions, unseen worlds) and
+  `benchmarks/gunner-styles-heldout` (unseen directions) test the two kinds of new.
 - **One biome** (`theme="jungle"`, or "desert", "snow", "fortress"): the classic cast and
   physics with every zone that biome -- the simplest world, for getting the mechanics
   learned first. `DataConfig.look`, `clip_stream(look=)`, `bench --look jungle`

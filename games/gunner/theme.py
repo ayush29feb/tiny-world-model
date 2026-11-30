@@ -19,7 +19,9 @@ fortress, as the game first looked. Everything is fixed by the seed.
 for the whole level (no zones, so no transitions), a cast drawn in it, and the
 jungle's physics and level mix -- the same mechanics and the same kind of level in
 every world, so what differs is only what the first frame shows. One in ten is the
-jungle itself.
+jungle itself. `style_theme(seed, held_out=True)` draws only from two art directions
+no training run sees (games/theme.py HELDOUT_STYLES, "styles-heldout"): a test of
+whether a model learned the game or the looks it was trained on.
 """
 
 from __future__ import annotations
@@ -90,8 +92,8 @@ def _recolour(spr: np.ndarray, mapping: dict[int, int]) -> np.ndarray:
 
 
 def _look(rng: np.random.Generator, seed: int, index: int,
-          cast: dict[str, int] | None) -> tuple[Look, dict]:
-    r = K.roles(rng, cast)
+          cast: dict[str, int] | None, style: str | None = None) -> tuple[Look, dict]:
+    r = K.roles(rng, cast, style=style)
     stars, sun = K.sky_and_sun(rng, r)
     split = 64 if r["sky2"] == r["sky"] else int(rng.integers(30, 46))
     n = int(rng.integers(1, 3))  # one or two far layers: depth without clutter
@@ -147,22 +149,27 @@ def gunner_theme(seed: int) -> GunnerTheme:
     return _drawn(rng, seed, int(rng.integers(1, 5)))
 
 
-def style_theme(seed: int) -> GunnerTheme:
-    """The jungle's game in an art style drawn from `seed`; see the module docstring."""
+def style_theme(seed: int, held_out: bool = False) -> GunnerTheme:
+    """The jungle's game in an art style drawn from `seed`; see the module docstring.
+    `held_out`: in one of the art directions no training run sees (K.HELDOUT_STYLES)."""
     rng = np.random.default_rng([seed, 11])
     jungle = classic_theme(only=("jungle",))
-    if rng.random() < 0.1:
+    style = None
+    if held_out:
+        style = sorted(K.HELDOUT_STYLES)[int(rng.integers(len(K.HELDOUT_STYLES)))]
+    elif rng.random() < 0.1:
         return jungle
-    t = _drawn(rng, seed, 1)
+    t = _drawn(rng, seed, 1, style)
     t.looks[0].params = dict(jungle.looks[0].params)
     return GunnerTheme(f"style {seed}", t.looks, t.cast, {}, t.colours)
 
 
-def _drawn(rng: np.random.Generator, seed: int, n: int) -> GunnerTheme:
-    """A world of `n` zone looks, its cast and physics, drawn from `rng`."""
-    first, r = _look(rng, seed, 0, None)  # the cast's colours come from the first zone ...
+def _drawn(rng: np.random.Generator, seed: int, n: int, style: str | None = None) -> GunnerTheme:
+    """A world of `n` zone looks, its cast and physics, drawn from `rng` (in one art
+    direction if `style` names it)."""
+    first, r = _look(rng, seed, 0, None, style)  # the cast's colours come from the first zone ...
     cast_colours = {k: r[k] for k in K.CAST_ROLES}
-    looks = [first] + [_look(rng, seed, i, cast_colours)[0] for i in range(1, n)]  # ... and
+    looks = [first] + [_look(rng, seed, i, cast_colours, style)[0] for i in range(1, n)]  # ... and
     # every other zone's backdrop is chosen to stand clear of them
     hero = K.humanoid(rng, r["hero"], r["hero2"], r["skin"], r["shot"],
                       outline_color=r["outline"] if rng.random() < 0.5 else None)

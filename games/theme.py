@@ -125,6 +125,24 @@ PROPS_FOR = {"meadow": ("tree", "bush", "flower"), "forest": ("tree", "bush", "m
              "snow": ("tree", "rock", "crystal"), "dusk": ("tree", "bush", "post"),
              "night": ("tree", "post", "rock"), "cave": ("crystal", "mushroom", "rock"),
              "volcano": ("rock", "crystal", "stalk")}
+# Held out: art directions no training run draws from (roles() picks only from STYLES
+# unless asked for one by name), for testing whether a model learned a game's structure
+# or the look of the worlds it was trained on. A grey-green marsh under an overcast sky,
+# and a stone city by day.
+HELDOUT_STYLES = {
+    "marsh": dict(sky=[12, 4], sky2=[12], far=[9, 8], mid=[8, 9], ground=[8, 10],
+                  ground2=[9, 10], lip=[7, 8], floor=[8], floor2=[9], liquid=[2], liquid2=[3],
+                  obstacle=[10, 9], obstacle2=[11], hazard=[13], hazard2=[14],
+                  skylines=("forest", "spires"), dark=False, sun=0.1),
+    "city": dict(sky=[4], sky2=[4, 12], far=[12, 11], mid=[11, 1], ground=[11],
+                 ground2=[12, 0], lip=[12], floor=[11], floor2=[12], liquid=[2], liquid2=[3],
+                 obstacle=[1, 11], obstacle2=[12], hazard=[13], hazard2=[14],
+                 skylines=("city", "battlements"), dark=False, sun=0.5),
+}
+STYLE_WEIGHTS.update({"marsh": 1.0, "city": 1.0})  # used only when asked for by name
+PROPS_FOR.update({"marsh": ("mushroom", "post", "bush"), "city": ("post", "rock", "crystal")})
+ALL_STYLES = {**STYLES, **HELDOUT_STYLES}
+
 HEROES = [13, 14, 15, 4, 3, 5, 7, 12]  # bright, readable character colours
 ENEMIES = [13, 10, 8, 2, 11, 0, 9, 1, 6, 14]
 SHOTS = [14, 15, 13, 4]
@@ -151,7 +169,7 @@ def roles(rng: np.random.Generator, cast: dict[str, int] | None = None,
     weights = np.array([STYLE_WEIGHTS[n] for n in names])
     for _ in range(80):
         name = names[int(rng.choice(len(names), p=weights / weights.sum()))]
-        st = STYLES[name]
+        st = ALL_STYLES[name]
         r: dict = {k: _choose(rng, st[k]) for k in (
             "sky", "sky2", "far", "mid", "ground", "ground2", "lip", "floor", "floor2", "liquid",
             "liquid2", "obstacle", "obstacle2", "hazard", "hazard2")}
