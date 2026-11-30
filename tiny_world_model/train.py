@@ -88,6 +88,9 @@ class TrainConfig:
     # "all": keys from one shared controller, 20 combinations). The model must match;
     # see GAMES and MIXED.
     game: str = "dino"
+    # The run-and-gun's worlds: "random" (each level its own look and physics) or
+    # "classic" (the hand-made look and one set of physics, nothing hidden per world).
+    look: str = "random"
     data_seed: int = 0
     num_workers: int = 2
 
@@ -215,7 +218,8 @@ def game_dataset(cfg: TrainConfig, seed: int):
     if cfg.game == "gunner":
         from games.gunner.dataset import GunnerClips
 
-        return GunnerClips(seed=seed, clip_len=cfg.model.frames - 1, random_keys=cfg.random_keys)
+        return GunnerClips(seed=seed, clip_len=cfg.model.frames - 1, random_keys=cfg.random_keys,
+                           look=cfg.look)
     from games.dino.dataset import DinoClips
 
     return DinoClips(seed=seed, clip_len=cfg.model.frames - 1, random_keys=cfg.random_keys)
@@ -234,6 +238,9 @@ def game_clips(cfg: TrainConfig, seed: int, n: int) -> list:
         from games.explore.rollout import clip_stream
     elif cfg.game == "gunner":
         from games.gunner.rollout import clip_stream
+
+        clips = clip_stream(seed, clip_len=cfg.model.frames - 1, look=cfg.look)
+        return list(itertools.islice(clips, n))
     else:
         from games.dino import clip_stream
     return list(itertools.islice(clip_stream(seed, clip_len=cfg.model.frames - 1), n))
@@ -500,6 +507,8 @@ def param_groups(model: DiT, fresh: list[str], cfg: TrainConfig) -> list[dict]:
 def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
     """Train and return the EMA model."""
     cfg = cfg or TrainConfig()
+    if cfg.look not in ("random", "classic") or (cfg.look != "random" and cfg.game != "gunner"):
+        raise ValueError(f"look {cfg.look!r}: 'random', or 'classic' for the run-and-gun")
     monitor = monitor or PrintMonitor()
     device = cfg.device or default_device()
     use_amp = cfg.amp and device == "cuda"

@@ -23,6 +23,8 @@ class Gunner:
         self.mean_stretch = mean_stretch  # frames before it reconsiders its direction
         self.direction = 1
         self.stretch = 0
+        self.since_shot = 99  # frames since it last pressed fire
+        self.tap_every = 6  # it taps fire, at most this often: a held button fires once
 
     def act(self, game: GunnerGame) -> int:
         if self.rng.random() < self.noise:
@@ -48,6 +50,8 @@ class Gunner:
         shoot = shoot or any(
             game.turret_alive(col) and 0 < (tx - x) * d < 72 and abs(top - 6 - gun_y) < 7
             for col, tx, top in game.turrets_near())
+        shoot = shoot and self.since_shot >= self.tap_every
+        self.since_shot = 0 if shoot else self.since_shot + 1
 
         jump = False
         if game.on_ground:

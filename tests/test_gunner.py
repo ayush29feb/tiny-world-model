@@ -6,14 +6,14 @@ import numpy as np
 
 from games.gunner import LEFT, NONE, NUM_ACTIONS, RIGHT, GunnerGame, action, level, parts
 from games.gunner.bots import Gunner
-from games.gunner.game import NO_GROUND, Soldier, shows_game_over
+from games.gunner.game import NO_GROUND, GunnerConfig, Soldier, shows_game_over
 from games.gunner.rollout import clip_stream, random_keys
 
 
-def flat_start(min_columns: int = 12) -> GunnerGame:
+def flat_start(min_columns: int = 12, config=None) -> GunnerGame:
     """A game whose first `min_columns` columns are one height, with no ledge over them."""
     for seed in range(200):
-        g = GunnerGame(seed=seed)
+        g = GunnerGame(seed=seed, config=config)
         cols = range(min_columns)
         if len({g.ground_top(c) for c in cols}) == 1 and all(g.ledge_top(c) < 0 for c in cols):
             return g
@@ -79,8 +79,31 @@ def test_a_shot_kills_a_soldier_and_counts_it():
     assert g.soldiers == [] and g.kills == 1 and g.lives == 3
 
 
-def test_shots_are_limited_by_a_cooldown():
+def test_buttons_act_on_the_press_not_while_held():
+    """Holding fire fires once; each new press fires again, with no cooldown, up to
+    three shots out. Holding jump jumps once and doesn't hop again on landing."""
     g = flat_start()
+    g.sent.update(range(-50, 50))
+    for _ in range(10):
+        g.step(action(NONE, shoot=True), render=False)
+    assert len(g.bullets) == 1
+    for _ in range(3):
+        g.step(action(), render=False)
+        g.step(action(NONE, shoot=True), render=False)
+        assert g.fired
+    assert len(g.bullets) == 3  # the fourth press finds three out
+    g = flat_start()
+    airborne = []
+    for _ in range(80):
+        g.step(action(NONE, jump=True), render=False)
+        airborne.append(not g.on_ground)
+    assert airborne[0] and not airborne[-1]
+    take_offs = [a and not b for a, b in zip(airborne[1:], airborne[:-1], strict=True)]
+    assert sum(take_offs) == 0  # one take-off, the first frame
+
+
+def test_the_old_rule_held_fire_repeats_after_the_cooldown():
+    g = flat_start(config=GunnerConfig(buttons_on_press=False))
     g.sent.update(range(-50, 50))
     g.step(action(NONE, shoot=True), render=False)
     g.step(action(NONE, shoot=True), render=False)
@@ -88,6 +111,17 @@ def test_shots_are_limited_by_a_cooldown():
     for _ in range(g.config.shot_cooldown):
         g.step(action(NONE, shoot=True), render=False)
     assert len(g.bullets) == 2
+
+
+def test_random_keys_tap_the_buttons_and_hold_the_direction():
+    keys = random_keys(np.random.default_rng(0), 4000, 6.0)
+    move, jump, shoot = keys // 4, (keys // 2) % 2, keys % 2
+    for b, (lo, hi) in ((jump, (100, 250)), (shoot, (300, 700))):  # every ~25 / ~9 frames
+        presses = np.flatnonzero(np.diff(np.r_[0, b]) == 1)
+        assert lo < len(presses) < hi
+        assert max(np.sum(b[p:p + 3]) for p in presses) <= 2  # held 1-2 frames
+    assert np.mean(move[1:] == move[:-1]) > 0.75  # the direction is held
+    assert set(np.unique(keys)) == set(range(12))
 
 
 def test_falling_in_a_pit_costs_a_life_then_game_over_freezes_the_frame():

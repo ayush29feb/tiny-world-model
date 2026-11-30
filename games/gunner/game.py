@@ -20,8 +20,16 @@ changed -- the soldiers already sent, the bunkers already shot -- which the engi
 keeps as state.
 
 Everything that matters is drawn: lives top left, a tally of kills top right (one
-pixel each), GAME OVER on the frozen last frame. What isn't: the shot cooldown, how
-long you have left blinking after a respawn, and when a bunker fires next.
+pixel each), GAME OVER on the frozen last frame. What isn't: how long you have left
+blinking after a respawn, and when a bunker fires next.
+
+Jump and fire act on the frame their button goes down (`buttons_on_press`): a press
+jumps if you are on the ground and fires if fewer than three shots are out; holding
+the button does nothing more. So whether a key does anything follows from the screen
+and the keys before it, never from a hidden timer. The first version fired again
+every `shot_cooldown` frames while B was held and hopped again on landing while
+jump was held: 4 in 5 recorded B presses did nothing for a reason the frame doesn't
+show (FINDINGS 36).
 """
 
 from __future__ import annotations
@@ -74,7 +82,8 @@ class GunnerConfig:
     jump_speed: float = 3.9  # a jump peaks ~21 px up: two tiles, onto a ledge
     max_fall: float = 4.0
     bullet_speed: int = 4
-    shot_cooldown: int = 6  # frames between shots
+    shot_cooldown: int = 6  # frames between shots; only when buttons_on_press is off
+    buttons_on_press: bool = True  # jump and fire on the press, not while held
     max_bullets: int = 3
     lives: int = 3
     dying_frames: int = 16
@@ -230,6 +239,9 @@ class GunnerGame:
         self.facing = 1
         self.running = False
         self.cooldown = 0
+        self.jump_held = False  # the last key's buttons: a press is one that wasn't held
+        self.shoot_held = False
+        self.fired = False  # a shot left the gun this frame (for the benchmark's readers)
         self.dying = 0
         self.invulnerable = 0
         self.safe = (self.x, self.y)  # where you last stood: where you come back
@@ -318,6 +330,10 @@ class GunnerGame:
         c = self.config
         self.tick += 1
         self._frame = None
+        self.fired = False
+        if c.buttons_on_press:
+            jump, self.jump_held = jump and not self.jump_held, jump
+            shoot, self.shoot_held = shoot and not self.shoot_held, shoot
 
         if self.dying:
             self.dying -= 1
@@ -359,10 +375,12 @@ class GunnerGame:
         if self.y > c.height:  # into the water
             self._die()
             return
-        if shoot and self.cooldown == 0 and len(self.bullets) < c.max_bullets:
+        ready = c.buttons_on_press or self.cooldown == 0
+        if shoot and ready and len(self.bullets) < c.max_bullets:
             bx = self.x + 8 if self.facing > 0 else self.x - 3
             self.bullets.append([bx, int(self.y) + 4, self.facing])
             self.cooldown = c.shot_cooldown
+            self.fired = True
 
     def _die(self) -> None:
         self.blasts.append([self.x, int(self.y) + 1, self.config.dying_frames])

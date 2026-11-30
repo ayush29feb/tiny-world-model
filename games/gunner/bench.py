@@ -52,7 +52,6 @@ to_own = C.to_gunner  # controller key -> this game's action
 def play(game: GunnerGame, plan: list[int]) -> tuple[np.ndarray, dict]:
     """Play `plan` (controller keys) on `game` (changed). Frames, and the engine's
     state after each one: the truth the readers are checked against."""
-    c = game.config
     frames, t = [], {k: [] for k in ("x", "hero_y", "visible", "on_ground", "fired",
                                      "enemy_fired", "lives", "kills", "done", "dying")}
     for k in plan:
@@ -63,7 +62,7 @@ def play(game: GunnerGame, plan: list[int]) -> tuple[np.ndarray, dict]:
         t["visible"].append(bool(not game.dying and not game.done and not (
             game.invulnerable and (game.invulnerable // 3) % 2)))
         t["on_ground"].append(bool(game.on_ground))
-        t["fired"].append(bool(game.cooldown == c.shot_cooldown - 1))
+        t["fired"].append(bool(game.fired))
         t["enemy_fired"].append(len(game.enemy_bullets) > enemy_before)
         t["lives"].append(game.lives)
         t["kills"].append(game.kills)
@@ -189,6 +188,7 @@ def _v_enemy(mp, ep, mc, ec):
 
 
 N24 = keys(("NONE", 24))
+TAPS = keys(*[("B", 1), ("NONE", 3)] * 6)  # buttons act on the press: tap, don't hold
 MECHANICS = (
     Mechanic("run right", "hold right: the ground scrolls by as much as the engine's; "
              "control (nothing): it stays still", ((keys(("R", 24)), N24),),
@@ -202,10 +202,10 @@ MECHANICS = (
              ((keys(("A", 2), ("NONE", 22)), N24),), _acc_jump, _v_jump),
     Mechanic("shoot", "tap B: one shot leaves the muzzle within a frame; control: none",
              ((keys(("B", 2), ("NONE", 22)), N24),), _acc_shoot, _v_shot),
-    Mechanic("hold fire", "hold B: as many shots as the engine (+-1); control: none",
-             ((keys(("B", 24)), N24),), _acc_hold, _v_hold),
-    Mechanic("kill", "hold B: the kill tally goes up within 3 frames of the engine; "
-             "control (nothing): it doesn't", ((keys(("B", 24)), N24),), _acc_kill,
+    Mechanic("rapid fire", "tap B every 4 frames: as many shots as the engine (+-1); "
+             "control: none", ((TAPS, N24),), _acc_hold, _v_hold),
+    Mechanic("kill", "tap B every 4 frames: the kill tally goes up within 3 frames of "
+             "the engine; control (nothing): it doesn't", ((TAPS, N24),), _acc_kill,
              _v_event("kill_onset", 3)),
     Mechanic("death", "a life is lost within 3 frames of the engine; control: none",
              ((keys(("R", 24)), N24), (N24, keys(("R", 24))), (N24, keys(("L", 24)))),

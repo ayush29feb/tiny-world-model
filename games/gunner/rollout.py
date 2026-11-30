@@ -29,19 +29,35 @@ from dataclasses import dataclass
 import numpy as np
 
 from games.gunner.bots import Gunner
-from games.gunner.game import NUM_ACTIONS, GunnerGame
+from games.gunner.game import GunnerGame
 
 
-def random_keys(rng: np.random.Generator, n: int, mean_hold: float) -> np.ndarray:
-    """`n` keys from a player who never looks at the screen: one of the 12 key
-    combinations, held for a geometric number of frames."""
-    keys = np.empty(n, dtype=np.int64)
+def random_keys(rng: np.random.Generator, n: int, mean_hold: float,
+                fire_gap: float = 8.0, jump_gap: float = 24.0) -> np.ndarray:
+    """`n` keys from a player who never looks at the screen. The direction (none,
+    left, right) is held for a geometric number of frames (mean `mean_hold`); jump and
+    fire are tapped: each pressed for 1-2 frames after a geometric gap (mean
+    `fire_gap`, `jump_gap`), independently. A jump lasts ~22 frames, so jump taps come
+    about that often: every 8 frames had the hero in the air 59% of the time and
+    a third of its presses landing mid-air. Buttons act on the press (`buttons_on_press`), so a
+    held one would mostly record presses that do nothing; taps make most of them count."""
+    move = np.empty(n, dtype=np.int64)
     i = 0
     while i < n:
         hold = int(rng.geometric(1 / mean_hold))
-        keys[i : i + hold] = rng.integers(NUM_ACTIONS)
+        move[i : i + hold] = rng.integers(3)
         i += hold
-    return keys
+
+    def taps(mean_gap: float) -> np.ndarray:
+        on = np.zeros(n, dtype=np.int64)
+        i = int(rng.geometric(1 / mean_gap)) - 1
+        while i < n:
+            length = int(rng.integers(1, 3))
+            on[i : i + length] = 1
+            i += length + int(rng.geometric(1 / mean_gap))
+        return on
+
+    return move * 4 + taps(jump_gap) * 2 + taps(fire_gap)
 
 
 def random_hud(game: GunnerGame, rng: np.random.Generator, share: float = 0.5) -> None:
@@ -92,11 +108,14 @@ def clip_stream(
     max_skip: int = 900,
     random_keys: float = 0.5,
     mean_hold: float = 6.0,
+    look: str = "random",
 ) -> Iterator[Clip]:
-    """Clips forever, deterministic from `seed`. See the module docstring."""
+    """Clips forever, deterministic from `seed`. See the module docstring. `look`
+    "classic" keeps every level in the hand-made look and physics (one cast, one
+    gravity), "random" draws each level's own (classic 1 in 10)."""
     rng = np.random.default_rng(seed)
     while True:
-        game = GunnerGame(seed=int(rng.integers(2**31)))
+        game = GunnerGame(seed=int(rng.integers(2**31)), theme=look)
         player = Gunner(np.random.default_rng(int(rng.integers(2**31))))
         random_hud(game, rng)
         skip(game, player, int(rng.integers(max_skip + 1)))

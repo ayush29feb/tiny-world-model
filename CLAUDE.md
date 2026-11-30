@@ -454,12 +454,20 @@ lives, then GAME OVER and the frame freezes. No model yet.
   which part and from shapes, textures and layouts; recolouring an index would change
   nothing it sees. 16 colours = 4 bit planes; 32 would be one more plane.
 - **Physics:** run 2 px a frame, jump 3.9 up, gravity 0.35 (peak ~21 px, two tiles),
-  integer x. Shots 4 px a frame, cooldown 6 frames, at most 3. Soldiers 1 px a frame
+  integer x. Shots 4 px a frame, at most 3 out. Soldiers 1 px a frame
   toward you, turning at walls, falling into pits. Bunkers fire every 48 frames when
   you are within 80 px. Collisions are pixel-perfect from the drawn placements. A
   lost life: 16 frames of blast, then back where you last stood, blinking 45 frames.
-- **Hidden state** (not in the frame): shot cooldown, invulnerability left, bunker
-  timers. The running stride is a function of x, so the frame says which leg is out.
+- **Buttons act on the press** (`GunnerConfig.buttons_on_press`, default on): jump on
+  the frame A goes down if you're on the ground, fire on the frame B goes down if fewer
+  than 3 shots are out; holding does nothing more, so whether a key does anything
+  follows from the screen and the keys before it. `jump_held`/`shoot_held` keep the
+  last key's buttons; `fired` marks a frame a shot left the gun. The first rule (off:
+  held fire repeats every `shot_cooldown` frames, held jump hops again on landing)
+  made 4 in 5 recorded B presses do nothing for a reason the frame didn't show
+  (FINDINGS 36-37). The bot taps fire (at most every 6 frames).
+- **Hidden state** (not in the frame): invulnerability left, bunker timers. The
+  running stride is a function of x, so the frame says which leg is out.
 - **~140 us a frame drawn with a theme, ~12 us not** (`step(a, render=False)`).
 - **Gunner bot:** mostly right (15% of stretches left), shoots what's ahead, turns to
   shoot a soldier closing from behind, jumps walls, pits (from the higher step when a
@@ -468,8 +476,12 @@ lives, then GAME OVER and the frame freezes. No model yet.
   34 (many are point-blank bunker shots), bullets 17 in 30 games.
 - **Clips (`GunnerClips`, `clip_stream`):** a new level per clip, half of them started
   with a random HUD (`random_hud`: 0-60 kills, 1-3 lives), the bot plays 0-900
-  frames undrawn, then 32 frames recorded, half with random keys (one of 12 held
-  ~6 frames) on the clip's own game. A game over on the way in is kept 10% of the
+  frames undrawn, then 32 frames recorded, half with random keys on the clip's own
+  game: the direction held ~6 frames, jump and fire tapped (1-2 frames, a press every
+  ~24 and ~8 frames). Classic look, 1,500 clips: a fire press fires 80% (2.3 a clip), a
+  jump press jumps 53% (the rest mid-air or dying), the hero is airborne 47% of alive
+  frames. `clip_stream(look="classic")` / `TrainConfig.look = "classic"` keeps every
+  level in the hand-made look and physics. A game over on the way in is kept 10% of the
   time. **~73 clips/s per core** with themes (mixed with the explorer ~103) -- use
   6+ DataLoader workers on an A100.
 - **Coverage, 1,500 clips (as `games.mixed` makes them):** every biome ~equally, a
@@ -485,7 +497,8 @@ lives, then GAME OVER and the frame freezes. No model yet.
   MPS) trains, validates, samples and checkpoints: loss 1.85 -> 0.33, ~73 clips/s.
 - **Mechanics benchmark (`games/gunner/bench.py` on the shared `games/bench.py`,
   `benchmarks/gunner-<look>/`):** did the event happen as planned? 10 mechanics x 16 scenarios: run right, run left, wall
-  stops you, jump (A tapped), shoot (B tapped), hold fire, kill, death, GAME OVER, enemy
+  stops you, jump (A tapped), shoot (B tapped), rapid fire (B tapped every 4 frames),
+  kill, death, GAME OVER, enemy
   fires. A scenario is 8 real frames, a key plan (24 or 32 frames) and a control plan
   from the same start; `build` keeps one only if the engine shows the mechanic with
   the plan and not the control, and its readers can see it. Readers turn any frame,

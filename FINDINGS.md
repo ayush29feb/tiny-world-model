@@ -690,3 +690,32 @@ commit(s).
   prediction is a blend of positions, and a blend of a sprite thresholds into fragments.
   The explorer's moves (a fixed 2 px a frame) have no such uncertainty.
 
+### 37. Cleaner keys for the run-and-gun, and one look (2026-11-29)
+- **Why:** entry 36 found the run-and-gun's keys mostly do nothing when recorded: B
+  fired on 20% of the frames it was down (65% blocked by a hidden cooldown), jump
+  started a jump on 10.5%, and random worlds hide their physics. A label that is
+  usually a no-op, for reasons the frame doesn't show, is hard to learn from.
+- **The rule now: buttons act on the press.** Jump on the frame A goes down if you are on
+  the ground; fire on the frame B goes down if fewer than three shots are out; holding
+  does nothing more, and there is no cooldown. Whether a key does anything now follows
+  from the screen and the previous key, both of which the model sees.
+  `GunnerConfig.buttons_on_press` (False restores the old rule, kept tested).
+- **The data now taps buttons.** Random keys hold the direction ~6 frames but tap jump
+  and fire for 1-2 frames, a press every ~24 and ~8 frames. (Tapping jump every ~8
+  frames, the first try, kept the hero in the air 59% of the time with a third of the
+  presses landing mid-air: a jump lasts ~22 frames.) The bot taps fire, at most every
+  6 frames, so its shots keep the old rhythm.
+- **Measured, classic look, 1,500 clips:** a fire press fires **80%** (2.3 a clip; the
+  rest dying or three out), against 20% of B frames before; a jump press jumps 53%
+  (the rest mid-air or dying, both visible); hero airborne 47% of alive frames (60%).
+- **One look:** `TrainConfig.look = "classic"` (`clip_stream(look=...)`,
+  `GunnerClips(look=...)`): every level in the hand-made look and one set of physics.
+- **The benchmark follows the rule:** shots are read from the engine's new `fired`
+  flag, and "hold fire" (held B: as many shots as the engine) became "rapid fire" (B
+  tapped every 4 frames); "kill" taps too. The frozen sets in `benchmarks/gunner-*`
+  were built under the old rule and must be rebuilt before scoring a model trained on
+  this one. Models so far learned the old game.
+- **Next: does the model draw these pixels at all, with no keys?** An unconditional,
+  bidirectional model on classic clips (the dino path: a video model first, keys and
+  causality added after from its weights).
+
