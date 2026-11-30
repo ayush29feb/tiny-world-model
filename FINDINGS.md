@@ -810,4 +810,18 @@ commit(s).
   and bunkers. `TrainConfig.look = "jungle"`, `clip_stream(look=)`, the launcher's
   looks, and `benchmarks/gunner-jungle` (built on the current rules). The player now
   starts a model in the look it trained on (`model.trained_look`, from the checkpoint).
+- **Run `gunner-jungle-buttons-dit512x12-causal`: 60k steps on the jungle only.** From
+  stage 2's 4k weights (`init_from`, new optimizer and EMA), the same model (512 x 12,
+  causal, `--buttons gunner`) and data settings (`--context-prob 0.5 --random-keys
+  0.5`), `look` jungle, batch 64, lr 3e-4 wsd (warmup 500, flat to 48k, cooldown to
+  3e-5 by 60k), from commit 995b032. Mid-run evaluation thinned to ~1% of the time:
+  validation every 1,000 steps, samples every 5,000, a checkpoint every 2,000 (all
+  kept; the benchmark curve is scored afterwards, locally). H100 80GB, 12 CPUs, 11
+  workers: **~375-405 clips/s, 195-213 TFLOPS, 28 GB**, the GPU busy nearly always --
+  2.3x the A100's 169 for the same model. ~2.8 h, ~$12.
+- **Why batch 64, not more:** the GPU is saturated at 64, so 128 would halve steps per
+  hour, and whether this model is below its critical batch size (where a bigger batch
+  is nearly free progress) isn't measured; the gradient noise scale would say.
+  **Why 512, not 768:** the 768 was better per step in the sweep, but it can't reuse
+  stage 2's weights; it is the next lever if this run plateaus.
 
