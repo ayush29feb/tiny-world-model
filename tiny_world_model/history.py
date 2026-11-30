@@ -73,8 +73,26 @@ def ancestors(state: dict) -> list[dict]:
     if "lineage" in state:
         return state["lineage"]
     cfg = state.get("config", {})
-    parent = cfg.get("checkpoint", {}).get("init_from") or cfg.get("init_from")
-    return lineage_of(Path(parent)) if parent and Path(parent).exists() else []
+    parent = find(cfg.get("checkpoint", {}).get("init_from") or cfg.get("init_from"))
+    return lineage_of(parent) if parent else []
+
+
+# Where run folders are on this machine. A parent named by its path on the Modal
+# volume (/vol/runs/<run>/<file>) is looked for at <root>/<run>/<file>, where
+# `modal volume get tiny-world-model runs/<run>/<file> artifacts/runs/<run>/` puts it.
+RUN_ROOTS = [Path("artifacts/runs")]
+
+
+def find(parent: str | None) -> Path | None:
+    """A parent checkpoint on this machine: its own path, or its run folder and file
+    name under one of RUN_ROOTS."""
+    if not parent:
+        return None
+    path = Path(parent)
+    if path.exists():
+        return path
+    return next((root / path.parent.name / path.name for root in RUN_ROOTS
+                 if (root / path.parent.name / path.name).exists()), None)
 
 
 def lineage_of(path: Path) -> list[dict]:
@@ -364,7 +382,11 @@ def main(argv: list[str] | None = None) -> None:
                    help="fill RUN's curves from its training log (repeatable)")
     p.add_argument("--tensorboard", type=Path, metavar="DIR",
                    help="also write the lineage as TensorBoard runs into DIR")
+    p.add_argument("--runs", type=Path, action="append", default=[], metavar="DIR",
+                   help="also look for parents saved on the Modal volume in DIR/<run>/ "
+                        f"(default: {RUN_ROOTS[0]})")
     args = p.parse_args(argv)
+    RUN_ROOTS[:0] = args.runs
 
     segments = load(args.path)
     for spec in args.log:

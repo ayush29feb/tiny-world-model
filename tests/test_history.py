@@ -201,3 +201,22 @@ def test_modal_board_mirrors_a_runs_board_folder(tmp_path):
     assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")
                   if p.is_file()) == ["0-a/events.3", "1-r/events.2"]
     assert sync(vol, "runs/nothing/tb", tmp_path / "x") == 0, "a run that has not logged yet"
+
+
+def test_a_parent_saved_on_the_modal_volume_is_found_in_the_local_run_folders(
+        tmp_path, monkeypatch):
+    """Runs on Modal name their parent by its volume path (/vol/runs/<run>/<file>); a
+    copy fetched into a local run folder stands in for it."""
+    from tiny_world_model import history
+
+    a, b = tmp_path / "runs" / "a", tmp_path / "b"
+    train(tiny_config(checkpoint_dir=str(a)), monitor=Recorder())
+    train(tiny_config(model=TINY_ACTIONS, steps=2, lr_decay="constant", checkpoint_dir=str(b),
+                      init_from=str(a / "checkpoint.pt")), monitor=Recorder())
+    state = load(b / "checkpoint.pt")
+    del state["lineage"]  # as saved before lineages were kept ...
+    state["config"]["checkpoint"]["init_from"] = "/vol/runs/a/checkpoint.pt"  # ... on Modal
+    torch.save(state, b / "checkpoint.pt")
+    assert [s["run"] for s in history.lineage_of(b / "checkpoint.pt")] == ["b"]
+    monkeypatch.setattr(history, "RUN_ROOTS", [tmp_path / "runs"])
+    assert [s["run"] for s in history.lineage_of(b / "checkpoint.pt")] == ["a", "b"]
