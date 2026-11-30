@@ -61,8 +61,10 @@ factorized attention). Size a run before renting a GPU.
   768 x 12, batch 64).
 
 **E1.3 Which chip, measured.** T4 115 clips/s, A100 816 (width 128); A100 is cheaper
-*per run* than a T4. H100 2.3x the A100 on the same 512 x 12 causal model (169 -> ~390
-clips/s, ~200 TFLOPS); the widest model was the *fastest* run on an H100.
+*per run* than a T4. H100 2.6-2.9x the A100 on the same 512 x 12 causal model (168 ->
+~490 clips/s, 88 -> ~258 TFLOPS), both at ~26-28% of their fp16 peak; the widest
+model was the *fastest* run on an H100. Throughput keeps rising for the first few
+thousand steps (375 -> 490), so time a run after warm-up, not in its first minute.
 - Have: CLAUDE.md "Measured speeds", F36, F38.
 
 **E1.4 Where the time goes: memory-bound, not FLOP-bound.** A kernel trace: ~63% of

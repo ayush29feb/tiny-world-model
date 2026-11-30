@@ -817,8 +817,13 @@ commit(s).
   3e-5 by 60k), from commit 995b032. Mid-run evaluation thinned to ~1% of the time:
   validation every 1,000 steps, samples every 5,000, a checkpoint every 2,000 (all
   kept; the benchmark curve is scored afterwards, locally). H100 80GB, 12 CPUs, 11
-  workers: **~375-405 clips/s, 195-213 TFLOPS, 28 GB**, the GPU busy nearly always --
-  2.3x the A100's 169 for the same model. ~2.8 h, ~$12.
+  workers: **~375-405 clips/s, 195-213 TFLOPS, 28 GB** in the first 300 steps, rising
+  to **~490 clips/s, ~258 TFLOPS by step 3,000** (mean 432 over the first 3,000; GPU
+  busy 87% on average, under 90% in 12 of 58 log lines -- data or evaluation pauses,
+  not compute). Against the same model on an A100 (stage 2: 168 clips/s, 88 TFLOPS):
+  **2.6-2.9x**. Both run at ~26-28% of their chip's fp16 peak (A100 312, H100 ~989
+  TFLOPS dense), so the H100 wins on raw speed, not efficiency. At ~490 clips/s 60k
+  steps take ~2.3 h, ~$10.
 - **Why batch 64, not more:** the GPU is saturated at 64, so 128 would halve steps per
   hour, and whether this model is below its critical batch size (where a bigger batch
   is nearly free progress) isn't measured; the gradient noise scale would say.
