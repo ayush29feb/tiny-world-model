@@ -1269,3 +1269,40 @@ lengths, and three attention rows per head drawn over the frames. Reference run 
   no sharp layers at all at 2k (0.1% one-hot rows). If the spikes need explaining, the
   next measurement is the scores logged every few hundred steps across one, not more
   checkpoints. Charts: `artifacts/attn/` (not committed). Commit: this one.
+
+### 47. The reference model takes its world from the reference (2026-11-30)
+
+The stage-1 reference model (F45, key-free, bidirectional, EMA at 10k) generated 6
+clips from 50-step noise, each three ways with the same noise: its own reference, the
+reference of another world (rolled by one), and a blank one (every pixel index 0).
+Which world a clip follows is scored by the L1 distance between colour histograms of
+its 32 frames and of the real clips (0 = identical, 2 = disjoint):
+
+| reference given | to the clip's own world | to the reference's world |
+|---|---|---|
+| its own | **0.25** | (other world) 1.15 |
+| another world's | 1.12 | **0.27** |
+| blank | 1.38 | -- |
+
+- **Swap the reference and the clip becomes the reference's world**, as closely as with
+  its own. The sky, palette, ground textures, sun or moon and the HUD's lives icons
+  come from the reference; the layout (terrain shape, where things are) comes from the
+  noise, so it draws a new scene in that world, not the reference's moment. In one of
+  the zoomed cases the hero is the reference world's (red cap); in others it is half
+  drawn. A blank reference gives a black world, often with GAME OVER -- the one thing
+  drawn on black in every style.
+- **Attention to the reference per layer** (frame tokens, on real clips noised to t;
+  uniform would be 96 / 1632 = 5.9%): layers 2 and 4 read it at 13-30% at every noise
+  level, and nearly as much when it is another world's -- they load the look whatever
+  it is. Layers 9-12 read it mostly when the frames are nearly clean (t = 0.9: 11, 36,
+  21, 37%) and far less when it is another world's (8, 16, 17, 21%): matching what the
+  frame shows against the reference, a content lookup. The copy-from-the-last-frame
+  layers (5, 7) ignore it (< 1%).
+- **Where it lands**, averaged over all frame tokens: spread over the whole reference,
+  heaviest on the ground in layer 12. An average over every token is mostly
+  background, so it can't show whether sprites are copied; that needs the attention of
+  sprite tokens alone.
+- Lesson: one clean frame decides the world, and the model reads it in two ways --
+  early layers take the look regardless, late layers look things up when they match.
+  Scripts: `ref_swap.py` (session scratchpad); charts in `artifacts/attn/`. Commit:
+  this one.
