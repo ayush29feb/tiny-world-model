@@ -1158,3 +1158,73 @@ all on H100s, batch 64, compiled, scored on the same EMA validation:
   the world, always in context (F45). Also: fetch a run's final checkpoint only after
   the app has completed; `history.json` exists from the first checkpoint on, so waiting
   for it proves nothing. Commit: this one.
+
+### 45. A reference frame, velocity against data, and the attention scores behind the spikes (2026-11-30)
+
+- **The reference frame** (`gunner-ref-uncond-dit512x12`, F44's design: one frame of the
+  same game at another moment, 32 RoPE steps before the window, nothing learned): the
+  key-free styles stage of F40 repeated exactly (bidirectional, no keys, 512 x 12, lr
+  1e-3 wsd, 10k steps, H100, ~300-340 clips/s, ~$2.5). EMA validation against the run
+  without one, step for step: 2.10 / 3.23 (500), 1.67 / 1.84, 1.10 / 1.26, 0.950 / 0.945
+  (2k), 0.689 / 0.807, spike / 0.625, 0.747 / spike, 0.560 / 0.661 (4k), 0.457 / 0.534,
+  0.399 / 0.761 (spike), 0.355 / 0.591, 0.324 / 0.487 (6k), spike / 0.414, ..., 0.253 /
+  0.299 (9k), **0.2215 / 0.264** (10k). Those are scored on slightly different clips
+  (drawing the reference uses the stream's generator), so both final models were also
+  scored on the same 16 clips and noise, the old one on the clip alone:
+
+  | t | 0.06 | 0.19 | 0.31 | 0.44 | 0.56 | 0.69 | 0.81 | 0.94 | mean |
+  |---|---|---|---|---|---|---|---|---|---|
+  | no reference | 0.084 | 0.036 | 0.032 | 0.035 | 0.046 | 0.072 | 0.165 | 1.312 | 0.223 |
+  | reference | 0.066 | 0.029 | 0.027 | 0.031 | 0.040 | 0.063 | 0.145 | 1.179 | 0.198 |
+  | change | -21% | -20% | -15% | -14% | -13% | -13% | -12% | -10% | -11% |
+
+  Better at every noise level, and most where the input is mostly noise -- where the
+  world has to be decided and a picture of it helps most. Not yet benchmarked or rolled
+  out long; this stage has no keys. A sprite-sheet "style card" was built first and
+  dropped as too perfect an input; a frame of the clip itself would let the model copy
+  the moment it is generating.
+- **Velocity against data prediction** (`gunner-ref-vel-uncond-dit512x12`, the same run
+  with `predict=velocity`, stopped at ~3.5k): its validation read 0.416 at step 500
+  against data's 2.10 -- and meant nothing about the frames. At step 2,000 on the same
+  8 clips and noise, per level:
+
+  | t | 0.06 | 0.19 | 0.31 | 0.44 | 0.56 | 0.69 | 0.81 | 0.94 | mean |
+  |---|---|---|---|---|---|---|---|---|---|
+  | data | **0.121** | **0.090** | **0.096** | **0.120** | 0.171 | 0.293 | 0.727 | 7.141 | 1.095 |
+  | velocity | 0.152 | 0.123 | 0.122 | 0.129 | **0.145** | **0.173** | **0.237** | **0.562** | **0.205** |
+
+  Isolated noise pixels in 50-step samples: real frames 0.015, data 0.019, velocity
+  **0.057** -- the explorer's salt-and-pepper again (F-explorer), milder because the
+  model is now as wide as its 512-value tokens. The data model's mean is 80% its
+  cleanest level: its velocity is (x_hat - x_t) / (1 - t), so the loss is
+  ||x_hat - x||^2 / (1 - t)^2, and a tiny pixel error at t = 0.94 counts 256x. Where the
+  picture is decided (noisy levels) data prediction is better. **Lesson: an averaged
+  velocity loss can't compare two parameterisations; read it per level and count noise
+  pixels in samples.** Data prediction stays.
+- **The spikes are not the 1/(1-t)^2 weighting alone:** the velocity run, which has no
+  such weighting, spiked too (step ~3,400: train 0.12 -> 1.21, EMA val 0.16 -> 1.40).
+- **Attention scores across checkpoints** (raw weights, 2 real clips at t = 0.1/0.5/0.9,
+  q.k/8 after RoPE, every layer; `attn_scores.py` in the session scratchpad):
+
+  | run, step | largest score (layer) | mean row max | attention entropy | rows >90% on one key | norm Wq, Wk |
+  |---|---|---|---|---|---|
+  | reference 2k | 106 (12) | 16.2 | 0.53 | 1.9% | 22.0, 21.7 |
+  | reference 4k (after spike ~2.8k) | **177** (12) | 17.4 | 0.50 | 2.9% | 28.1, 27.9 |
+  | reference 6k (spike ~6.3k next) | 120 (12) | 16.9 | 0.49 | 2.8% | 30.7, 30.6 |
+  | reference 8k | 70 (12) | 16.9 | 0.48 | 3.3% | 35.4, 35.4 |
+  | reference 10k | 73 (12) | 16.3 | 0.49 | 3.1% | 36.1, 36.1 |
+  | no reference 4k | 68 (12) | 14.8 | 0.58 | 2.0% | 27.1, 26.8 |
+  | no reference 8k / 10k | 86 / 94 (6) | 15.6 | 0.56 | 2.7-2.8% | 32.8-34.3 |
+  | velocity 2k | 49 (3) | 6.5 | 0.70 | 0.1% | 20.0, 21.2 |
+
+  (The earlier run's 2k and 6k copies came down corrupt and were skipped.) Typical
+  attention is healthy and steady: rows' top score ~16, entropy ~0.5, 2-3% of rows
+  near one-hot. What grows is the tail -- one layer per run reaching 70-177, scores
+  that put all of a row on one key -- and the q and k weights, +64% from 2k to 10k,
+  with nothing bounding them. That is the attention-logit growth QK-norm removes
+  (Dehghani et al. 2023, Wortsman et al. 2023; SD3 and Flux use it). But checkpoints
+  2,000 steps apart can't tie it to a spike's timing, and the velocity run spiked with
+  scores half as large at its last checkpoint. **Suggestive, not proven.** The test is to
+  train with it: the same run, same seed, with QK-norm, and see whether the spikes at
+  ~2.8k and ~6.3k go.
+- Commit: this one.
