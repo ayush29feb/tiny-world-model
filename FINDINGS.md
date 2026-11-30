@@ -768,4 +768,35 @@ commit(s).
   on a copy of its game gives its frames exactly, bot and random clips alike (400/400,
   tested). Per clip now: random keys 1.39 jump presses (0.58 jumps), 3.69 fire presses
   (2.59 shots), a shot in 88% of clips; bot 0.48 jumps, 0.87 shots.
+- **Stage 2, `gunner-classic-buttons-dit512x12-causal`: jump is learned; fire isn't
+  yet.** Warm-started from stage 1's 4k weights (`init_from`; only the button vectors
+  fresh, at 10x lr), `--causal --actions 12 --buttons gunner --context-prob 0.5
+  --random-keys 0.5`, classic, lr 3e-4 wsd, 4,000 steps, A100: 169 clips/s, ~30 min,
+  ~$1. EMA val 0.145 / 0.134 / 0.118 / 0.106 / 0.097 at 0.5k / 1k / 2k / 3k / 4k. On the
+  rebuilt `benchmarks/gunner-classic` (engine 160/160, key-blind 32/160), 4 steps:
+
+  | mechanic | pass | plan right | control right |
+  |---|---|---|---|
+  | run right / run left | 6 / 8 | 14 / 16 | 8 / 8 |
+  | wall stops you | 0 | 0 | 8 |
+  | **jump** | **10** | **11** | 15 |
+  | shoot / rapid fire / kill | 1 / 0 / 0 | 1 / 0 / 0 | 14 / 12 / 15 |
+  | death / GAME OVER | 0 / 0 | 0 / 0 | 16 / 16 |
+  | enemy fires | 3 | 3 | 3 |
+  | all | **28/160** | | |
+
+  Loss gaps (48 classic clips, 4 clean tubelet-frames, t = 0.0625 / 0.25 / 0.5): jump
+  flipped **+24.4% / +2.3% / +0.6%** (every earlier model: at most +0.3%), fire flipped
+  0 / +0.6% / +0.1%, left and right swapped +276% / +18% / +4.5%. Button vector norms:
+  left 3.50, right 3.39, **jump 3.50**, fire 1.18 (known 1.18, null 1.91). So the jump
+  button carries as much as a direction now; fire has barely moved from its start.
+- **What it says.** After 4k + 4k steps and ~$2, jump went from never (0/16 at every
+  size, entries 35-36) to on cue 11/16. What changed at once: one look and its fixed
+  physics, keys that act on the press with nothing hidden, keys once per tubelet,
+  buttons as vectors, and a key-free video model first. Not separated: any one of them
+  could be most of it. Fire is still unlearned: a shot changes ~17 pixels, a jump a
+  whole sprite's path. The total (28) is under the key-blind 32 because controls fail:
+  with nothing pressed the hero runs in half the run scenarios (the bot runs right 70%
+  of the time, and half the data is the bot's) and walls don't stop it; deaths and
+  GAME OVER never happen on cue. Not measured: longer training, and fire with guidance.
 
