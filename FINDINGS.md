@@ -1306,3 +1306,35 @@ its 32 frames and of the real clips (0 = identical, 2 = disjoint):
   early layers take the look regardless, late layers look things up when they match.
   Scripts: `ref_swap.py` (session scratchpad); charts in `artifacts/attn/`. Commit:
   this one.
+
+### 48. Sprite tokens look up the reference by position, not by what the sprite looks like (2026-11-30)
+
+24 real styles clips recorded with the engine's own sprite boxes (hero, soldiers,
+bunkers) in every frame and in the reference (another moment of the same level, as in
+training), run through the stage-1 reference model noised to t. For each kind of
+sprite: of the attention that sprite's frame tokens give the reference, the share
+landing on the reference's tokens of the same kind, over the share those tokens would
+get by chance -- the lift (1 = no preference). References with the sprite: hero 18,
+enemy 6, bunker 13.
+
+- **As is, sprites look strongly at the same kind of sprite.** Mean over heads at
+  t = 0.9: hero 12.5x in layer 5 and 9.2x in layer 7 (best head 22x); enemies 12x in
+  layer 5 (best head 27x); bunkers 14.6x in layer 5 and 12.2x in layer 10 (best 40x).
+- **Shift the reference 3 patches (24 px) right, sprites and all, and it mostly
+  goes.** Hero: 0.0-0.2x in layers 5-7 -- below chance: attention stays on the spot
+  where the hero was, now sky. Enemies and bunkers keep 2-6x in some layers, about what
+  their shared rows (on the ground, the hero's height) give a lookup that matches rows
+  alone. The maps show it directly: hero and bunker tokens attend where the sprite used
+  to be, not where it went.
+- **So the lift is position.** It works as a copy because the camera holds the hero
+  in one column and sprites stand on the ground at the same few rows, so "the same
+  place in the reference" usually has the same kind of thing. That reads the world's
+  look (F47) but won't find a sprite that is somewhere else.
+- Caveat: the shifted reference wraps 3 columns around its edge, a little outside what
+  the model was trained on; the hero collapsing to zero exactly where it used to be is
+  still the cleaner signal than any drop in overall attention would be.
+- Next, to make it copy by content: shift the reference by random amounts in training
+  (whole patches at first) so "the same place" stops working and only "what it looks
+  like" does; and/or leave some of each head's dimensions out of RoPE so a lookup can
+  match content at any offset. Scripts: `sprite_attn.py` (session scratchpad).
+  Commit: this one.
