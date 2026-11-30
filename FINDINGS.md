@@ -1018,3 +1018,21 @@ commit(s).
   steps plus a cache pass at 512 wide is 10 fps. Next levers, unmeasured: `?steps=3`
   (dino behaved exactly like 4), or distilling to fewer steps. Commit: this one.
 
+### 41b. Continue, don't shake: warm starts carry the optimizer (2026-11-30)
+- **The problem, on every chart:** each branch of the lineage started with a bump. A warm
+  start (`init_from`) copied only the weights: fresh AdamW moments, a fresh EMA, and a
+  warmup from 0 -- after a parent that had cooled to 1e-4, a new ramp to 5e-4 or 1e-3.
+  The key-free continuation run showed it in its first 250 steps (loss 0.053 -> 0.081,
+  lr reset to 0) and was stopped there, before its first validation.
+- **Now (`checkpoint.carry="all"`, the default):** AdamW's moments for every tensor whose
+  name and shape match, the EMA and its update count, the GradScaler, and a learning
+  rate that starts at the parent's last rate and ramps to the new peak; a parent past
+  its cooldown is continued from `checkpoint_before_cooldown.pt`. `carry="weights"`
+  keeps the old behaviour for a change of task.
+- **Toy check** (width 64 x 2, CPU): after a 1,500-step parent at 1e-3, a 200-step child
+  carried everything and continued at validation 0.644 / 0.644 / 0.643 (EMA, steps 40 /
+  80 / 120); weights-only bumped to 0.652 / 0.646 / 0.676. Train losses matched. After a
+  60-step parent it went the other way (carried slower): young second moments still
+  hold early, large gradients, so carried steps come out small. Carry from parents
+  trained well past AdamW's ~1,000-step memory -- every real parent here.
+

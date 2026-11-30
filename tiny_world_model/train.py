@@ -111,13 +111,14 @@ def cooldown_start(cfg: TrainConfig) -> int:
     return max(cfg.steps - round(o.cooldown_frac * cfg.steps), o.warmup_steps)
 
 
-def lr_at(step: int, cfg: TrainConfig) -> float:
-    """The learning rate for `step` (0-based): linear warmup to the peak, then the decay."""
+def lr_at(step: int, cfg: TrainConfig, start: float = 0.0) -> float:
+    """The learning rate for `step` (0-based): linear warmup from `start` (0 for a fresh
+    run, the parent's last rate for a continued one) to the peak, then the decay."""
     o = cfg.optim
     if o.lr_decay not in LR_DECAYS:
         raise ValueError(f"lr_decay must be one of {LR_DECAYS}, got {o.lr_decay!r}")
     if step < o.warmup_steps:
-        return o.lr * (step + 1) / o.warmup_steps
+        return start + (o.lr - start) * (step + 1) / o.warmup_steps
     low = o.lr * o.min_lr_ratio
     if o.lr_decay == "constant":
         return o.lr
@@ -290,6 +291,7 @@ def save_checkpoint(
     fresh: list[str] | None = None,
     history: list[dict] | None = None,
     lineage: list[dict] | None = None,
+    start_lr: float = 0.0,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -301,6 +303,7 @@ def save_checkpoint(
             "ema": ema.state_dict(),
             "ema_updates": ema_updates,
             "fresh_params": fresh or [],
+            "start_lr": start_lr,  # where warmup began: the parent's last rate, or 0
             # Every log line of this run, and the runs it was warm-started from:
             # the curves travel with the weights (tiny_world_model/history.py).
             "history": history or [],
@@ -314,7 +317,8 @@ def save_checkpoint(
     tmp.replace(path)
 
 
-def seed_from_checkpoint(model: DiT, ema: DiT, path: Path) -> list[str]:
+def seed_from_checkpoint(model: DiT, ema: DiT, path: Path,
+                         state: dict | None = None) -> list[str]:
     """Copy another run's weights into this model, and say what did not fit.
 
     Every tensor the checkpoint holds must have a place in this model, or the two
@@ -322,7 +326,8 @@ def seed_from_checkpoint(model: DiT, ema: DiT, path: Path) -> list[str]:
     this model has and the checkpoint does not -- an action embedding, say -- keep
     their fresh init, and their names are returned so the caller can report them.
     """
-    state = torch.load(path, map_location="cpu", weights_only=False)
+    if state is None:
+        state = torch.load(path, map_location="cpu", weights_only=False)
     missing, unexpected = model.load_state_dict(state["model"], strict=False)
     if unexpected:
         raise ValueError(
@@ -333,6 +338,26 @@ def seed_from_checkpoint(model: DiT, ema: DiT, path: Path) -> list[str]:
     return sorted(missing)
 
 
+def carry_ema(ema: DiT, model: DiT, state: dict) -> int:
+    """The parent's EMA for every tensor it has (the model's own weights for the rest),
+    and how many updates it has had, so its decay stays where it was."""
+    own = model.state_dict()
+    parent = state.get("ema", {})
+    ema.load_state_dict({k: (parent[k] if k in parent and parent[k].shape == v.shape else v)
+                         for k, v in own.items()})
+    return int(state.get("ema_updates", 0))
+
+
+def group_order(names: list[str], fresh: list[str], mult: float) -> list[list[str]]:
+    """Parameter names as the optimizer groups them: one group, or the fresh ones first
+    (when they train at `mult` times the rate) and the rest after. This order is how
+    an optimizer's saved state is indexed, so it also reads a parent's back by name."""
+    chosen = [n for n in fresh if n in names]
+    if not chosen or mult == 1.0:
+        return [list(names)]
+    return [chosen, [n for n in names if n not in set(chosen)]]
+
+
 def param_groups(model: DiT, fresh: list[str], mult: float) -> list[dict]:
     """One group, or two when some parameters are training from scratch.
 
@@ -340,14 +365,24 @@ def param_groups(model: DiT, fresh: list[str], mult: float) -> list[dict]:
     fixed -- fresh first -- so a resumed optimizer state lines up.
     """
     named = dict(model.named_parameters())
-    chosen = [named[name] for name in fresh if name in named]
-    if not chosen or mult == 1.0:
-        return [{"params": list(model.parameters()), "lr_mult": 1.0}]
-    rest = [p for n, p in named.items() if n not in set(fresh)]
+    groups = group_order(list(named), fresh, mult)
+    if len(groups) == 1:
+        return [{"params": [named[n] for n in groups[0]], "lr_mult": 1.0}]
     return [
-        {"params": chosen, "lr_mult": mult, "weight_decay": 0.0},
-        {"params": rest, "lr_mult": 1.0},
+        {"params": [named[n] for n in groups[0]], "lr_mult": mult, "weight_decay": 0.0},
+        {"params": [named[n] for n in groups[1]], "lr_mult": 1.0},
     ]
+
+
+def optimizer_state_by_name(state: dict) -> dict[str, dict]:
+    """A checkpoint's AdamW state per parameter name (moments and step count)."""
+    plan = saved_plan(state["config"])
+    # A DiT's state_dict is its parameters, in order: every buffer it has is rebuilt
+    # from the config (persistent=False), so the names line up with the optimizer's.
+    names = list(state["model"])
+    order = [n for g in group_order(names, state.get("fresh_params", []),
+                                    plan.optim.fresh_param_lr_mult) for n in g]
+    return {order[i]: s for i, s in state["opt"]["state"].items()}
 
 
 class Diverged(RuntimeError):
@@ -419,6 +454,8 @@ class Trainer:
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.amp)
         self.ckpt = Path(cfg.checkpoint.dir) / "checkpoint.pt" if cfg.checkpoint.dir else None
         self.start, self.ema_updates, self.fresh = 0, 0, []
+        self.start_lr = 0.0  # where warmup starts: 0, or the parent's last rate
+        self.carried_opt: dict[str, dict] = {}  # a parent's AdamW state, by name
         # What was logged so far (this run), and the runs it was warm-started from.
         self.history: list[dict] = []
         self.lineage: list[dict] = []
@@ -431,6 +468,7 @@ class Trainer:
             lr=cfg.optim.lr, weight_decay=cfg.optim.weight_decay, fused=self.device == "cuda")
         if state is not None:
             self.opt.load_state_dict(state["opt"])
+        self._carry_optimizer()
 
         # The game's clips (data.dataset / data.stream: Hydra targets, set per game in
         # configs/game). Clips have one more frame than actions. Offsetting the data seed
@@ -476,6 +514,7 @@ class Trainer:
         # Which parameters started from scratch is a property of the run, not of this
         # invocation, so it rides in the checkpoint and survives every resume.
         self.fresh = state.get("fresh_params", [])
+        self.start_lr = state.get("start_lr", 0.0)
         self.history = [h for h in state.get("history", []) if h["step"] <= self.start]
         self.lineage = history.ancestors(state)
         # Checkpoints from before the EMA warmup have no "ema_updates", and their EMA
@@ -491,14 +530,64 @@ class Trainer:
         return state
 
     def _warm_start(self) -> None:
-        """Start from another run's weights (`checkpoint.init_from`), if asked."""
-        source = self.cfg.checkpoint.init_from
-        if source:
-            self.fresh = seed_from_checkpoint(self.model, self.ema, Path(source))
-            self.lineage = history.lineage_of(Path(source))
-            kept = f"; left at their fresh init: {', '.join(self.fresh)}" if self.fresh else ""
-            print(f"starting from the weights in {source} at step 0 "
-                  f"(new optimizer, new EMA){kept}", flush=True)
+        """Start from another run's checkpoint (`checkpoint.init_from`), if asked. With
+        `checkpoint.carry` "all" (the default) it is a continuation: weights, EMA and
+        -- once the optimizer exists -- AdamW's state for every tensor whose name and
+        shape match, and the learning rate picks up from the parent's last rate (a
+        cooled parent continues from before its cooldown). "weights" copies the
+        weights only, for a change of task. Tensors the parent doesn't have start
+        fresh, at `optim.fresh_param_lr_mult` times the rate."""
+        c = self.cfg.checkpoint
+        if not c.init_from:
+            return
+        if c.carry not in ("all", "weights"):
+            raise ValueError(f"checkpoint.carry must be 'all' or 'weights', got {c.carry!r}")
+        path = Path(c.init_from)
+        state = torch.load(path, map_location="cpu", weights_only=False)
+        plan = saved_plan(state["config"])
+        before = path.parent / BEFORE_COOLDOWN
+        if (c.carry == "all" and c.from_before_cooldown and plan.optim.lr_decay == "wsd"
+                and state["step"] > cooldown_start(plan) and before.exists()):
+            print(f"{path} had cooled down (step {state['step']}); continuing from "
+                  f"{before.name} instead", flush=True)
+            path, state = before, torch.load(before, map_location="cpu", weights_only=False)
+        self.fresh = seed_from_checkpoint(self.model, self.ema, path, state)
+        self.lineage = history.lineage_of(path)
+        kept = f"; fresh: {', '.join(self.fresh)}" if self.fresh else ""
+        if c.carry == "weights":
+            print(f"starting from the weights in {path} (new optimizer, new EMA){kept}",
+                  flush=True)
+            return
+        self.ema_updates = carry_ema(self.ema, self.model, state)
+        self.carried_opt = optimizer_state_by_name(state)
+        if state.get("scaler") and self.amp:
+            self.scaler.load_state_dict(state["scaler"])
+        self.start_lr = lr_at(max(state["step"] - 1, 0), plan, state.get("start_lr", 0.0))
+        print(f"continuing from {path} (its step {state['step']}): weights, EMA "
+              f"({self.ema_updates} updates); learning rate {self.start_lr:.2e} -> "
+              f"{self.cfg.optim.lr:.2e} over {self.cfg.optim.warmup_steps} steps{kept}",
+              flush=True)
+
+    def _carry_optimizer(self) -> None:
+        """Put a parent's AdamW moments on every parameter that has a match."""
+        if not self.carried_opt:
+            return
+        on_device = self.device == "cuda"  # fused AdamW keeps its step counts there
+        carried = 0
+        for name, p in self.model.named_parameters():
+            st = self.carried_opt.get(name)
+            if st is None or tuple(st["exp_avg"].shape) != tuple(p.shape):
+                continue
+            self.opt.state[p] = {
+                "step": torch.tensor(float(st["step"]), dtype=torch.float32,
+                                     device=p.device if on_device else "cpu"),
+                "exp_avg": st["exp_avg"].to(p.device, p.dtype),
+                "exp_avg_sq": st["exp_avg_sq"].to(p.device, p.dtype),
+            }
+            carried += 1
+        total = len(list(self.model.parameters()))
+        print(f"optimizer state carried for {carried} of {total} tensors", flush=True)
+        self.carried_opt = {}
 
     # --- the loop -------------------------------------------------------------------
 
@@ -534,7 +623,7 @@ class Trainer:
         frames = to_device(batch["frames"])
         actions = to_device(batch["actions"]) if cfg.model.actions else None
         for group in self.opt.param_groups:
-            group["lr"] = lr_at(step, cfg) * group.get("lr_mult", 1.0)
+            group["lr"] = lr_at(step, cfg, self.start_lr) * group.get("lr_mult", 1.0)
         self.opt.zero_grad(set_to_none=True)
         with torch.autocast("cuda", dtype=torch.float16, enabled=self.amp):
             loss = flow_matching_loss(self.step_model, frames, actions, cfg.loss.schedule,
@@ -569,7 +658,7 @@ class Trainer:
         # nvidia-smi's "GPU busy" only says a kernel was resident.
         metrics["tflops"] = metrics["clips_per_sec"] * self.cfg.model.flops_per_clip() / 1e12
         # The base rate: in a warm start the fresh parameters' group runs at a multiple.
-        metrics["lr"] = lr_at(step, self.cfg)
+        metrics["lr"] = lr_at(step, self.cfg, self.start_lr)
         metrics |= gpu_stats(self.device) | val
         entry = {"step": done, "time": time.time(), **metrics}
         self.history.append(entry)
@@ -621,7 +710,7 @@ class Trainer:
                 and not self.weights_finite():
             self.stop(done, "the weights are no longer finite")  # never saved over a good one
         args = (done, self.model, self.ema, self.opt, self.scaler, cfg, self.ema_updates,
-                self.fresh, self.history, self.lineage)
+                self.fresh, self.history, self.lineage, self.start_lr)
         if self._due(cfg.checkpoint.every, done):
             save_checkpoint(self.ckpt, *args)
             archive_checkpoint(self.ckpt, done, cfg.checkpoint.keep)

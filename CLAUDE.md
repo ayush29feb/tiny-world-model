@@ -1229,6 +1229,21 @@ pixels on: real clips are ~5%, and ~50% means the samples are still noise. fp16 
 every `checkpoint.every` steps (write, then rename) and resumes automatically; the data
 seed is offset by the resume step so resumed runs don't replay the same clips.
 
+**A warm start continues; it doesn't shake (`checkpoint.carry`, default "all").** Started
+from another run's checkpoint (`checkpoint.init_from`), a run carries the parent's AdamW
+state (moments, matched by tensor name and shape; `optimizer_state_by_name` reads them
+back through `group_order`, the same order the optimizer saved them in), its EMA and
+update count, and its GradScaler; the learning rate starts at the parent's last rate and
+ramps to the new peak over `optim.warmup_steps` (`lr_at(step, cfg, start)`; the start is
+saved as `start_lr` and survives resumes). A parent that had started cooling down is
+continued from its `checkpoint_before_cooldown.pt` (`from_before_cooldown`). Tensors
+the parent lacks start fresh. `carry="weights"` is the old way -- weights only, fresh
+optimizer and EMA, warmup from 0 -- for a change of task (bidirectional to causal,
+adding keys). Measured on a toy (parent 1,500 steps): carried, validation went on
+0.644 -> 0.644 -> 0.643; weights-only bumped 0.652 -> 0.676. After a 60-step parent the
+carried child was *slower*: young moments still hold early, large gradients, so steps
+come out small -- carry from parents trained well past AdamW's ~1,000-step memory.
+
 **A diverged run stops itself (`optim.nan_patience`, default 3).** When the weights stop
 being finite, or the logged loss is NaN/inf in 3 log lines in a row, the trainer raises
 `Diverged` and ends the run -- before training on (and billing) dead weights or saving

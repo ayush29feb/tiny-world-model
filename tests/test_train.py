@@ -497,20 +497,54 @@ def test_checkpoints_from_before_conditioning_count_as_unconditional(tmp_path):
 def test_a_run_can_start_from_another_runs_weights(tmp_path):
     """The point of init_from: a conditioned model inherits an unconditional one, so
     the only thing left to learn is what the actions mean."""
-    source, target = tmp_path / "source", tmp_path / "target"
-    train(tiny_config(checkpoint_dir=str(source)), monitor=Recorder())
-    before = torch.load(source / "checkpoint.pt", weights_only=False)["model"]
+    source = tmp_path / "source"
+    train(tiny_config(checkpoint_dir=str(source), lr_decay="constant"), monitor=Recorder())
+    parent = torch.load(source / "checkpoint.pt", weights_only=False)
 
     # steps=0 so nothing is trained and the weights can be compared as they were loaded.
-    cfg = tiny_config(
-        model=TINY_ACTIONS, steps=0, checkpoint_dir=str(target),
-        init_from=str(source / "checkpoint.pt"),
-    )
-    seeded = train(cfg, monitor=Recorder()).state_dict()
+    for carry, want in (("all", parent["ema"]), ("weights", parent["model"])):
+        target = tmp_path / carry
+        cfg = tiny_config(model=TINY_ACTIONS, steps=0, checkpoint_dir=str(target),
+                          init_from=str(source / "checkpoint.pt"), carry=carry)
+        ema = train(cfg, monitor=Recorder()).state_dict()  # train() returns the EMA
+        assert torch.equal(ema["embed.weight"], want["embed.weight"]), carry
+        assert "action_embed.weight" in ema, "the new tensor keeps its fresh init"
+        assert not (target / "checkpoint.pt").exists(), "seeding alone is not a resume point"
 
-    assert torch.equal(seeded["embed.weight"], before["embed.weight"])
-    assert "action_embed.weight" in seeded, "the new tensor keeps its fresh init"
-    assert not (target / "checkpoint.pt").exists(), "seeding alone is not a resume point"
+
+def test_a_continued_run_carries_the_optimizer_and_the_learning_rate(tmp_path):
+    """carry='all': AdamW's moments come with the weights (by name), and the learning
+    rate starts at the parent's last rate instead of warming up from 0."""
+    import tiny_world_model.train as tr
+
+    source = tmp_path / "source"
+    train(tiny_config(checkpoint_dir=str(source), lr_decay="constant", lr=4e-4, steps=4),
+          monitor=Recorder())
+    parent = torch.load(source / "checkpoint.pt", weights_only=False)
+    cfg = tiny_config(steps=4, lr=1e-3, warmup_steps=4, lr_decay="constant", log_every=1,
+                      checkpoint_dir=str(tmp_path / "child"),
+                      init_from=str(source / "checkpoint.pt"))
+    t = tr.Trainer(cfg, monitor=Recorder())
+    by_name = tr.optimizer_state_by_name(parent)
+    for name, p in t.model.named_parameters():
+        torch.testing.assert_close(t.opt.state[p]["exp_avg"], by_name[name]["exp_avg"])
+    assert t.ema_updates == parent["ema_updates"]
+    assert t.start_lr == pytest.approx(4e-4)
+    lrs = [tr.lr_at(s, cfg, t.start_lr) for s in range(4)]
+    assert lrs == pytest.approx([5.5e-4, 7e-4, 8.5e-4, 1e-3])  # 4e-4 -> 1e-3, not 0 -> 1e-3
+
+
+def test_a_cooled_parent_is_continued_from_before_its_cooldown(tmp_path, capsys):
+    source = tmp_path / "source"
+    train(tiny_config(checkpoint_dir=str(source), steps=10, lr_decay="wsd", warmup_steps=1,
+                      checkpoint_every=100), monitor=Recorder())  # cooldown from step 8
+    import tiny_world_model.train as tr
+
+    t = tr.Trainer(tiny_config(steps=2, checkpoint_dir=str(tmp_path / "child"),
+                               init_from=str(source / "checkpoint.pt")), monitor=Recorder())
+    assert "continuing from checkpoint_before_cooldown.pt" in capsys.readouterr().out
+    assert t.start_lr == pytest.approx(1e-3)  # the flat rate, not the cooled one
+    assert t.lineage[-1]["end"] == 8
 
 
 def test_seeding_refuses_a_checkpoint_this_model_has_no_place_for(tmp_path):
@@ -641,6 +675,7 @@ def test_the_logged_lr_is_the_base_rate_even_with_fresh_parameters(tmp_path):
     cfg = tiny_config(
         model=TINY_ACTIONS, steps=4, lr=1e-3, warmup_steps=100,
         init_from=str(source / "checkpoint.pt"), fresh_param_lr_mult=10.0,
+        carry="weights",  # warmup from 0; a carried start ramps from the parent's rate
     )
     train(cfg, monitor=rec)
 

@@ -126,9 +126,19 @@ class CheckpointConfig:
     # Numbered copies kept beside checkpoint.pt, newest first: a loss spike is only
     # recoverable if a checkpoint from before it survives.
     keep: int = 5
-    # Start from another run's weights (not a resume: new step count, optimizer, EMA).
-    # Ignored once `dir` holds a checkpoint of this run's own.
+    # Start from another run's checkpoint (its step count restarts at 0). Ignored once
+    # `dir` holds a checkpoint of this run's own.
     init_from: str | None = None
+    # What the new run carries over from init_from. "all": the weights, the optimizer's
+    # state (AdamW's moments) and the EMA for every tensor whose name and shape match,
+    # and the learning rate continues from the parent's last one instead of warming up
+    # from 0 -- a continuation, not a shake. "weights": the weights only, a fresh
+    # optimizer, EMA and warmup from 0 -- for when the task itself changes.
+    carry: str = "all"
+    # Continue from the parent's checkpoint_before_cooldown.pt when the parent had
+    # already started cooling down: cooled weights restarted at a full rate lose what
+    # the cooldown bought and bounce out of it (the run-to-run "shakes").
+    from_before_cooldown: bool = True
     reset_ema: bool = False  # on resume, restart the EMA from the trained weights
 
 
@@ -180,7 +190,8 @@ FLAT = {
                                 "rollout_prompt", "rollout_steps")},
     "checkpoint_dir": ("checkpoint", "dir"), "checkpoint_every": ("checkpoint", "every"),
     "keep_checkpoints": ("checkpoint", "keep"), "init_from": ("checkpoint", "init_from"),
-    "reset_ema": ("checkpoint", "reset_ema"),
+    "reset_ema": ("checkpoint", "reset_ema"), "carry": ("checkpoint", "carry"),
+    "from_before_cooldown": ("checkpoint", "from_before_cooldown"),
 }
 
 

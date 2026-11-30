@@ -44,10 +44,14 @@ def test_a_warm_start_keeps_the_parents_curves_and_theirs(tmp_path):
     each with the step the next one started from."""
     a, b, c = tmp_path / "a", tmp_path / "b", tmp_path / "c"
     train(tiny_config(checkpoint_dir=str(a)), monitor=Recorder())
+    # from_before_cooldown off: these parents cool down at the end, and this is about
+    # the lineage's bookkeeping, not where a continuation starts.
     train(tiny_config(model=TINY_ACTIONS, steps=4, checkpoint_dir=str(b),
-                      init_from=str(a / "checkpoint.pt")), monitor=Recorder())
+                      init_from=str(a / "checkpoint.pt"), from_before_cooldown=False),
+          monitor=Recorder())
     train(tiny_config(model=TINY_ACTIONS, steps=2, checkpoint_dir=str(c),
-                      init_from=str(b / "checkpoint.pt")), monitor=Recorder())
+                      init_from=str(b / "checkpoint.pt"), from_before_cooldown=False),
+          monitor=Recorder())
 
     state = load(c / "checkpoint.pt")
     assert [(s["run"], s["end"]) for s in state["lineage"]] == [("a", 6), ("b", 4)]
@@ -142,7 +146,8 @@ def test_tensorboard_shows_the_lineage_on_one_step_axis(tmp_path):
     a, b = tmp_path / "a", tmp_path / "b"
     train(tiny_config(checkpoint_dir=str(a)), monitor=Recorder())
     cfg = dict(model=TINY_ACTIONS, lr_decay="constant", checkpoint_dir=str(b),
-               init_from=str(a / "checkpoint.pt"), checkpoint_every=2)
+               init_from=str(a / "checkpoint.pt"), checkpoint_every=2,
+               from_before_cooldown=False)
     train(tiny_config(steps=4, **cfg), monitor=Recorder())
 
     assert sorted(p.name for p in (b / "tb").iterdir()) == ["0-a", "1-b"]
