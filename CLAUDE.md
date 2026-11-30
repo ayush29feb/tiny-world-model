@@ -72,7 +72,7 @@ games/
   bench.py         shared core of the mechanics benchmarks: scenarios, plan vs control
 tiny_world_model/  the model (all torch)
   tokenizer.py     patchify / unpatchify clips into 2x8x8 tubelet tokens (lossless)
-  dit.py           DiT: the diffusion transformer, DiTConfig
+  dit.py           DiT: the diffusion transformer, DiTConfig, per-button action vectors
   flow.py          flow-matching loss, Euler samplers, rollout, Stream (KV cache)
   train.py         training loop: TrainConfig, train(), checkpoints, EMA
   render.py        clips -> animated GIF grid
@@ -734,6 +734,17 @@ because at 1,536 tokens most compute is attention between tokens: width 256 cost
 about 2.7× more per layer, not 4×. To cut compute, reduce tokens (factorized
 space/time attention, fewer frames) before reducing width. A 128 vs 256 comparison
 has not been run yet.
+
+**How actions become vectors (`DiTConfig.buttons`):** `""` (every checkpoint before
+this): one learned row per action id, so each key combination is learned on its own
+(the run-and-gun's "jump" six separate times, J JS LJ LJS RJ RJS). A layout name
+(`"gunner"`, `"controller"`, `"explore"`, `"dino"`; `dit.BUTTON_LAYOUTS`) reads each id
+as the buttons it holds down and adds one learned vector per button, plus a `known`
+vector every real action gets (so "nothing pressed" differs from the null action),
+`ButtonEmbedding`. Callers still pass ids 0..actions (actions = null), so training,
+`Stream` and the ONNX export are unchanged. `tests/test_buttons.py` checks each layout
+against its game's encoding. `modal_app --buttons gunner`. Warm-starting a key-free
+model (`init_from`) makes the button vectors fresh parameters (10x lr, no decay).
 
 ### Block-causal attention (`DiTConfig.causal`)
 

@@ -84,6 +84,15 @@ class DiTConfig:
     # classifier-free guidance has an unconditional branch to steer away from.
     actions: int = 0
 
+    # How an action becomes a vector. "" (every checkpoint before this one): one learned
+    # row per action, so each key combination is learned on its own -- in the
+    # run-and-gun, "jump" six separate times (J, JS, LJ, LJS, RJ, RJS), each from its
+    # own slice of the data. A layout name ("gunner", "controller", "explore", "dino";
+    # see BUTTON_LAYOUTS) reads each action as the buttons it holds down and adds one
+    # learned vector per button, plus one shared by every real action, so "right and
+    # jump" is right + jump and every frame with jump down trains the same vector.
+    buttons: str = ""
+
     # What the output layer predicts. "velocity" (data - noise) is what every model
     # before the explorer used. "data" predicts the clean tokens and turns them into
     # velocity outside the network, v = (x_hat - x_t) / (1 - t): needed whenever a
@@ -432,6 +441,59 @@ def to_velocity(data: torch.Tensor, xt: torch.Tensor, t: torch.Tensor) -> torch.
     return (data - xt) / (1 - t).clamp_min(MIN_NOISE).to(xt.dtype)
 
 
+
+# Each layout: its buttons, and for each action id the buttons it holds down. The ids
+# are the games' own encodings (games/gunner/game.py action(), games/controller.py,
+# the explorer's and dino's Action enums); tests/test_dit.py checks them against those.
+BUTTON_LAYOUTS: dict[str, tuple[tuple[str, ...], tuple[tuple[str, ...], ...]]] = {
+    # move * 4 + jump * 2 + fire, move 0 none / 1 left / 2 right
+    "gunner": (("left", "right", "jump", "fire"), tuple(
+        tuple(n for n, on in (("left", a // 4 == 1), ("right", a // 4 == 2),
+                              ("jump", (a // 2) % 2), ("fire", a % 2)) if on)
+        for a in range(12))),
+    # d-pad * 4 + A * 2 + B, d-pad 0 none / 1 up / 2 down / 3 left / 4 right
+    "controller": (("up", "down", "left", "right", "A", "B"), tuple(
+        tuple(n for n, on in (("up", a // 4 == 1), ("down", a // 4 == 2),
+                              ("left", a // 4 == 3), ("right", a // 4 == 4),
+                              ("A", (a // 2) % 2), ("B", a % 2)) if on)
+        for a in range(20))),
+    "explore": (("up", "down", "left", "right"),
+                ((), ("up",), ("down",), ("left",), ("right",))),
+    "dino": (("jump", "duck"), ((), ("jump",), ("duck",))),
+}
+
+
+class ButtonEmbedding(nn.Module):
+    """Action ids -> vectors, one learned vector per button, summed.
+
+    A row per button, then `known` (added to every real action, so pressing nothing
+    still says "the keys are known: none") and `null` (frame 0, and sequences dropped
+    for classifier-free guidance). Called like the nn.Embedding it replaces, with ids
+    0..actions (actions = null), so every caller -- training, `Stream`, the ONNX
+    export -- is unchanged. The ids -> buttons table is a buffer rebuilt from the
+    layout name, not saved."""
+
+    def __init__(self, layout: str, actions: int, dim: int) -> None:
+        super().__init__()
+        if layout not in BUTTON_LAYOUTS:
+            raise ValueError(f"unknown button layout {layout!r}; one of {sorted(BUTTON_LAYOUTS)}")
+        names, held = BUTTON_LAYOUTS[layout]
+        if len(held) != actions:
+            raise ValueError(f"layout {layout!r} has {len(held)} actions, the model {actions}")
+        known, null = len(names), len(names) + 1
+        table = torch.zeros(actions + 1, len(names) + 2)
+        for a, pressed in enumerate(held):
+            table[a, known] = 1
+            for n in pressed:
+                table[a, names.index(n)] = 1
+        table[actions, null] = 1
+        self.register_buffer("table", table, persistent=False)
+        self.weight = nn.Parameter(torch.empty(len(names) + 2, dim))
+        nn.init.normal_(self.weight, std=0.02)
+
+    def forward(self, ids: torch.Tensor) -> torch.Tensor:
+        return self.table[ids] @ self.weight
+
 class DiT(nn.Module):
     def __init__(self, config: DiTConfig = DiTConfig()) -> None:
         super().__init__()
@@ -476,7 +538,9 @@ class DiT(nn.Module):
             # like the RoPE tables, so it never has to match a checkpoint.
             self.register_buffer("causal_mask", block_causal_mask(c.grid), persistent=False)
         self.time = TimeEmbedding(c.dim)
-        if c.actions:
+        if c.actions and c.buttons:
+            self.action_embed = ButtonEmbedding(c.buttons, c.actions, c.dim)
+        elif c.actions:
             self.action_embed = nn.Embedding(c.actions + 1, c.dim)  # + 1 for the null
 
         self.blocks = nn.ModuleList(
@@ -497,7 +561,7 @@ class DiT(nn.Module):
             if isinstance(m, nn.Linear):
                 nn.init.xavier_uniform_(m.weight)
                 nn.init.zeros_(m.bias)
-            elif isinstance(m, nn.Embedding):
+            elif isinstance(m, nn.Embedding | ButtonEmbedding):
                 # Small, like the learned positions: these are added to the tokens.
                 nn.init.normal_(m.weight, std=0.02)
         # adaLN-Zero: every block starts as the identity and the output starts at

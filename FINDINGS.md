@@ -742,4 +742,15 @@ commit(s).
   before was producing them on cue: from a past it can't see the whole of (causal),
   in worlds with hidden physics (random looks), for keys that mostly did nothing (the
   old rule). Next, stage 2: warm-start a causal, 12-key model from these weights.
+- **Keys as buttons, not combinations (`DiTConfig.buttons`).** The model's action input
+  was one learned vector per key combination: the run-and-gun's 12 (3 moves x jump x
+  fire), the controller's 20. So "jump" was six unrelated vectors (J, JS, LJ, LJS, RJ,
+  RJS), each trained only on its own slice of the data, and nothing learned from RJ
+  helped LJ. Entry 36's embedding gaps fit: at 4k the 512 model held "right" 1.85 from
+  "nothing" but "jump" 0.60. Now a layout ("gunner": left, right, jump, fire) turns
+  each id into the buttons it holds and sums one vector per button plus a shared
+  `known` vector (nothing pressed is not the null action); right + jump + fire is
+  exactly right + jump + fire (tested). It generalises: any game with a controller is
+  buttons, and a combination never seen is still the sum of ones that were. Old
+  checkpoints keep the per-id table (`buttons=""`).
 

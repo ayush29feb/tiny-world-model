@@ -59,6 +59,7 @@ def build_overrides(
     attention: str = "full",  # or "factorized"; see DiTConfig
     causal: bool = False,  # block-causal in time, for a model that can be rolled forward
     actions: int = 0,  # 0 = unconditional; 3 conditions on the dino game's actions
+    buttons: str = "",  # "" one vector per action; a layout ("gunner") one per button
     action_dropout: float = 0.1,
     guidance: float = 1.0,
     context_prob: float = 0.0,  # share of clips trained as a rollout step; see TrainConfig
@@ -92,6 +93,7 @@ def build_overrides(
             "attention": attention,
             "causal": causal,
             "actions": actions,
+            "buttons": buttons,
         },
     }
     overrides["game"] = game
@@ -203,6 +205,9 @@ def main(
     # Condition on the keys pressed. 0 trains the unconditional model; for the dino
     # game pass 3, which is len(games.dino.Action) -- NOOP, JUMP and DUCK.
     actions: int = 0,
+    # How an action becomes a vector: "" one learned vector per key combination; a
+    # layout ("gunner", "controller", "explore", "dino") one per button, added up.
+    buttons: str = "",
     action_dropout: float = 0.1,  # share of clips trained with no actions, for guidance
     guidance: float = 1.0,  # classifier-free guidance for the sample GIFs; 1 = off
     # Share of clips trained with a clean prefix, so the model can be rolled forward
@@ -237,6 +242,7 @@ def main(
         attention=attention,
         causal=causal,
         actions=actions,
+        buttons=buttons,
         action_dropout=action_dropout,
         guidance=guidance,
         context_prob=context_prob,
