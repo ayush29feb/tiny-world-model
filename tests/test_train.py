@@ -694,3 +694,46 @@ def test_samples_are_described_for_either_kind_of_frame():
 
     assert "pixels on" in describe_samples(torch.zeros(1, 2, 4, 4, dtype=torch.bool))
     assert "colours" in describe_samples(torch.full((1, 2, 4, 4), 7, dtype=torch.uint8))
+
+
+def test_a_run_that_diverges_stops_and_keeps_its_last_good_checkpoint(tmp_path, monkeypatch):
+    """A NaN loss makes NaN weights; the run stops instead of training on, and the
+    checkpoint on disk is still the last finite one."""
+    import tiny_world_model.train as tr
+
+    real = tr.flow_matching_loss
+    calls = {"n": 0}
+
+    def poisoned(*args, **kwargs):
+        calls["n"] += 1
+        loss = real(*args, **kwargs)
+        return loss * float("nan") if calls["n"] > 4 else loss
+
+    monkeypatch.setattr(tr, "flow_matching_loss", poisoned)
+    rec = Recorder()
+    with pytest.raises(tr.Diverged, match="step 5"):
+        train(tiny_config(steps=10, log_every=1, checkpoint_dir=str(tmp_path),
+                          checkpoint_every=2), monitor=rec)
+    state = torch.load(tmp_path / "checkpoint.pt", weights_only=False)
+    assert state["step"] == 4
+    assert all(torch.isfinite(v).all() for v in state["model"].values())
+
+
+def test_a_loss_that_is_not_finite_now_and_then_is_tolerated():
+    """fp16 overflow makes the odd NaN window, which the GradScaler skips: only
+    `nan_patience` in a row, or non-finite weights, stop a run."""
+    import tiny_world_model.train as tr
+
+    t = tr.Trainer.__new__(tr.Trainer)
+    t.cfg, t.bad_logs, t.ckpt = tiny_config(), 0, None
+    t.weights_finite = lambda: True
+    t._to_board = lambda f: None
+    nan = float("nan")
+    for step, loss in enumerate([0.1, nan, nan, 0.1, nan, nan, 0.1]):  # never 3 in a row
+        t.check(step, loss)
+    with pytest.raises(tr.Diverged, match="3 log lines"):
+        for step, loss in enumerate([nan, nan, nan], start=10):
+            t.check(step, loss)
+    t.bad_logs, t.weights_finite = 0, lambda: False
+    with pytest.raises(tr.Diverged, match="weights"):
+        t.check(20, nan)  # dead weights stop at once

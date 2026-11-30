@@ -1219,6 +1219,14 @@ pixels on: real clips are ~5%, and ~50% means the samples are still noise. fp16 
 every `checkpoint.every` steps (write, then rename) and resumes automatically; the data
 seed is offset by the resume step so resumed runs don't replay the same clips.
 
+**A diverged run stops itself (`optim.nan_patience`, default 3).** When the weights stop
+being finite, or the logged loss is NaN/inf in 3 log lines in a row, the trainer raises
+`Diverged` and ends the run -- before training on (and billing) dead weights or saving
+them over a good checkpoint; it prints the last good checkpoint's step. A lone NaN log
+line is fp16 overflow the GradScaler skipped, and passes. The weights are read (one norm
+per tensor) only after a bad loss line and before each checkpoint save. The 3e-3 styles
+run went NaN at step 1,400 and trained on to 5,000; this would have stopped it by 2,100.
+
 **Keeping the GPU busy.** The loop is written so the CPU never waits for the GPU
 between steps: the running loss stays on the device and is read only at log time;
 fused AdamW checks fp16 overflow on the GPU (otherwise `GradScaler.step` reads it back

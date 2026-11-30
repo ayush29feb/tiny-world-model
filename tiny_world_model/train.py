@@ -350,6 +350,10 @@ def param_groups(model: DiT, fresh: list[str], mult: float) -> list[dict]:
     ]
 
 
+class Diverged(RuntimeError):
+    """Training stopped because the loss or the weights stopped being finite numbers."""
+
+
 class _Window:
     """The loss, gradient norm and throughput since the last log. The running sums
     stay on the device and are read only at log time, so the CPU never waits for the
@@ -454,6 +458,7 @@ class Trainer:
         # the wrapper's "_orig_mod." prefix and load either way.
         self.step_model = torch.compile(self.model) if cfg.compile else self.model
         self.window = _Window(self.device)
+        self.bad_logs = 0  # log lines in a row whose loss was not finite
         self.open_board()
 
     # --- starting point -------------------------------------------------------------
@@ -570,6 +575,35 @@ class Trainer:
         self.history.append(entry)
         self._to_board(lambda b: history.add(b, entry, self.board_offset))
         self.monitor.on_log(done, metrics)
+        self.check(done, metrics["loss"])
+
+    def check(self, done: int, loss: float) -> None:
+        """Stop a diverged run: weights no longer finite, or `optim.nan_patience` log
+        lines in a row with a loss that isn't. A lone NaN window is fp16 overflow the
+        GradScaler skipped, and passes. The weights are read only after a bad loss."""
+        self.bad_logs = 0 if math.isfinite(loss) else self.bad_logs + 1
+        if not self.bad_logs:
+            return
+        if not self.weights_finite():
+            self.stop(done, "the weights are no longer finite")
+        patience = self.cfg.optim.nan_patience
+        if patience and self.bad_logs >= patience:
+            self.stop(done, f"the loss was not finite in {self.bad_logs} log lines in a row")
+
+    def weights_finite(self) -> bool:
+        """Whether every weight is a finite number: one norm per tensor, one GPU read."""
+        norms = torch._foreach_norm([p.detach() for p in self.model.parameters()])
+        return bool(torch.isfinite(torch.stack(norms)).all())
+
+    def stop(self, done: int, why: str) -> None:
+        """End a run that has diverged, before it trains (and bills) on to the end or
+        overwrites a good checkpoint with dead weights."""
+        last = (torch.load(self.ckpt, map_location="cpu", weights_only=False, mmap=True)["step"]
+                if self.ckpt is not None and self.ckpt.exists() else None)
+        kept = f"; the last good checkpoint is step {last}" if last is not None else ""
+        print(f"step {done:6d}  stopping: {why}{kept}", flush=True)
+        self._to_board(lambda b: b.close())
+        raise Diverged(f"diverged at step {done}: {why}")
 
     def sample(self, done: int) -> None:
         with self.window.pause():
@@ -583,6 +617,9 @@ class Trainer:
         if self.ckpt is None:
             return
         cfg = self.cfg
+        if (self._due(cfg.checkpoint.every, done) or done == cooldown_start(cfg)) \
+                and not self.weights_finite():
+            self.stop(done, "the weights are no longer finite")  # never saved over a good one
         args = (done, self.model, self.ema, self.opt, self.scaler, cfg, self.ema_updates,
                 self.fresh, self.history, self.lineage)
         if self._due(cfg.checkpoint.every, done):

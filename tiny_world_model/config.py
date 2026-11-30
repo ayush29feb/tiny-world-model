@@ -91,6 +91,11 @@ class OptimConfig:
     # Parameters `checkpoint.init_from` did not fill train at this many times the rate,
     # with no weight decay: at 1x a fresh action embedding shrank and stalled.
     fresh_param_lr_mult: float = 10.0
+    # Stop the run when the logged loss is NaN or infinite this many log lines in a row
+    # (fp16 overflows make the odd one, which the GradScaler skips), or at once when the
+    # weights themselves are no longer finite. 0 never stops. A run that went NaN at a
+    # rate too high kept training -- and billing -- for 2,900 steps on dead weights.
+    nan_patience: int = 3
 
 
 @dataclass
