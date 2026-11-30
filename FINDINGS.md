@@ -753,4 +753,19 @@ commit(s).
   exactly right + jump + fire (tested). It generalises: any game with a controller is
   buttons, and a combination never seen is still the sum of ones that were. Old
   checkpoints keep the per-id table (`buttons=""`).
+- **A tubelet's two actions are added, so their order was lost.** The model turns frame
+  f's action into a vector and sums the two of a 2-frame tubelet; "fire, nothing" and
+  "nothing, fire" are the same input though the shot appears a frame apart, so the
+  best guess is half a shot in each frame -- for a 3-pixel bullet, a blend that rounds
+  away. True of every causal model so far. The simple fix, in the data: **keys change
+  once per tubelet** (`clip_stream(key_frames=2)`; actions[0] alone, then pairs
+  (actions[2k-1], actions[2k]) equal), so a press always lands on a tubelet's first
+  frame. Random-key clips draw their taps per tubelet; the bot is asked once per
+  tubelet and times its taps in game frames. Recording now clears the buttons held from
+  the unrecorded lead-in (before, 0.2-0.7% of clips began with a press the game
+  silently ignored). The benchmark's prompts and plans follow the same cadence ("rapid
+  fire" is B for one tubelet, nothing for the next). Checked: replaying each clip's keys
+  on a copy of its game gives its frames exactly, bot and random clips alike (400/400,
+  tested). Per clip now: random keys 1.39 jump presses (0.58 jumps), 3.69 fire presses
+  (2.59 shots), a shot in 88% of clips; bot 0.48 jumps, 0.87 shots.
 

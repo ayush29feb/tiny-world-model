@@ -23,8 +23,10 @@ class Gunner:
         self.mean_stretch = mean_stretch  # frames before it reconsiders its direction
         self.direction = 1
         self.stretch = 0
-        self.since_shot = 99  # frames since it last pressed fire
-        self.tap_every = 6  # it taps fire, at most this often: a held button fires once
+        self.last_shot = -99  # game.tick when it last pressed fire
+        self.tap_every = 6  # frames: it taps fire at most this often (a held button
+        # fires once). Counted in game frames, so it means the same whether it is asked
+        # for a key every frame or once per tubelet.
 
     def act(self, game: GunnerGame) -> int:
         if self.rng.random() < self.noise:
@@ -50,8 +52,9 @@ class Gunner:
         shoot = shoot or any(
             game.turret_alive(col) and 0 < (tx - x) * d < 72 and abs(top - 6 - gun_y) < 7
             for col, tx, top in game.turrets_near())
-        shoot = shoot and self.since_shot >= self.tap_every
-        self.since_shot = 0 if shoot else self.since_shot + 1
+        shoot = shoot and game.tick - self.last_shot >= self.tap_every
+        if shoot:
+            self.last_shot = game.tick
 
         jump = False
         if game.on_ground:

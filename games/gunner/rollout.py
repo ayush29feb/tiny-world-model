@@ -16,9 +16,18 @@ How a clip is made:
    the way, a new one starts (kept 10% of the time).
 3. **32 frames recorded,** either:
    - **the Gunner playing** (its keys follow the screen), or
-   - **random keys** (share `random_keys`): one of the 12 key combinations held for
-     a geometric number of frames, ignoring the screen, on the clip's own game.
-     These are what teach a model what the keys do rather than what the bot does.
+   - **random keys** (share `random_keys`): the direction held, the buttons tapped,
+     ignoring the screen, played on the clip's own game, so the frames are what
+     those keys did. These teach a model what the keys do, not what the bot does.
+
+**Keys change once per tubelet** (`key_frames`, 2 = the model's patch_t). The model
+adds up the two actions of a tubelet's two frames, so "fire, nothing" and "nothing,
+fire" reach it as the same input though the shot appears a frame apart. Recorded
+keys therefore hold for whole tubelets: actions[0] alone (frame 0 has no action),
+then pairs (actions[2k - 1], actions[2k]) the same. A press then always lands on a
+tubelet's first frame, and its effect has one time it can happen. The buttons the
+game holds from the unrecorded lead-in are cleared when recording starts, so a
+first press is never silently a held one.
 """
 
 from __future__ import annotations
@@ -87,15 +96,27 @@ class Clip:
     map_seed: int
 
 
+def decides(t: int, key_frames: int) -> bool:
+    """Whether the key may change at action t: 0, then the first action of each
+    tubelet (t = 1, 3, 5, ... for key_frames 2)."""
+    return t == 0 or (t - 1) % key_frames == 0 or key_frames == 1
+
+
 def record(game: GunnerGame, player: Gunner, rng: np.random.Generator, clip_len: int,
-           random_share: float, mean_hold: float) -> Clip:
-    """The next `clip_len` frames of `game`, with random keys or `player`'s."""
+           random_share: float, mean_hold: float, key_frames: int = 2) -> Clip:
+    """The next `clip_len` frames of `game`, with random keys or `player`'s, each key
+    held for whole tubelets of `key_frames` frames (see the module docstring)."""
     start = (game.tick, game.lives, game.kills)
     random = bool(rng.random() < random_share)
-    keys = random_keys(rng, clip_len, mean_hold) if random else None
-    frames, actions = [game.render()], []
+    n = sum(decides(t, key_frames) for t in range(clip_len))
+    keys = (random_keys(rng, n, mean_hold / key_frames, 8.0 / key_frames, 24.0 / key_frames)
+            if random else None)
+    game.jump_held = game.shoot_held = False
+    frames, actions, d, key = [game.render()], [], 0, 0
     for t in range(clip_len):
-        key = int(keys[t]) if random else int(player.act(game))
+        if decides(t, key_frames):
+            key = int(keys[d]) if random else int(player.act(game))
+            d += 1
         frames.append(game.step(key))
         actions.append(key)
     return Clip(np.stack(frames), np.array(actions, np.int64), *start, random=random,
@@ -109,6 +130,7 @@ def clip_stream(
     random_keys: float = 0.5,
     mean_hold: float = 6.0,
     look: str = "random",
+    key_frames: int = 2,
 ) -> Iterator[Clip]:
     """Clips forever, deterministic from `seed`. See the module docstring. `look`
     "classic" keeps every level in the hand-made look and physics (one cast, one
@@ -123,4 +145,4 @@ def clip_stream(
         # frozen frames is not.
         if game.done and rng.random() > 0.1:
             continue
-        yield record(game, player, rng, clip_len, random_keys, mean_hold)
+        yield record(game, player, rng, clip_len, random_keys, mean_hold, key_frames)

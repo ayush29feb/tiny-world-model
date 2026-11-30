@@ -480,7 +480,12 @@ lives, then GAME OVER and the frame freezes. No model yet.
   game: the direction held ~6 frames, jump and fire tapped (1-2 frames, a press every
   ~24 and ~8 frames). Classic look, 1,500 clips: a fire press fires 80% (2.3 a clip), a
   jump press jumps 53% (the rest mid-air or dying), the hero is airborne 47% of alive
-  frames. `clip_stream(look="classic")` / `TrainConfig.look = "classic"` keeps every
+  frames. **Keys change once per 2-frame tubelet** (`clip_stream(key_frames=2)`):
+  actions[0] alone, then (actions[2k-1], actions[2k]) equal, because the model adds a
+  tubelet's two actions and so can't tell "fire, nothing" from "nothing, fire". A press
+  then always lands on a tubelet's first frame. Recording clears the buttons held from
+  the lead-in. Benchmark prompts and plans follow the same cadence. Replaying a clip's
+  keys on a copy of its game gives its frames exactly (tested). `clip_stream(look="classic")` / `TrainConfig.look = "classic"` keeps every
   level in the hand-made look and physics. A game over on the way in is kept 10% of the
   time. **~73 clips/s per core** with themes (mixed with the explorer ~103) -- use
   6+ DataLoader workers on an A100.

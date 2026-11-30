@@ -37,7 +37,7 @@ from games import controller as C
 from games.bench import PROMPT, Mechanic, Scenario, first, keys
 from games.gunner.bots import Gunner
 from games.gunner.game import GunnerConfig, GunnerGame, shows_game_over
-from games.gunner.rollout import random_hud, skip
+from games.gunner.rollout import decides, random_hud, skip
 from games.palette import TRANSPARENT
 
 SCREEN_X = GunnerConfig().screen_x  # the camera keeps the hero's left edge here
@@ -188,7 +188,9 @@ def _v_enemy(mp, ep, mc, ec):
 
 
 N24 = keys(("NONE", 24))
-TAPS = keys(*[("B", 1), ("NONE", 3)] * 6)  # buttons act on the press: tap, don't hold
+# Buttons act on the press, and keys change once per 2-frame tubelet (rollout.py):
+# B for one tubelet, nothing for the next. Plans start at an even frame, a tubelet's.
+TAPS = keys(*[("B", 2), ("NONE", 2)] * 6)
 MECHANICS = (
     Mechanic("run right", "hold right: the ground scrolls by as much as the engine's; "
              "control (nothing): it stays still", ((keys(("R", 24)), N24),),
@@ -427,9 +429,13 @@ class Timeline:
 
 
 def _prompt(game: GunnerGame, bot: Gunner) -> tuple[np.ndarray, list[int]] | None:
-    frames, ks = [game.render()], []
-    for _ in range(PROMPT - 1):
-        a = int(bot.act(game))
+    """8 frames of the bot, its keys changing once per tubelet as in the training clips
+    (rollout.decides), so the plan's first key starts a tubelet."""
+    frames, ks, a = [game.render()], [], 0
+    game.jump_held = game.shoot_held = False
+    for t in range(PROMPT - 1):
+        if decides(t, 2):
+            a = int(bot.act(game))
         frames.append(game.step(a))
         ks.append(C.from_gunner(a))
     if game.done or game.dying:

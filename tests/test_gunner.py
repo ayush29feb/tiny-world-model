@@ -278,3 +278,33 @@ def test_the_cast_stands_out_in_every_zone():
 def test_classic_keeps_the_hand_made_look():
     g = GunnerGame(seed=3, theme="classic")
     assert g.theme.name == "classic" and len(g.theme.looks) == 4
+
+
+def test_clip_keys_change_once_per_tubelet():
+    """actions[0] alone, then (actions[2k - 1], actions[2k]) equal: the two actions a
+    model adds up for one tubelet are always the same key."""
+    for clip in itertools.islice(clip_stream(5, clip_len=32, look="classic"), 40):
+        a = clip.actions
+        assert all(a[2 * k - 1] == a[2 * k] for k in range(1, 16))
+
+
+def test_replaying_a_clips_keys_gives_its_frames():
+    """The keys recorded are the keys played, for the bot and random keys alike."""
+    import games.gunner.rollout as R
+
+    checks, original = [], R.record
+
+    def record(game, *args, **kw):
+        twin = game.clone()
+        twin.jump_held = twin.shoot_held = False  # recording clears them too
+        clip = original(game, *args, **kw)
+        replay = np.stack([twin.render()] + [twin.step(int(a)) for a in clip.actions])
+        checks.append((clip.random, np.array_equal(replay, clip.frames)))
+        return clip
+
+    R.record = record
+    try:
+        list(itertools.islice(R.clip_stream(3, random_keys=0.5, look="classic"), 30))
+    finally:
+        R.record = original
+    assert all(ok for _, ok in checks) and {r for r, _ in checks} == {True, False}
