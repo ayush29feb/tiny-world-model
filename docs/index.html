@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>tiny-world-model</title>
-<meta name="description" content="Tiny pixel games, and diffusion models that learn to play them: a dino runner and a 16-colour world to explore, both playable in your browser.">
+<meta name="description" content="Tiny pixel games, and diffusion models that learn to play them: a dino runner, a 16-colour world to explore and a jungle run-and-gun, all playable in your browser.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Silkscreen&display=swap">
@@ -119,7 +119,7 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
 .wordmark .sprites { display: flex; align-items: flex-end; gap: 0.5rem; flex: none; }
 .wordmark canvas#explorer { width: 52px; height: 52px; }
 .games { display: grid; grid-template-columns: 1fr; gap: 1.25rem; }
-@media (min-width: 720px) { .games { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 720px) { .games { grid-template-columns: repeat(2, minmax(0, 1fr)); } .game.wide { grid-column: 1 / -1; } .game.wide .screen img { width: min(100%, 576px); } }
 .game { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 1rem; display: flex; flex-direction: column; gap: 0.8rem; min-width: 0; }
 .game h3 { font-size: 1.2rem; font-weight: 600; }
 .game p { color: var(--ink-2); font-size: 0.95rem; }
@@ -145,10 +145,11 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       </span>
       <h1>tiny-world-model</h1>
     </div>
-    <p class="tagline">Tiny pixel games, and diffusion models that learn to play them. There are nine games so far. Two have models you can play in your browser, a black-and-white dino runner and a 16-colour world to explore, with every frame generated on your own GPU as you press the keys.</p>
+    <p class="tagline">Tiny pixel games, and diffusion models that learn to play them. There are nine games so far. Three have models you can play in your browser, a black-and-white dino runner, a 16-colour world to explore and a run-and-gun in the jungle, with every frame generated on your own GPU as you press the keys.</p>
     <div class="links">
       <a class="primary" href="play/">Play dino</a>
       <a class="primary" href="explore/">Play the explorer</a>
+      <a class="primary" href="gunner/">Play the run-and-gun</a>
       <a href="games/">All games and benchmarks</a>
       <a href="#notes">Notes</a>
       <a href="code/">How the code works</a>
@@ -157,9 +158,9 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
   </header>
 
   <section id="now">
-    <span class="eyebrow">Where it stands · 29 Nov 2026</span>
-    <h2>Two games you can play inside a model</h2>
-    <p>Each model is a diffusion transformer of about 15M parameters with block-causal attention and a KV cache. Given 8 real frames and the key you hold, it makes the next two frames, then the next two, as fast as you play. No game engine runs while you play: the model is the game. Both models share one recipe and one browser player.</p>
+    <span class="eyebrow">Where it stands · 30 Nov 2026</span>
+    <h2>Three games you can play inside a model</h2>
+    <p>Each model is a diffusion transformer with block-causal attention and a KV cache: about 15M parameters for dino and the explorer, 58M for the run-and-gun. Given 8 real frames and the keys you press, it makes the next two frames, then the next two, as fast as you play. No game engine runs while you play: the model is the game. All three share one recipe and one browser player.</p>
     <div class="games">
       <article class="game">
         <h3>Dino</h3>
@@ -180,6 +181,16 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
           <div class="stat"><b>97%</b><span>of ground already shown is redrawn right</span></div>
         </div>
         <div class="links"><a class="primary" href="explore/">Play</a><a href="explore-notes/">Notes</a><a href="attention/">Attention maps</a></div>
+      </article>
+      <article class="game wide">
+        <h3>Run-and-gun, in the jungle</h3>
+        <div class="screen dark"><img src="gunner/img/hero.gif" width="288" height="192" alt="A generated run-and-gun: the hero runs right past soldiers and bunkers, jumps, fires, then turns and fires left."></div>
+        <p>A 64 × 96 side-scroller in 16 colours. Run, jump and fire through a night jungle of hills, water pits, soldiers and bunkers. This model trained on the jungle only. It runs both ways and jumps and fires on cue. What follows from your actions mostly isn't learned yet: walls rarely stop you, shots rarely kill, and it almost never draws a death.</p>
+        <div class="stats">
+          <div class="stat"><b>81/160</b><span>mechanics benchmark scenarios passed (key-blind: 32)</span></div>
+          <div class="stat"><b>16/16 · 15/16</b><span>jumps and shots on cue</span></div>
+        </div>
+        <div class="links"><a class="primary" href="gunner/">Play</a><a href="games/">The game and its benchmark</a></div>
       </article>
     </div>
   </section>
@@ -211,9 +222,16 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
     </div>
     <ol class="log">
       <li>
+        <time datetime="2026-11-30">30 Nov 2026</time>
+        <div>
+          <h3><span class="tag">RUN-AND-GUN</span>A third playable model: the jungle<span class="latest">LATEST</span></h3>
+          <p>The run-and-gun first learned to run but never to jump or shoot. Four changes got it there: a key-free video model first, buttons read as separate vectors, keys that act on the press with nothing hidden, and one world (the jungle) before many. After 10,000 steps at 512 wide it passes 81 of 160 benchmark scenarios, jumping 16/16 and firing 15/16 on cue. It is in the browser now. At 58M parameters it is four times the size of the others, about 190 ms per two frames on an M-series Mac (~10 fps) and 116 MB to download. Its weights are split into two files to stay under GitHub's 100 MB limit. A follow-up run on many art styles keeps running in worlds it has never seen but loses the hero, and with it jump and fire. <a href="gunner/">Play it</a> · <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Findings 38–41</a></p>
+        </div>
+      </li>
+      <li>
         <time datetime="2026-11-29">29 Nov 2026</time>
         <div>
-          <h3><span class="tag">BENCHMARKS</span>A test for every mechanic<span class="latest">LATEST</span></h3>
+          <h3><span class="tag">BENCHMARKS</span>A test for every mechanic</h3>
           <p>Benchmarks for the explorer (12 mechanics) and the run-and-gun (10), each scenario a real start with a key plan and a control, played by the real game and by the model and read off the pixels. The explorer model scores 111/176: it walks, bumps and carries a tapped step well, but it has never once added a pixel to the treasure tally. A two-game model runs but doesn't jump, shoot or die on command (31/160). <a href="games/#how">How they work</a> · <a href="games/#found">What they found</a></p>
         </div>
       </li>
@@ -324,7 +342,7 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
   <section id="try">
     <span class="eyebrow">Try it</span>
     <h2>Run it yourself</h2>
-    <p>The quickest way is the browser: <a href="play/">dino</a> or <a href="explore/">the explorer</a>. There's nothing to install and about 30 MB to download. It needs WebGPU (recent Chrome or Edge); without it, the model runs on the CPU at a few frames a second. To run it in Python:</p>
+    <p>The quickest way is the browser: <a href="play/">dino</a>, <a href="explore/">the explorer</a> or <a href="gunner/">the run-and-gun</a>. There's nothing to install and 30 MB to download (116 MB for the run-and-gun). It needs WebGPU (recent Chrome or Edge); without it, the model runs on the CPU at a few frames a second. To run it in Python:</p>
     <pre><span class="c"># set up</span>
 git clone https://github.com/ayush29feb/tiny-world-model
 cd tiny-world-model
@@ -340,7 +358,7 @@ python -m tiny_world_model.play
 
 <span class="c"># play any checkpoint; the game comes from the checkpoint</span>
 python -m tiny_world_model.play CKPT</pre>
-    <p>In dino, Space or Up jumps, Down ducks, and Space after a crash starts over. In the explorer, arrows or WASD walk and N starts a new map. The dino weights come from the <a href="https://github.com/ayush29feb/tiny-world-model/releases/tag/dino-v1">dino-v1 release</a> and are checked against a pinned SHA-256 before use. To train your own, use Colab (<code>notebooks/train_dino_dit.ipynb</code>) or Modal (<code>modal_app.py</code>, with <code>--game explore</code> for the explorer).</p>
+    <p>In dino, Space or Up jumps, Down ducks, and Space after a crash starts over. In the explorer, arrows or WASD walk and N starts a new map. In the run-and-gun, arrows run, Z or Space jumps, X fires and N starts a new level. The dino weights come from the <a href="https://github.com/ayush29feb/tiny-world-model/releases/tag/dino-v1">dino-v1 release</a> and are checked against a pinned SHA-256 before use. To train your own, use Colab (<code>notebooks/train_dino_dit.ipynb</code>) or Modal (<code>modal_app.py</code>, with <code>--game explore</code> for the explorer).</p>
   </section>
 
   <section id="next">

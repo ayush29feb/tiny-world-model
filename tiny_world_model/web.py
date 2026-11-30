@@ -1,6 +1,8 @@
 """Export the playable model for the browser, and a reference of how the browser runs it.
 
     python -m tiny_world_model.web [WEIGHTS] docs/play/model    # default: released weights
+    python -m tiny_world_model.web CKPT                         # explorer: docs/explore/model,
+                                                                # run-and-gun: docs/gunner/model
 
 writes, for ONNX Runtime Web:
 
@@ -19,7 +21,11 @@ writes, for ONNX Runtime Web:
   OVER message lights (the page reads crashes off the frames, like
   `measure.shows_game_over`).
 - `prompts.bin` / `prompts.json` (see `load_prompts`): real starting points -- 8
-  frames of a bot's game, packed (dino: 8 pixels a byte; explorer: 2) -- and the keys.
+  frames of a bot's game, packed (dino: 8 pixels a byte; colour games: 2) -- and the keys.
+- `weights-<i>.bin`, only for a model too big for one file: GitHub refuses files over
+  100 MB, so the weights of a larger model (the 512-wide run-and-gun: 116 MB in float16)
+  go into ONNX external-data files of at most `MAX_FILE` bytes, listed in `meta.json`
+  `weights`; the page hands them to ONNX Runtime as `externalData`.
 
 The weights are stored as float16 and cast to float32 when the session loads (ONNX
 Runtime folds the casts away), so the download is half the size and the arithmetic
@@ -58,6 +64,7 @@ from tiny_world_model.flow import sampling_times
 from tiny_world_model.tokenizer import decode, encode
 
 HIDDEN = -1e9  # bias for cache slots that hold nothing yet
+MAX_FILE = 90_000_000  # bytes; GitHub refuses files over 100 MB
 
 
 class BlockGraph(nn.Module):
@@ -165,15 +172,50 @@ def halve_initializers(path: Path) -> None:
     onnx.save(m, path)
 
 
-def export_prompts(out: Path, game: str, count: int = 48, seed: int = 0) -> None:
+def split_weights(path: Path, max_bytes: int | None = None) -> list[str]:
+    """If the ONNX file is bigger than `max_bytes`, move its large initializers into
+    external-data files `weights-<i>.bin` beside it, none over `max_bytes`, and return
+    their names (none if the file was small enough). ONNX Runtime finds them next to
+    the model file; the page passes them in as `externalData`."""
+    import onnx
+    from onnx.external_data_helper import set_external_data
+
+    max_bytes = max_bytes or MAX_FILE
+    if path.stat().st_size <= max_bytes:
+        return []
+    m = onnx.load(path)
+    files: list[bytearray] = [bytearray()]
+    for init in m.graph.initializer:
+        raw = init.raw_data
+        if len(raw) < 1024:
+            continue
+        if len(raw) > max_bytes:
+            raise ValueError(f"{init.name} alone is {len(raw)} bytes, over {max_bytes}")
+        if len(files[-1]) + len(raw) > max_bytes:
+            files.append(bytearray())
+        name = f"weights-{len(files) - 1}.bin"
+        set_external_data(init, location=name, offset=len(files[-1]), length=len(raw))
+        files[-1] += raw
+        init.ClearField("raw_data")
+        init.data_location = onnx.TensorProto.EXTERNAL
+    names = [f"weights-{i}.bin" for i in range(len(files))]
+    for name, data in zip(names, files, strict=True):
+        (path.parent / name).write_bytes(data)
+    onnx.save(m, path)
+    return names
+
+
+def export_prompts(out: Path, game: str, count: int = 48, seed: int = 0,
+                   look: str = "classic") -> None:
     """Real starts for the page, keys in JSON. Dino frames are packed 8 pixels to a
-    byte (most significant bit first); explorer frames 2 pixels to a byte, the left
-    pixel's palette index in the high 4 bits."""
-    from tiny_world_model.play import CLEAR_RUNWAY, ExplorePrompts, Prompts
+    byte (most significant bit first); colour frames 2 pixels to a byte, the left
+    pixel's palette index in the high 4 bits. `look`: the run-and-gun's world (the one
+    the model trained on)."""
+    from tiny_world_model.play import CLEAR_RUNWAY, ExplorePrompts, GunnerPrompts, Prompts
 
     rng = np.random.default_rng(seed)
-    if game == "explore":
-        prompts = ExplorePrompts(rng)
+    if game in ("explore", "gunner"):
+        prompts = ExplorePrompts(rng) if game == "explore" else GunnerPrompts(rng, look)
         frames, actions = zip(*(prompts.next() for _ in range(count)), strict=True)
         f = np.stack(frames)
         packed, bits = (f[..., 0::2] << 4) | f[..., 1::2], 4
@@ -230,25 +272,45 @@ def export(model: DiT, out_dir: str | Path) -> Path:
                           input_names=["past_k", "past_v", "new_k", "new_v"],
                           output_names=["next_k", "next_v"], dynamo=True, external_data=False)
     halve_initializers(out / "model.onnx")
+    for old in out.glob("weights-*.bin"):
+        old.unlink()
+    s["weights"] = split_weights(out / "model.onnx")
     game = game_of(model)
     s["game"] = game
-    if game == "explore":
+    look = getattr(model, "trained_look", None) or "classic"
+    if game in ("explore", "gunner"):
         from games.palette import PALETTE
 
-        s["keys"] = ["NOOP", "UP", "DOWN", "LEFT", "RIGHT"]
         s["palette"] = PALETTE.tolist()
         s["game_over_pixels"] = []
+        if game == "explore":
+            s["keys"] = ["NOOP", "UP", "DOWN", "LEFT", "RIGHT"]
+        else:
+            from games.gunner.game import ACTION_NAMES
+
+            s["keys"] = list(ACTION_NAMES)
+            s["look"] = look
     else:
         s["keys"] = ["NOOP", "JUMP", "DUCK"]
         s["game_over_pixels"] = game_over_pixels(s["height"], s["width"])
     (out / "meta.json").write_text(json.dumps(s))
-    export_prompts(out, game)
+    export_prompts(out, game, look=look)
     return out
 
 
 def game_of(model: DiT) -> str:
-    """'explore' for a 16-colour model, 'dino' for a black-and-white one."""
-    return "explore" if model.config.channels == 4 else "dino"
+    """'dino' for a black-and-white model; for a 16-colour one, 'gunner' with the
+    run-and-gun's 12 actions, 'explore' with the explorer's 5."""
+    c = model.config
+    if c.channels != 4:
+        return "dino"
+    from games.gunner.game import NUM_ACTIONS
+
+    if c.actions == NUM_ACTIONS:
+        return "gunner"
+    if c.actions == 5:
+        return "explore"
+    raise ValueError(f"no browser page for a colour model with {c.actions} actions")
 
 
 class OnnxStream:
@@ -330,10 +392,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Export the model for the browser.")
     parser.add_argument("weights", nargs="?", default=None, help="default: the released weights")
     parser.add_argument("out", nargs="?", default=None,
-                        help="default: docs/play/model (dino) or docs/explore/model")
+                        help="default: docs/play/model (dino), docs/explore/model or "
+                             "docs/gunner/model")
     args = parser.parse_args()
     model = load(args.weights, "cpu")
-    default = "docs/explore/model" if game_of(model) == "explore" else "docs/play/model"
+    default = {"dino": "docs/play/model", "explore": "docs/explore/model",
+               "gunner": "docs/gunner/model"}[game_of(model)]
     out = export(model, args.out or default)
     for f in sorted(out.iterdir()):
         print(f"{f}: {f.stat().st_size / 1e6:.1f} MB")

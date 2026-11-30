@@ -431,7 +431,9 @@ between frame deadlines; a worker thread was slower (the GIL).
 
 **E10.2 In the browser.** ONNX Runtime Web on WebGPU, static shapes for the cache,
 outputs kept on the GPU; check the runtime against the CPU (1.22.0 drew pure noise).
-- Have: F15.
+A 4x bigger model (the 512-wide jungle run-and-gun, 116 MB in float16) hits GitHub's
+100 MB file limit: weights split into external-data files; 190 ms a block, ~10 fps.
+- Have: F15, F42.
 
 **E10.3 Precision.** Float16 bit-exact for dino; not for the explorer (dividing by
 1 - t amplifies rounding).
@@ -525,3 +527,10 @@ New ideas land here first, then get a home above.
   sweep scored on the benchmarks, like DIAMOND's 1-vs-3-step ablation (HNS 1.96 vs 3.05).
 - (2026-11-30) Gradient norm as the early warning: now logged (F41). Does it rise before
   the validation loss on a spike? Look at the next run that spikes, and at 768 x 12 at 1e-3.
+- (2026-11-30) Do we need captions? Unconditional image diffusion works (CIFAR, FFHQ) but
+  is much worse on many-mode data (unconditional vs class-conditional ImageNet; RCG, Li &
+  He 2023, closes the gap by conditioning on a self-supervised embedding). Our from-noise
+  styles samples blend styles the same way (F40). For a world model the prompt frames are
+  the caption -- richer than any label -- so a style id should help from-noise samples
+  but not rollouts. Ablation: a style-id embedding with dropout, scored both ways; and a
+  cast-only vs scenery-only styles split, to show the hero failure is copying, not modes.

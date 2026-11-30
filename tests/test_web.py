@@ -112,3 +112,65 @@ def test_the_browser_loop_matches_stream_on_a_colour_model(exported_explorer):
         want = reference.step(torch.tensor([keys])).numpy()[0]
         got = browser.step(keys, noise=torch.randn(1, 96, 512, generator=noise).numpy())
         assert got.dtype == np.uint8 and np.array_equal(got, want), f"tubelet-frame {b} differs"
+
+
+GUNNER_CONFIG = DiTConfig(frames=8, height=64, width=96, channels=4, dim=32, depth=2, heads=2,
+                          causal=True, actions=12, buttons="gunner", predict="data")
+
+
+@pytest.fixture(scope="module")
+def exported_gunner(tmp_path_factory, monkeypatch_module):
+    """A tiny run-and-gun model, exported with a small file limit so its weights are
+    split into external-data files the way the 116 MB jungle model's are."""
+    import tiny_world_model.web as web
+
+    torch.manual_seed(2)
+    model = DiT(GUNNER_CONFIG)
+    torch.nn.init.normal_(model.out.weight, std=0.1)
+    for block in model.blocks:
+        torch.nn.init.normal_(block.modulation[-1].weight, std=0.1)
+    model.load_state_dict({k: v.half().float() for k, v in model.state_dict().items()})
+    model.trained_look = "jungle"
+    monkeypatch_module.setattr(web, "MAX_FILE", 40_000)
+    out = export(model.eval(), tmp_path_factory.mktemp("web_gunner"))
+    return model, out, json.loads((out / "meta.json").read_text())
+
+
+@pytest.fixture(scope="module")
+def monkeypatch_module():
+    mp = pytest.MonkeyPatch()
+    yield mp
+    mp.undo()
+
+
+def test_the_gunner_export_splits_weights_and_ships_jungle_prompts(exported_gunner):
+    from games.gunner.game import ACTION_NAMES
+    from tiny_world_model.web import load_prompts
+
+    _, out, meta = exported_gunner
+    assert meta["game"] == "gunner" and meta["look"] == "jungle"
+    assert meta["keys"] == list(ACTION_NAMES) and meta["null_action"] == 12
+    assert len(meta["weights"]) >= 2
+    for name in meta["weights"]:
+        assert 0 < (out / name).stat().st_size <= 40_000
+    frames, actions = load_prompts(out)
+    assert frames.shape == (48, 8, 64, 96) and actions.shape == (48, 7) and actions.max() < 12
+    # keys change once per tubelet, as in the training clips: (a[2k-1], a[2k]) equal
+    assert (actions[:, 1::2] == actions[:, 2::2]).all()
+
+
+def test_the_browser_loop_matches_stream_with_split_weights(exported_gunner):
+    from tiny_world_model.web import load_prompts
+
+    model, out, meta = exported_gunner
+    frames, actions = load_prompts(out)
+    frames, actions = frames[3, :4], actions[3, :3]
+    reference = Stream(model, torch.from_numpy(frames)[None], torch.from_numpy(actions)[None],
+                       steps=3, generator=torch.Generator().manual_seed(0))
+    browser = OnnxStream(out / "model.onnx", out / "roll.onnx", meta, frames, actions, steps=3)
+    noise = torch.Generator().manual_seed(0)
+    for b in range(6):
+        keys = [10, 10] if b == 1 else [9, 9] if b == 3 else [8, 8]  # RJ, RS, R
+        want = reference.step(torch.tensor([keys])).numpy()[0]
+        got = browser.step(keys, noise=torch.randn(1, 96, 512, generator=noise).numpy())
+        assert np.array_equal(got, want), f"tubelet-frame {b} differs"

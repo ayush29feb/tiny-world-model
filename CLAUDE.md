@@ -103,6 +103,7 @@ docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-worl
   assets/          losses.js (every run's losses) and lossplot.js (the charts)
   play/            the dino model in the browser (index.html) and its ONNX files (model/)
   explore/         the explorer model in the browser, the same way
+  gunner/          the jungle run-and-gun model in the browser; weights split in two files
   games/           every game and its benchmarks; images made by make.py
 configs/           Hydra: train.yaml, and groups game/ (dino explore gunner mix), task/
                    (video world), model/ (dit64x2 ... dit768x12)
@@ -425,7 +426,9 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
 An original side-scroller in the run-and-gun genre (its own name, sprites and levels;
 not a copy of any existing game). You run, jump and shoot; soldiers run at you,
 bunkers fire along the ground, pits hold water (or a chasm, icy water, fire). Three
-lives, then GAME OVER and the frame freezes. No model yet.
+lives, then GAME OVER and the frame freezes. The jungle model
+(`gunner-jungle-buttons-dit512x12-causal` step 10k, 81/160) plays in the browser at
+`docs/gunner/` (FINDINGS 42).
 
 - **Frame 64 x 96 `uint8`, the explorer's palette and shape**, so 96 tokens a
   2-frame block and the same model fits. Lives top left (yellow medals), one yellow
@@ -981,6 +984,13 @@ ONNX Runtime Web on WebGPU, falling back to the CPU (`?backend=wasm` forces it,
 - **Weights are stored as float16 and cast back on load** (`halve_initializers`): the
   file is 30 MB instead of 59, and exact, since the weights came from the float16
   release.
+- **A model over 90 MB is split** (`split_weights`; GitHub refuses files over 100 MB):
+  the initializers go to ONNX external-data files `weights-<i>.bin`, listed in
+  `meta.json` `weights`, which the page passes to ONNX Runtime as `externalData`
+  (`docs/gunner/` does; the others have none). The jungle run-and-gun (512 x 12, 58M
+  parameters): 89.6 + 26.7 MB, ~190 ms per 2-frame block on WebGPU (~10 fps), `OnnxStream`
+  20/20 identical to `Stream`. Its page sends A and B on the press only, once a block,
+  and both frames of a block get the same key, as in its training clips.
 - **`OnnxStream` is the spec for the JavaScript** and gives exactly `Stream`'s frames
   (72/72 tubelet-frames on the real model, and in `test_web.py`).
 - **Check the runtime against the CPU before trusting it.** ONNX Runtime Web 1.22.0

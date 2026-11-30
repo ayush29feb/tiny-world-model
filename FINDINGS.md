@@ -984,3 +984,37 @@ commit(s).
   least useful task for a world that the first frame should decide; a key-free stage
   trained to *continue* real frames (causal, clean prefixes) would fit the goal better.
 
+### 42. The jungle model in the browser (2026-11-30)
+- **What:** the jungle run-and-gun (`gunner-jungle-buttons-dit512x12-causal`, step 10k,
+  EMA; 81/160 on its benchmark, FINDINGS 40) at `docs/gunner/`, the third playable page
+  after dino and the explorer. Same export and page loop (`web.py`, `OnnxStream`); the
+  page reads left/right as held, A (jump) and B (fire) on the press only, once each --
+  as the engine reads them (`buttons_on_press`) and as the training clips tap them; a
+  button held for many blocks is a key sequence the model has hardly seen. Each block's
+  key goes to both of its frames, the cadence it trained on (`key_frames=2`). Prompts
+  are 48 real starts in the jungle (`GunnerPrompts(rng, look)`, the look read from the
+  checkpoint). The page stops when the model draws the GAME OVER banner
+  (`shows_game_over` ported: the box ink > 60% and > 60 white pixels).
+- **The size problem.** 58.2M parameters is 116 MB in float16, and GitHub refuses any
+  file over 100 MB, so Pages could never serve it as one file. `web.split_weights`
+  moves the initializers into ONNX external-data files of at most 90 MB
+  (`weights-0.bin` 89.6 MB, `weights-1.bin` 26.7 MB, the graph 0.9 MB), listed in
+  `meta.json`; the page passes them to ONNX Runtime as `externalData`. Smaller models
+  export exactly as before (no `weights` files). Not chosen: int8 weights (58 MB in one
+  file) would change the arithmetic, and the page should be the model.
+- **Measured:** `OnnxStream` (split weights, float16-rounded) against `Stream` with the
+  same float16-rounded weights: **20/20 tubelet-frames identical** over two prompts and
+  10 blocks of run/jump/fire keys. WebGPU against ONNX Runtime's CPU backend on one
+  pass: max difference 4e-6 in x and 7e-5 in the new keys, no thresholded pixel
+  different (49,152). In the app's Chromium on an M-series Mac: **~190 ms per 2-frame
+  block on WebGPU, ~10 fps** (the explorer's 256-wide model: 72 ms, ~27 fps), ONNX on
+  the CPU in Python 196 ms. Width 512 against 256 roughly quadruples the matmuls, and
+  the block time went up 2.6x. Keys checked in the page: right scrolls the jungle, Z
+  lifts the hero, X sends a shot 4 px a frame the way he faces.
+- **What a player sees** (`docs/gunner/img/hero.gif`): clean frames, soldiers and
+  bunkers arriving, shots both ways -- and a soldier walking straight through the hero
+  with no death, the benchmark's 2/16 deaths in one picture.
+- **Lesson:** the browser budget is a design constraint, not an afterthought: 4 Euler
+  steps plus a cache pass at 512 wide is 10 fps. Next levers, unmeasured: `?steps=3`
+  (dino behaved exactly like 4), or distilling to fewer steps. Commit: this one.
+
