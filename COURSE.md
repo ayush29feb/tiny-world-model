@@ -482,6 +482,9 @@ that shows the effect (4k steps, 512 x 12 or smaller, ~$1 each on an A100).
 
 New ideas land here first, then get a home above.
 
+- (2026-11-30) Generalising to new looks: scenery carries over to unseen art styles,
+  the cast doesn't -- a model that learned one hero by heart must learn to copy any
+  hero from the prompt. Held-out art directions as the test set (F40).
 - (2026-11-30) Experiments as configs: with Hydra groups (game, task, model size) every
   "break it" ablation is one override and a sweep is `-m` -- worth an episode in
   Module 1 on organising experiments so a run is reproducible from one line.

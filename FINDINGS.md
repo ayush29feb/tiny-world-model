@@ -886,4 +886,28 @@ commit(s).
   (~386 clips/s, ~$2). EMA val 1.82 / 1.61 / 1.16 at 1k / 2k / 3k (the jungle run was
   0.026: new styles are far from what it knew). It trains on all nine art directions,
   so it can only be tested on unseen *worlds* of seen directions, not unseen styles.
+- **Held out: two new art directions** (games/theme.py `HELDOUT_STYLES`: an overcast
+  marsh, a stone city by day), in a table `roles()` never draws from unless asked, so
+  no model -- this run included -- has seen them, and every existing world is
+  unchanged. `benchmarks/gunner-styles-heldout` (engine 160/160, key-blind 32/160).
+- **Result at 10k** (EMA val 1.82 / 1.16 / 0.72 / 0.46 at 1k / 3k / 6k / 10k, still
+  falling fast; ~30 min, ~$2):
+
+  | | jungle | seen styles | held-out styles |
+  |---|---|---|---|
+  | jungle model (before) | 81 | 31 | -- |
+  | after the styles fine-tune | 44 | 32 | 31 |
+  | run right / left | 15 / 16 | 13 / 13 | 11 / 13 |
+  | jump / shoot | 10 / 0 | 1 / 0 | 0 / 0 |
+  | hero drawn right | 81% | 23% | 23% |
+
+  Running carries over to every style, seen or not -- and nothing else does yet.
+  Jump and shoot went (and were partly forgotten in the jungle: 16 -> 10, 15 -> 0).
+  The training GIFs say why: the model keeps each world's scenery in its style
+  (sky, ground, ledges) but loses the **hero** whenever it isn't the jungle's -- it
+  shrinks to fragments or vanishes within a few frames. A style also redraws the cast
+  (the hero's build, hat and colours; soldiers or creatures), so the model has to copy
+  an arbitrary hero from the prompt and move it, which it has not learned in 10k
+  steps; the jungle hero it had learned by heart. Scenery generalises, the cast
+  doesn't yet.
 
