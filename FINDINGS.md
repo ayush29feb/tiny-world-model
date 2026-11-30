@@ -1057,3 +1057,63 @@ commit(s).
   hero's future stops being a guess), and measure long-horizon drift, not only the
   32-frame validation.
 
+
+### 43. Keys on the key-free styles model: 50/160 seen, 49/160 held out (2026-11-30)
+- **The run** (`gunner-styles-keys-dit512x12`): from the key-free continuation's
+  pre-cooldown copy (F41b's run at its step 8k), carried -- AdamW state for 130 of 131
+  tensors, the EMA's 16,000 updates, lr 5e-4 with no ramp -- with the gunner button
+  embedding (`buttons=gunner`) the one fresh tensor. World task (causal, clean prefixes
+  on half the clips, random keys on half), styles look, 15k steps wsd, cooldown from 12k
+  to 5e-5. H100 requested, H200 served, ~420 clips/s, ~40 min. The first attempt died
+  at step ~1,100 when the Modal workspace was disabled (`ConflictError: workspace ...
+  is disabled`), before its first checkpoint; once re-enabled the same command started
+  over from the parent.
+- **Validation (EMA), relative change per 500 steps:** 0.213 at the start, then 0.2044
+  (-4.0%), 0.1985 (-2.9%), 0.1944 (-2.1%), 0.1909 (-1.8%), 0.1865 (-2.3%), 0.1824
+  (-2.2%) at 3k. The keys bought a fast 4-5% in the first 1,000 steps, then the pace
+  settled near 2% per 500, which is faster and much smoother than the key-free run's
+  ~1.4% at the same rate (it had a +4.5% bump). Raw weights wobbled at 3.5k (val 0.229),
+  4.5k (0.294) and 6.5k (0.207) -- gradient norm up to 0.048 -- and the EMA rode over
+  them, once rising 5% (0.1824 -> 0.1885 at 4k) for a reading. Flat at ~0.150 from 10k
+  to 12k (three readings within 0.149-0.153); the cooldown then took 10% off: **0.1353**
+  (rollout 0.1248) at 15k, raw and EMA meeting (0.1355 / 0.1353). The same 10% the
+  key-free run's cooldown gave.
+- **Benchmarks** (EMA, 4 steps; engine 160/160, key-blind 32/160 on each):
+
+  | mechanic (of 16) | styles (seen directions) | styles-heldout | jungle |
+  |---|---|---|---|
+  | run right / left | 16 / 14 | 12 / 11 | 16 / 16 |
+  | wall stops you | 12 | 14 | 16 |
+  | jump | 6 | 4 | **15** |
+  | shoot / rapid fire | 0 / 0 | 0 / 0 | 1 / 0 |
+  | kill / death / GAME OVER | 0 / 0 / 0 | 0 / 1 / 0 | 0 / 0 / 0 |
+  | enemy fires | 2 | 7 | 0 |
+  | **all** | **50/160** | **49/160** | **64/160** |
+  | hero drawn right | 62.8% of frames | 48.2% | 85.5% |
+  | phantom events in controls | 6 | 37 | 3 |
+
+  Up from the best warm-start-chain model's 40 (seen) and 35 (held out), and its hero
+  6.5% -> 62.8%. Movement and walls now carry to unseen art directions; jump does in
+  the jungle (15/16, as the jungle-only model's 16/16) but not in other styles, where
+  the hero is drawn right only half the time and the jump reader sees a 7 px hop where
+  the engine has 20. **Shooting is not learned at all** (the jungle-only model: 15/16
+  at its 10k) -- a shot is a few pixels, and 15k keyed steps over many styles did not
+  get there. Against the jungle-only model on its own benchmark: 64 vs 81.
+- **10-second rollouts** (the same 4 worlds and prompts as F41b's, 300 frames, Stream 4
+  steps). With keys (a fixed plan: mostly right, fire tapped ~1 block in 4, jump ~1 in
+  10): in seen styles the hero is intact at 10 s in 3 of 4 worlds (one shrunk to a red
+  scrap), held out 1 of 4 intact, one a pale ghost, two gone. The key-free model at
+  its 10k had lost the hero in every world, seen or held out, within 2-5 s.
+- **Is that the keys or the training?** The same keyed model rolled with the null
+  action (no keys) keeps the hero almost as well: seen 2-3 of 4 at 10 s, held out 2 of 4
+  intact (one better than with keys). So most of the gain is the better model (0.135
+  against 0.191), not the keys resolving the hero's future; the keys add a little in
+  seen styles. Four worlds each, so this is a read, not a measurement. The scenery
+  still thins over 10 s -- fewer props and enemies, longer runs of bare ground.
+- **Lesson:** the key stage finished what the key-free stages set up -- a model that
+  moves and stops at walls in art directions it has never seen -- but small, rare
+  events (a shot, a kill, a death) are still where it fails, and here they never
+  appeared. The jungle-only model did learn to shoot, so it is not impossible at this
+  size; it is a matter of signal per style. Next: more keyed steps, and a long-horizon
+  measure (hero present, props per screen) beside the 32-frame validation. Commit: this
+  one.

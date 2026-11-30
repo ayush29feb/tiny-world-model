@@ -464,6 +464,10 @@ lives, then GAME OVER and the frame freezes. The jungle model
   `STYLES` unless one is named, so every existing world is unchanged).
   `benchmarks/gunner-styles` (seen directions, unseen worlds) and
   `benchmarks/gunner-styles-heldout` (unseen directions) test the two kinds of new.
+  Best styles model so far: `gunner-styles-keys-dit512x12` (from scratch: key-free
+  video 8k, causal continuation 8k, keys 15k, each carried from the last's
+  pre-cooldown copy; val 0.135): 50/160 seen, **49/160 held out**, 64/160 jungle --
+  runs and walls carry to unseen directions, jump only in the jungle, no shots (F43).
 - **One biome** (`theme="jungle"`, or "desert", "snow", "fortress"): the classic cast and
   physics with every zone that biome -- the simplest world, for getting the mechanics
   learned first. `DataConfig.look`, `clip_stream(look=)`, `bench --look jungle`

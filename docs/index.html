@@ -224,7 +224,14 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       <li>
         <time datetime="2026-11-30">30 Nov 2026</time>
         <div>
-          <h3><span class="tag">RUN-AND-GUN</span>A third playable model: the jungle<span class="latest">LATEST</span></h3>
+          <h3><span class="tag">RUN-AND-GUN</span>New art styles, held out<span class="latest">LATEST</span></h3>
+          <p>A run-and-gun model trained from scratch on many art styles, in three stages: a key-free video model, then rolling forward from real frames, then keys. Every stage continues the last, carrying over its optimizer state, instead of restarting it. On two art directions it never saw in training, it runs, turns and stops at walls: 49 of 160 benchmark scenarios, up from 35. In 10-second rollouts the hero survives in 3 of 4 worlds in seen styles, where the key-free model lost it in every world within seconds. Most of that gain comes from better training rather than the keys: the same model with no keys keeps the hero too. It jumps on cue in the jungle (15/16) but rarely in other styles, and it never learned to shoot. <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Findings 40–43</a></p>
+        </div>
+      </li>
+      <li>
+        <time datetime="2026-11-30">30 Nov 2026</time>
+        <div>
+          <h3><span class="tag">RUN-AND-GUN</span>A third playable model: the jungle</h3>
           <p>The run-and-gun first learned to run but never to jump or shoot. Four changes got it there: a key-free video model first, buttons read as separate vectors, keys that act on the press with nothing hidden, and one world (the jungle) before many. After 10,000 steps at 512 wide it passes 81 of 160 benchmark scenarios, jumping 16/16 and firing 15/16 on cue. It is in the browser now. At 58M parameters it is four times the size of the others, about 190 ms per two frames on an M-series Mac (~10 fps) and 116 MB to download. Its weights are split into two files to stay under GitHub's 100 MB limit. A follow-up run on many art styles keeps running in worlds it has never seen but loses the hero, and with it jump and fire. <a href="gunner/">Play it</a> · <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Findings 38–41</a></p>
         </div>
       </li>

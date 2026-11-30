@@ -508,6 +508,12 @@ New ideas land here first, then get a home above.
   lets its hero fade to an empty world within seconds, where the 0.29 one drifted into
   patterns. Uncertainty averaged by a few-step sampler erases small things over time;
   a 32-frame validation can't see it -- measure long horizons (F40).
+- (2026-11-30) Keys last, on a key-free model: movement and walls carry to unseen art
+  directions (49/160 held out, from 35), the hero survives 10 s rollouts -- but mostly
+  because the model got better, not because of the keys (the same model with no keys
+  keeps it too). Shots, kills and deaths never appeared: small rare events are the
+  last thing learned and the first lost across styles (F43). Episode idea: separate
+  "it got better" from "the change did it" with a null-input control.
 - (2026-11-30) Experiments as configs: with Hydra groups (game, task, model size) every
   "break it" ablation is one override and a sweep is `-m` -- worth an episode in
   Module 1 on organising experiments so a run is reproducible from one line.
