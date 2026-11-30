@@ -674,4 +674,19 @@ commit(s).
   partly readable from how far the last shot has flown. So "B -> a shot" is a noisy
   label, but there are ~2.5M real shot onsets in 20k steps of batches, and **jump,
   which has no cooldown, is not learned either** -- the noise can't be the whole story.
+- **Jump: the label is noisy too, and the model can't draw the hero in the air at all.**
+  Same 1,500 clips: the jump key is down on 12,552 frames and starts a jump on 10.5%
+  (first frame of a press 52%, the rest mid-air 38% or dying 10%; a held key 3%). Held
+  jump hops again on landing, so the hero is off the ground on **60% of alive training
+  frames** (bot clips 42%, random-key clips 76%) -- the majority. Yet from prompts cut 2
+  or 4 frames into a real jump (16 jump scenarios, the engine's own frames as the prompt),
+  the 256 x 12 model at 20k loses the hero: readable in **0-4%** of the next 8 frames,
+  classic and random looks alike (the engine 100%; prompts mid-run, 83% classic / 46%
+  random). The frames show the sprite breaking into fragments and vanishing within a few
+  frames. 20 and 50 sampling steps: 1%. So "the model ignores the jump key" understates
+  it: it has not learned to draw a hero in flight, the commonest state in its data.
+  Guess, not tested: an airborne hero's next position depends on hidden state -- this
+  world's gravity (0.25-0.45) and jump speed, the sub-pixel velocity -- so the model's
+  prediction is a blend of positions, and a blend of a sprite thresholds into fragments.
+  The explorer's moves (a fixed 2 px a frame) have no such uncertainty.
 
