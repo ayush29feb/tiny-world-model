@@ -14,6 +14,12 @@
 
 One world in ten is `classic_theme()`: the hand-made jungle, desert, snow and
 fortress, as the game first looked. Everything is fixed by the seed.
+
+`style_theme(seed)` keeps the game and changes only how it is drawn: one art style
+for the whole level (no zones, so no transitions), a cast drawn in it, and the
+jungle's physics and level mix -- the same mechanics and the same kind of level in
+every world, so what differs is only what the first frame shows. One in ten is the
+jungle itself.
 """
 
 from __future__ import annotations
@@ -138,7 +144,22 @@ def gunner_theme(seed: int) -> GunnerTheme:
     rng = np.random.default_rng([seed, 7])
     if rng.random() < 0.1:
         return classic_theme()
-    n = int(rng.integers(1, 5))
+    return _drawn(rng, seed, int(rng.integers(1, 5)))
+
+
+def style_theme(seed: int) -> GunnerTheme:
+    """The jungle's game in an art style drawn from `seed`; see the module docstring."""
+    rng = np.random.default_rng([seed, 11])
+    jungle = classic_theme(only=("jungle",))
+    if rng.random() < 0.1:
+        return jungle
+    t = _drawn(rng, seed, 1)
+    t.looks[0].params = dict(jungle.looks[0].params)
+    return GunnerTheme(f"style {seed}", t.looks, t.cast, {}, t.colours)
+
+
+def _drawn(rng: np.random.Generator, seed: int, n: int) -> GunnerTheme:
+    """A world of `n` zone looks, its cast and physics, drawn from `rng`."""
     first, r = _look(rng, seed, 0, None)  # the cast's colours come from the first zone ...
     cast_colours = {k: r[k] for k in K.CAST_ROLES}
     looks = [first] + [_look(rng, seed, i, cast_colours)[0] for i in range(1, n)]  # ... and

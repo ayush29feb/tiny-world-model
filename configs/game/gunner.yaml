@@ -1,6 +1,7 @@
 # @package _global_
 # The run-and-gun: 64 x 96, 16 colours, 12 key combinations read as 4 buttons
-# (left, right, jump, fire). data.look: random, classic, or one biome (jungle).
+# (left, right, jump, fire). data.look: jungle (default), styles (any art style, the
+# jungle's game), classic, random (styles and physics vary), or one biome.
 data:
   game: gunner
   look: jungle

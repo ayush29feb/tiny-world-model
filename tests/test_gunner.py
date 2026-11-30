@@ -320,3 +320,21 @@ def test_a_one_biome_world_is_that_biome_everywhere_with_the_classic_cast():
     assert g.theme.cast.hero == classic_theme().cast.hero and g.config == GunnerConfig()
     with pytest.raises(ValueError):
         GunnerGame(seed=0, theme="moon")
+
+
+def test_styles_change_only_the_drawing():
+    """One art style a level, no zones; the jungle's physics and level mix in every one."""
+    from games.gunner.theme import classic_theme, style_theme
+
+    jungle = classic_theme(only=("jungle",))
+    frames, names = set(), set()
+    for s in range(40):
+        t = style_theme(s)
+        names.add(t.name)
+        assert len(t.looks) == 1 and t.physics == {}
+        assert t.looks[0].params == jungle.looks[0].params
+        g = GunnerGame(seed=s, theme="styles")
+        assert g.config == GunnerConfig()
+        assert set(level(g.seed, np.arange(0, 400), g.config, g._table)["biome"]) == {0}
+        frames.add(g.render().tobytes())
+    assert len(frames) == 40 and 1 <= sum(n == "jungle" for n in names) <= 10

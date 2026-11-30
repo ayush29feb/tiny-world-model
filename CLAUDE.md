@@ -449,6 +449,10 @@ lives, then GAME OVER and the frame freezes. No model yet.
   cooldown, bunker rate, enemy shot speed). Colour roles keep the cast clear of every
   zone's backdrop (`roles(rng, cast)`), tested over 60 worlds. Zones are 48 columns;
   each screen column's sky follows the zone of the ground under it.
+- **Styles** (`theme="styles"`, `style_theme`): only the drawing changes. One art style
+  per level (no zones, so no transitions), a cast drawn in it, and the jungle's physics
+  and level mix in every world; one in ten is the jungle itself. The first frame shows
+  the whole style. Median busyness 0.09 over 24 worlds.
 - **One biome** (`theme="jungle"`, or "desert", "snow", "fortress"): the classic cast and
   physics with every zone that biome -- the simplest world, for getting the mechanics
   learned first. `DataConfig.look`, `clip_stream(look=)`, `bench --look jungle`

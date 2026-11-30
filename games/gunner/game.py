@@ -131,7 +131,7 @@ CLASSIC_BIOMES = (
 )
 
 
-THEMES = ("random", "classic", *(b.name for b in CLASSIC_BIOMES))
+THEMES = ("random", "styles", "classic", *(b.name for b in CLASSIC_BIOMES))
 NO_GROUND = 10_000  # ground top of a pit column: nothing to stand on
 WINDOW = 256  # columns of level kept as arrays around you; see _level
 STAR_WINDOW = 512
@@ -206,7 +206,9 @@ class GunnerGame:
     def __init__(self, seed: int | None = None, config: GunnerConfig | None = None,
                  theme: str = "random") -> None:
         """`theme`: "random" -- each level its own look and physics, drawn from its seed
-        (games/gunner/theme.py) -- "classic", the hand-made four biomes, or one of them
+        (games/gunner/theme.py) -- "styles", one art style per level with the jungle's
+        physics and layout (only the drawing changes) -- "classic", the hand-made four
+        biomes, or one of them
         alone ("jungle", "desert", "snow", "fortress"): the classic cast and physics,
         and every zone that biome."""
         if theme not in THEMES:
@@ -219,12 +221,13 @@ class GunnerGame:
         """A fresh game: a new level if `seed` is given, else the same one again."""
         from dataclasses import replace
 
-        from games.gunner.theme import classic_theme, gunner_theme
+        from games.gunner.theme import classic_theme, gunner_theme, style_theme
 
         if seed is not None or not hasattr(self, "seed"):
             self.seed = int(np.random.default_rng(seed).integers(2**31))
             mode = self.theme_mode
             self.theme = (gunner_theme(self.seed) if mode == "random"
+                          else style_theme(self.seed) if mode == "styles"
                           else classic_theme() if mode == "classic"
                           else classic_theme(only=(mode,)))
             self._art = _Art(self.theme)
