@@ -835,3 +835,23 @@ commit(s).
   Training loss ~0.010 at full lr 3e-4. The last checkpoint on the volume is step
   10,000, so resuming (re-run the same `modal run`) starts there and redoes ~1,650
   steps; the schedule is unchanged (flat to 48k, cooldown to 60k).
+- **Stopped at ~11,850 of 60,000 (by hand, to move to a new experiment).** EMA validation
+  0.091 / 0.075 / 0.066 at 1k / 2k / 3k and **0.026 at 11k**, still falling; checkpoints
+  every 2,000 steps through 10k are on the volume (not yet scored on the benchmark).
+
+### 39. Watch the model the way it ships; training code in sections (2026-11-30)
+- **The monitor was testing the wrong task.** The sample GIFs generated all 32 frames
+  together from pure noise; the playable model starts from 8 real frames and makes one
+  tubelet at a time after a clean past. So the GIFs showed a world reshuffling from
+  tubelet to tubelet while play was steady. The validation loss had the same blind
+  spot: whole clips at one noise level, never the rollout setting.
+- **Fix: tasks** (`tiny_world_model/tasks.py`). *video* validates whole clips and samples
+  from noise; *world* (auto for causal models trained on clean prefixes) adds
+  `val_rollout` (first 8 frames clean, loss on the rest) and its GIFs roll the EMA out
+  from 8 real frames with `Stream` at 4 steps, as played, beside the real clip. Both
+  draw the keys under every frame.
+- **Training code reorganised** so experiments are easier to set up and read:
+  `TrainConfig` in sections (model, data, loss, optim, eval, checkpoint), one table of
+  per-game data wiring (`data.GAMES`), and a `Trainer` with small methods. Old flat
+  checkpoint configs still load (`TrainConfig.from_dict`, tested).
+

@@ -360,7 +360,8 @@ noisy versions of the ones before it. The playable model never does that: it sta
 from 8 real frames and makes one tubelet at a time after a clean, committed past
 (`Stream`). So the GIFs look like a shuffling world while play is steady -- the
 monitor was showing a task the product never runs. Better: roll the monitor out the
-way it ships, from a real prompt, beside the real continuation `[open]`.
+way it ships, from a real prompt, beside the real continuation -- built (F39): the
+world task's GIF and `val_rollout`.
 
 **E7.5 Long rollouts and drift.** A minute of dino play stays clean; the score's
 hundreds digit drifts at the carry (2/7). The explorer's world drifts from the
