@@ -1035,4 +1035,25 @@ commit(s).
   60-step parent it went the other way (carried slower): young second moments still
   hold early, large gradients, so carried steps come out small. Carry from parents
   trained well past AdamW's ~1,000-step memory -- every real parent here.
+- **The key-free continuation stage** (`gunner-styles-continue2-dit512x12`): from the
+  key-free styles model's pre-cooldown step-8k copy, carried (all 130 tensors' AdamW
+  state, the EMA's 8,000 updates, lr 1e-3 ramping to 5e-4 -- no shake), causal, clean
+  real-frame prefixes on half the clips, no keys, styles, 10k steps, H100, ~30 min.
+  EMA validation 0.342 / 0.291 / 0.266 / 0.253 / 0.236 / 0.239 / 0.227 / 0.213 / 0.200 /
+  **0.191** at 1k-10k; rollout (8 real frames given) **0.181**. Flat at 5e-4 around 5-6k,
+  then the cooldown took 10% off. No spikes at 5e-4 (gradient norm 0.025-0.04
+  throughout). Lower than every warm-start-chain run on styles (best 0.326).
+- **Its 10-second rollouts** (300 frames from 8 real ones, no keys): at step 2k the
+  style held for 10 s in seen and held-out art directions alike, the hero survived in
+  some worlds, but the scenery drifted into repeated patterns (rows of blobs, stars,
+  bars). At step 10k the patterns are gone but the hero, enemies and props fade within
+  2-5 s and the world settles into empty ground and sky -- seen and held-out styles
+  alike. A lower loss did not make a better long rollout. Likely the model's own
+  uncertainty: with no keys the hero's next move is unknown (half the clips are random
+  keys), and the 4-step sampler's last step, from t = 0.5, draws the *average* of the
+  futures, which for a small sprite rounds to nothing, step after step. At 16 steps
+  the hero lasts longer in 3 of 4 worlds, but detail still drains (one world's
+  neighbour-difference "detail" fell 0.085 -> 0.007). Next: give it the keys (the
+  hero's future stops being a guess), and measure long-horizon drift, not only the
+  32-frame validation.
 

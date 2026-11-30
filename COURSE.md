@@ -504,6 +504,10 @@ New ideas land here first, then get a home above.
 - (2026-11-30) Warm starts that continue: carry AdamW's moments, the EMA and the rate,
   or every branch starts with a bump (F41b); and why carrying from a *young* parent
   slows the child (its second moments remember early, large gradients).
+- (2026-11-30) Lower loss, worse long rollout: a key-free continuation model at 0.19
+  lets its hero fade to an empty world within seconds, where the 0.29 one drifted into
+  patterns. Uncertainty averaged by a few-step sampler erases small things over time;
+  a 32-frame validation can't see it -- measure long horizons (F40).
 - (2026-11-30) Experiments as configs: with Hydra groups (game, task, model size) every
   "break it" ablation is one override and a sweep is `-m` -- worth an episode in
   Module 1 on organising experiments so a run is reproducible from one line.
