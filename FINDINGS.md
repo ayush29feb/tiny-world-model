@@ -942,3 +942,28 @@ commit(s).
   endpoint, nothing public, nothing billed. Checked in the browser on the local
   three-run lineage: runs listed oldest first, curves continuing at steps 600 and
   1,000.
+- **Was the learning rate holding it back? A three-way test.** From the styles run's 10k
+  weights, 5,000 more steps on the same data and schedule (warmup 500, flat, cooldown over
+  the last 1,000) at three peak rates, H100s, ~$1.20 each. EMA validation:
+
+  | step | 3e-4 | 1e-3 | 3e-3 |
+  |---|---|---|---|
+  | 500 | 0.446 | 0.578 | 0.928 |
+  | 1,500 | 0.419 | 0.524 | NaN from here |
+  | 2,500 | 0.393 | 0.564 | dead |
+  | 4,000 | 0.367 | 0.385 | |
+  | 5,000 (cooled) | **0.335** | **0.326** | |
+
+  **Mostly not the rate: the run was too short.** Both 3e-4 and 1e-3 went from 0.46 to
+  ~0.33 in the same 5,000 steps; 1e-3 ended 3% lower, within noise. Mid-run the order
+  was the reverse -- 3e-4 looked far better at 1,500 (0.42 vs 0.52) because a hotter rate
+  sits higher until it cools: read a sweep after the cooldown. **3e-3 diverged:** train
+  loss NaN from step 1,400 (on and off, fp16 skipping some), validation NaN at 1,500, the
+  weights dead from 2,100 -- and the run kept training (and billing) to 5,000. The usable
+  ceiling here is between 1e-3 and 3e-3. A NaN guard that stops a run is worth adding.
+- **The 1e-3 model's benchmarks** (the lowest validation): seen styles **40/160** (from 32;
+  run 14/14, wall 6, jump 1, shoot 0), held-out styles **35/160** (from 31), jungle 47/160
+  (from 44; jump 14/16 again, shoot 0). Hero drawn right 37.5% / 38.7% / 84% (from 23 / 23
+  / 81). More steps help everywhere and generalise to the unseen art directions about as
+  well as to the seen ones -- but jump and shoot in new styles still wait on the hero.
+

@@ -234,8 +234,9 @@ About right: a little noise and the odd bump, and a big drop when the rate cools
 apart, compared at the same step *after* each has cooled -- a hotter run sits higher
 while hot even when it is learning faster. Also: wider models want less (768 spiked at
 1e-3), bigger batches tolerate more, fine-tuning trades speed for forgetting.
-- Have: F7, F8, F36, the styles 1e-3 test (F40). Break it: the same sweep read mid-flat
-  vs after cooldown -- opposite winners `[open]`.
+- Have: F7, F8, F36, F40: a three-rate sweep from one checkpoint where the mid-run order
+  (3e-4 well ahead at step 1,500) reversed after cooldown (1e-3 ahead, 0.326 vs 0.335),
+  and 3e-3 went NaN -- `[measured]`, with a lineage chart.
 
 ---
 
