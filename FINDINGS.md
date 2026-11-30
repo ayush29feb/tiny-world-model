@@ -718,4 +718,28 @@ commit(s).
 - **Next: does the model draw these pixels at all, with no keys?** An unconditional,
   bidirectional model on classic clips (the dino path: a video model first, keys and
   causality added after from its weights).
+- **Stage 1, `gunner-classic-uncond-dit512x12`: yes, it draws them.** Unconditional,
+  bidirectional, 512 x 12 (58M), classic clips under the new rule (`--actions 0
+  --random-keys 0.5`, `look` classic), lr 1e-3, 4,000 steps (60k schedule, `stop_at`),
+  A100: 265 clips/s, 140 TFLOPS, ~20 min, ~$1. EMA val 0.88 / 0.42 / 0.35 / 0.23 /
+  0.17 at 0.5k / 1k / 2k / 3k / 4k (not comparable with the causal runs: no keys, full
+  attention, one look). 32 free samples (50 Euler steps, shift 3) against 32 real
+  classic clips, read with the benchmark's readers:
+
+  | | real clips | model samples |
+  |---|---|---|
+  | hero found | 87% of frames | 61% |
+  | hero moving up or down | 43% of frame pairs | 14% |
+  | player-shot sightings a clip | 26.3 | 5.4 |
+  | clips with a player shot | 84% | **75%** |
+  | enemy-shot sightings a clip | 7.4 | 1.8 |
+
+  The frames show whole jump arcs with an intact hero, shots leaving the gun, blasts,
+  soldiers and ledges. So the pixels the causal models never produced -- a hero in
+  flight, a bullet -- are well within reach of a model with no keys, after 4k steps.
+  It draws fewer of them than the data has (the hero less often found, less flight,
+  a fifth of the shot sightings), so it is undertrained, not incapable. What failed
+  before was producing them on cue: from a past it can't see the whole of (causal),
+  in worlds with hidden physics (random looks), for keys that mostly did nothing (the
+  old rule). Next, stage 2: warm-start a causal, 12-key model from these weights.
 
