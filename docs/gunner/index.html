@@ -82,6 +82,7 @@ h1 { font-family: var(--font-pixel); font-weight: 400; font-size: clamp(1.5rem, 
 .touch .left { grid-column: 1; grid-row: 2; border-color: var(--key-left); } .touch .right { grid-column: 2; grid-row: 2; border-color: var(--key-right); }
 .touch .b { grid-column: 4; grid-row: 2; border-color: var(--key-b); } .touch .a { grid-column: 5; grid-row: 2; border-color: var(--key-a); }
 .touch .new { grid-column: 4 / span 2; grid-row: 1; font-size: 0.75rem; }
+.touch .a, .touch .b { font-size: 0.75rem; }
 @media (pointer: coarse) { .touch { display: grid; } }
 
 .help { display: grid; grid-template-columns: 1fr; gap: 1.2rem; }
@@ -103,7 +104,7 @@ kbd { font-family: var(--font-mono); font-size: 0.85em; border: 1px solid var(--
     <div class="screen">
       <canvas id="game" width="96" height="64" aria-label="The jungle, as the model generates it"></canvas>
       <div class="keybar" aria-hidden="true">
-        <span class="chip left" id="k-left">←</span><span class="chip right" id="k-right">→</span><span class="chip a" id="k-a">A jump</span><span class="chip b" id="k-b">B fire</span>
+        <span class="chip left" id="k-left">←</span><span class="chip right" id="k-right">→</span><span class="chip a" id="k-a">Z jump</span><span class="chip b" id="k-b">X fire</span>
         <canvas id="tape" width="96" height="4"></canvas>
       </div>
       <div class="overlay" id="overlay">
@@ -126,8 +127,8 @@ kbd { font-family: var(--font-mono); font-size: 0.85em; border: 1px solid var(--
     <button type="button" class="new" id="t-new">NEW</button>
     <button type="button" class="left" data-key="left">←</button>
     <button type="button" class="right" data-key="right">→</button>
-    <button type="button" class="b" data-key="b">B</button>
-    <button type="button" class="a" data-key="a">A</button>
+    <button type="button" class="b" data-key="b">FIRE</button>
+    <button type="button" class="a" data-key="a">JUMP</button>
   </div>
 
   <div class="help">
@@ -137,7 +138,7 @@ kbd { font-family: var(--font-mono); font-size: 0.85em; border: 1px solid var(--
     </section>
     <section>
       <h2>Controls</h2>
-      <p><kbd>←</kbd><kbd>→</kbd> or <kbd>A</kbd><kbd>D</kbd> run. <kbd>Z</kbd>, <kbd>Space</kbd> or <kbd>↑</kbd> jumps (button A). <kbd>X</kbd> or <kbd>J</kbd> fires (button B). As in the real game, a button acts when it goes down: tap it again to jump or fire again. <kbd>N</kbd> or <kbd>R</kbd> starts a new level. On a phone, use the buttons.</p>
+      <p><kbd>←</kbd><kbd>→</kbd> or <kbd>A</kbd><kbd>D</kbd> run. <kbd>Z</kbd>, <kbd>Space</kbd> or <kbd>↑</kbd> jumps. <kbd>X</kbd> or <kbd>J</kbd> fires. As in the real game, jump and fire act when the key goes down: tap it again to jump or fire again. <kbd>N</kbd> or <kbd>R</kbd> starts a new level. On a phone, use the buttons.</p>
     </section>
     <section>
       <h2>What it has learned, and what it hasn't</h2>
