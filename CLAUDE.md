@@ -1004,6 +1004,10 @@ AdamW (fused on CUDA), peak lr 1e-3 after 500 linear warmup steps. Then `lr_deca
   `checkpoint_step<N>.pt`, resumes from the pre-cooldown copy, trains on at the full
   rate and cools down again at the new end. That throws away the cooldown steps
   (20% of the old run) but never trains cooled-down weights at a high rate again.
+- **`stop_at`** ends a call at that step without changing the schedule (the lr still
+  follows `steps`), so runs of several sizes can share one schedule, pause at the
+  same step and be resumed later as if never stopped. Via Modal:
+  `--config '{"stop_at": 20000}'`.
 - `"cosine"`: decays over all steps. Shaped by `steps`, so raising `steps` on resume
   jumps the lr back up; `train()` prints a warning when a resume changes the lr.
 - `"constant"`: what the first Colab run used (lr 3e-4). Checkpoints without

@@ -583,3 +583,37 @@ commit(s).
   0.092 / 0.084 at 2k / 6k / 10k / 14k / 18k, EMA val 1.40 / 0.83 / 0.68 / 0.64 / 0.61,
   no spikes); from scratch, the action embedding trains at the base rate with no weight
   decay (`fresh_param_lr_mult` applies only to warm starts).
+
+### 36. Is it capacity? A size sweep on the run-and-gun (started 2026-11-29)
+- **Why:** at 20k steps the 256 x 12 model (14.7M parameters) runs both ways but its
+  loss ignores jump and shoot (entry 35), and the loss curve was flattening. If the
+  small-sprite keys are a capacity limit, bigger models should pick them up at the
+  same step on the same data; and loss against size, at equal steps, is a first look
+  at a scaling law for these models.
+- **Design:** four sizes on identical settings and the identical clip stream (same data
+  seed), all on one 60k-step wsd schedule and paused at step 20,000 with the new
+  `TrainConfig.stop_at`, so every run has seen the same 1.28M clips at constant lr 1e-3
+  and any of them can be resumed later as if it had never stopped. Head width 64.
+
+  | run | width x depth | parameters | TFLOP a clip | GPU |
+  |---|---|---|---|---|
+  | `gunner-dit128x6-causal` | 128 x 6 | 2.0M | 0.034 | A100-40GB |
+  | `gunner-dit256x12-causal` (entry 35, paused at 20k) | 256 x 12 | 14.7M | 0.176 | A100-40GB |
+  | `gunner-dit512x12-causal` | 512 x 12 | 58.2M | 0.527 | A100-40GB |
+  | `gunner-dit768x12-causal` | 768 x 12 | 130.3M | 1.051 | H100 (~53 GB of activations) |
+
+  One learning rate for all (1e-3), on purpose: a confound, but the rate the width-256
+  lr probe found best (CLAUDE.md, "The peak is measured"), and one fewer thing to
+  change. Wider models may want less; a spike would show it, and every 2,000-step
+  checkpoint is kept to rewind.
+- **Speeds at the start (clips/s, achieved TFLOPS):** 128 x 6 on an A100: 252, 8.5;
+  512 x 12 on an A100: 167, 88 (27 GB); 768 x 12 on an H100: **307, 322** (42 GB) --
+  the largest model is the fastest run, the H100 being ~3.7x the A100 here. 20k steps
+  take ~1.4 h, ~2.1 h and ~1.2 h: about $3, $4.5 and $4.6.
+- **To measure at each checkpoint:** EMA validation loss; the run-and-gun benchmarks;
+  the loss gap when only jump or only shoot is flipped (entry 35's test).
+- **Gotchas on the way:** `modal app stop` asks for confirmation and, with no terminal,
+  aborts (use `-y`), so the 256 run went past 20k before it stopped; its 20k checkpoint
+  is the comparison point. Three `modal run`s at once hit "App create rate limit
+  exceeded" on the third; launch them a little apart.
+
