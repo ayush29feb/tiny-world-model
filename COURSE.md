@@ -482,6 +482,10 @@ that shows the effect (4k steps, 512 x 12 or smaller, ~$1 each on an A100).
 
 New ideas land here first, then get a home above.
 
+- (2026-11-30) Experiments as configs: with Hydra groups (game, task, model size) every
+  "break it" ablation is one override and a sweep is `-m` -- worth an episode in
+  Module 1 on organising experiments so a run is reproducible from one line.
+
 - (2026-11-30) Compute calculator: given width, depth, tokens and chip, predict
   clips/s, memory and cost -- a small script from the formulas in E1.1-1.3, checked
   against every measured run.

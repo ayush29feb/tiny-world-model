@@ -854,4 +854,15 @@ commit(s).
   `TrainConfig` in sections (model, data, loss, optim, eval, checkpoint), one table of
   per-game data wiring (`data.GAMES`), and a `Trainer` with small methods. Old flat
   checkpoint configs still load (`TrainConfig.from_dict`, tested).
+- **Then Hydra** (same day). The config sections became a Hydra schema: one
+  `configs/train.yaml` plus groups `game/` (dino, explore, gunner, mix), `task/`
+  (video, world) and `model/` (sizes), overridden on the command line
+  (`python -m tiny_world_model.train game=gunner task=world model=dit512x12 ...`, `-m`
+  for sweeps). What comes in kinds is a `_target_` built with `instantiate` -- each
+  game's dataset and clip stream, the task -- so the per-game table and the task picker
+  are gone: a new game or task is a YAML file. Modal composes on the laptop and sends
+  the finished config; its flags are now only the machine. Two gotchas: OmegaConf makes
+  frozen dataclasses read-only, so `DiTConfig`, `Patching` and `Schedule` are no longer
+  frozen; and a model that doesn't fit its game now fails at the first batch rather
+  than before the loop.
 

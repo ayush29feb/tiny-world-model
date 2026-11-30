@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from tiny_world_model.dit import DiT, DiTConfig
-from tiny_world_model.tasks import STRIP, key_strips, make_task, with_keys
+from tiny_world_model.tasks import STRIP, VideoTask, WorldTask, key_strips, with_keys
 from tiny_world_model.train import TrainConfig
 
 
@@ -26,19 +26,19 @@ def clips():
     return list(itertools.islice(clip_stream(1, clip_len=15, look="jungle"), 2))
 
 
-def test_auto_picks_the_world_task_for_a_causal_model_trained_on_prefixes(clips):
-    assert make_task(config(context_prob=0.5), "cpu", clips, clips).name == "world"
-    assert make_task(config(context_prob=0.0), "cpu", clips, clips).name == "video"
-    with pytest.raises(ValueError, match="causal"):
-        from dataclasses import replace
+def test_the_world_task_needs_a_causal_model(clips):
+    from dataclasses import replace
 
-        cfg = config(task="world")  # a flat name; it lives in cfg.eval
-        make_task(replace(cfg, model=replace(cfg.model, causal=False)), "cpu", clips, clips)
+    cfg = config()
+    assert VideoTask(replace(cfg, model=replace(cfg.model, causal=False)), "cpu", clips,
+                     clips).name == "video"
+    with pytest.raises(ValueError, match="causal"):
+        WorldTask(replace(cfg, model=replace(cfg.model, causal=False)), "cpu", clips, clips)
 
 
 def test_the_world_gif_is_the_real_clip_beside_a_rollout_from_its_first_frames(clips):
     cfg = config(context_prob=0.5)
-    task = make_task(cfg, "cpu", clips, clips)
+    task = WorldTask(cfg, "cpu", clips, clips)
     torch.manual_seed(0)
     out = task.samples(DiT(cfg.model).eval())
     assert out.shape == (4, 16, 64 + STRIP, 96)  # real 0, model 0, real 1, model 1

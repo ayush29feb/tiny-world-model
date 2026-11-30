@@ -69,14 +69,33 @@ def test_a_checkpoint_saved_with_a_flat_config_still_resumes(tmp_path):
     assert torch.load(tmp_path / "checkpoint.pt", weights_only=False)["step"] == 3
 
 
-def test_the_data_table_knows_each_games_looks_and_shape():
-    from games.gunner.game import THEMES
-    from tiny_world_model.data import GAMES, game_data
+@pytest.mark.parametrize("game", ["dino", "explore", "gunner", "mix"])
+def test_every_game_config_makes_clips_its_model_fits(game):
+    """A game's YAML names its dataset and clip stream; instantiated, they give clips of
+    the shape and keys the model it sets up expects."""
+    import itertools
 
-    assert set(GAMES["gunner"].looks) == set(THEMES)
-    with pytest.raises(ValueError, match="look"):
-        game_data("dino").check(DataConfig(game="dino", look="jungle"), DiTConfig())
-    with pytest.raises(ValueError, match="doesn't fit"):
-        game_data("explore").check(DataConfig(game="explore"), DiTConfig())
-    with pytest.raises(ValueError, match="game must be"):
-        game_data("chess")
+    from hydra.utils import instantiate
+
+    from tiny_world_model.config import compose
+
+    cfg = compose([f"game={game}", "task=world"])
+    m, n = cfg.model, cfg.model.frames - 1
+    clip = next(iter(instantiate(cfg.data.stream)(seed=0, clip_len=n)))
+    assert clip.frames.shape == (m.frames, m.height, m.width) and clip.actions.max() < m.actions
+    batch = next(itertools.islice(iter(instantiate(cfg.data.dataset)(
+        seed=0, clip_len=n, random_keys=cfg.data.random_keys)), 1))
+    assert tuple(batch["frames"].shape) == (m.frames, m.height, m.width)
+
+
+def test_groups_set_what_they_are_for():
+    from tiny_world_model.config import compose
+
+    world = compose(["game=gunner", "task=world", "model=dit512x12", "data.look=classic"])
+    assert (world.model.dim, world.model.heads, world.model.causal) == (512, 8, True)
+    assert (world.loss.context_prob, world.data.random_keys) == (0.5, 0.5)
+    assert world.data.dataset["look"] == world.data.stream["look"] == "classic"
+    assert world.eval.task["_target_"].endswith("WorldTask")
+    assert compose([]) .data.game == "dino" and not compose([]).model.causal
+    with pytest.raises(Exception, match="stepz"):
+        compose(["stepz=10"])

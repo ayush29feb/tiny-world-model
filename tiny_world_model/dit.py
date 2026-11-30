@@ -29,7 +29,7 @@ from torch import nn
 from tiny_world_model.tokenizer import Patching
 
 
-@dataclass(frozen=True)
+@dataclass
 class DiTConfig:
     # Clip shape the model is built for. The RoPE tables (and learned positions, if
     # used) are sized from it, so the model only works on clips of exactly this size.
@@ -495,9 +495,9 @@ class ButtonEmbedding(nn.Module):
         return self.table[ids] @ self.weight
 
 class DiT(nn.Module):
-    def __init__(self, config: DiTConfig = DiTConfig()) -> None:
+    def __init__(self, config: DiTConfig | None = None) -> None:
         super().__init__()
-        self.config = config
+        self.config = config = config or DiTConfig()
         c = config
         gt, gh, gw = c.grid
 

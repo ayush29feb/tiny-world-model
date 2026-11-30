@@ -325,7 +325,7 @@ table.files td:first-child { font-family: var(--font-mono); font-size: 0.85rem; 
         </div>
         <figcaption>Everything left of the dashed line runs without torch, so the games can run anywhere, and the engine doubles as ground truth when scoring a model. Everything right of it is one model, used three ways.</figcaption>
       </figure>
-      <p>The rest of this page follows a frame through that picture: from the engine, through the tokenizer and the transformer, into a loss, and back out as a frame you see in a window or a browser. Code excerpts are the real source (comments kept, docstrings dropped), taken at commit <code>6d484e4</code>.</p>
+      <p>The rest of this page follows a frame through that picture: from the engine, through the tokenizer and the transformer, into a loss, and back out as a frame you see in a window or a browser. Code excerpts are the real source (comments kept, docstrings dropped), taken at commit <code>0d5b637</code>.</p>
     </section>
 
     <!-- 01 Games -->
@@ -463,7 +463,7 @@ table.files td:first-child { font-family: var(--font-mono); font-size: 0.85rem; 
         <figcaption>The same 8 × 8 square in two consecutive frames is one token. Dino's 48 × 128 frame and the explorer's 64 × 96 both give 96 tokens per 2-frame block, which is why one model shape fits both.</figcaption>
       </figure>
       <div class="codefile"><span>tiny_world_model/tokenizer.py · patchify</span></div>
-      <pre class="code">def patchify(clips: torch.Tensor, patching: Patching = Patching()) -&gt; torch.Tensor:
+      <pre class="code">def patchify(clips: torch.Tensor, patching: Patching = PATCHING) -&gt; torch.Tensor:
     b, t, h, w = clips.shape
     gt, gh, gw = patching.grid(t, h, w)
     pt, ph, pw = patching.patch_t, patching.patch_h, patching.patch_w
@@ -729,7 +729,7 @@ return frames</pre>
     <section id="train">
       <span class="eyebrow">07 · Training</span>
       <h2>One loop, written so the GPU never waits</h2>
-      <p class="lead"><code>train(cfg)</code> is <code>Trainer(cfg).run()</code>. The <code>Trainer</code> builds the model, its EMA copy, the optimizer, the game's data stream and the task (video or world: how the run is validated and what its sample GIFs show) from a <code>TrainConfig</code> -- grouped into <code>model</code>, <code>data</code>, <code>loss</code>, <code>optim</code>, <code>eval</code> and <code>checkpoint</code> -- resumes from a checkpoint if one exists, then runs this:</p>
+      <p class="lead"><code>train(cfg)</code> is <code>Trainer(cfg).run()</code>. The <code>Trainer</code> builds the model, its EMA copy, the optimizer, the game's data stream and the task (video or world: how the run is validated and what its sample GIFs show) from a <code>TrainConfig</code> -- grouped into <code>model</code>, <code>data</code>, <code>loss</code>, <code>optim</code>, <code>eval</code> and <code>checkpoint</code>, and composed with Hydra from <code>configs/</code> (a game, a task and a model size, plus overrides) -- resumes from a checkpoint if one exists, then runs this:</p>
       <div class="codefile"><span>tiny_world_model/train.py · Trainer.run, Trainer.train_step</span></div>
       <pre class="code">def run(self) -&gt; DiT:
     cfg = self.cfg
@@ -924,7 +924,7 @@ for i, blk in enumerate(m.blocks):
       <p>A good reading order: <code>games/dino/game.py</code>, then <code>tokenizer.py</code>, then <code>DiT.forward</code>, then <code>flow_matching_loss</code> and <code>Stream</code>. <code>CLAUDE.md</code> in the repo is the detailed manual: every shape, measured number and gotcha.</p>
     </section>
 
-    <footer>Code excerpts are taken from the source at commit <code>6d484e4</code>. <a href="../">Home</a> · <a href="../session-notes/">Dino notes</a> · <a href="../explore-notes/">Explorer notes</a> · <a href="https://github.com/ayush29feb/tiny-world-model">GitHub</a></footer>
+    <footer>Code excerpts are taken from the source at commit <code>0d5b637</code>. <a href="../">Home</a> · <a href="../session-notes/">Dino notes</a> · <a href="../explore-notes/">Explorer notes</a> · <a href="https://github.com/ayush29feb/tiny-world-model">GitHub</a></footer>
   </main>
 </div>
 

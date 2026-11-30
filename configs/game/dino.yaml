@@ -1,0 +1,8 @@
+# @package _global_
+# The dino runner: 48 x 128, black and white, 3 actions (NOOP, JUMP, DUCK).
+# Validation clips are bot-only, so every validation loss ever recorded compares.
+data:
+  game: dino
+  dataset: {_target_: games.dino.dataset.DinoClips, _partial_: true}
+  stream: {_target_: games.dino.clip_stream, _partial_: true}
+model: {height: 48, width: 128, channels: 1, actions: 3, predict: velocity}

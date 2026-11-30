@@ -78,8 +78,7 @@ tiny_world_model/  the model (all torch)
   tokenizer.py     patchify / unpatchify clips into 2x8x8 tubelet tokens (lossless)
   dit.py           DiT: the diffusion transformer, DiTConfig, per-button action vectors
   flow.py          flow-matching loss, Euler samplers, rollout, Stream (KV cache)
-  config.py        TrainConfig in sections: model, data, loss, optim, eval, checkpoint
-  data.py          each game's clips for training: shape, looks, dataset, fixed clips
+  config.py        TrainConfig in sections (the schema); compose() with Hydra overrides
   train.py         Trainer: the loop, learning rate, EMA, checkpoints; train(cfg)
   tasks.py         what a run is for: video (clips from noise) or world (rolled out from
                    real frames, beside the real game, keys drawn under each frame)
@@ -103,6 +102,8 @@ docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-worl
   play/            the dino model in the browser (index.html) and its ONNX files (model/)
   explore/         the explorer model in the browser, the same way
   games/           every game and its benchmarks; images made by make.py
+configs/           Hydra: train.yaml, and groups game/ (dino explore gunner mix), task/
+                   (video world), model/ (dit64x2 ... dit768x12)
 modal_app.py       submit a training run to a GPU on Modal (the other way to train)
 COURSE.md          the tutorial plan: modules, episodes, "break it" ablations, video list
 benchmarks/        frozen mechanics benchmarks: <game>-<look> (gunner, explore x classic, random)
@@ -509,9 +510,9 @@ lives, then GAME OVER and the frame freezes. No model yet.
   the start. Without `random_hud` the bot never passed 22 kills (99th percentile
   16) and the tally's second row (24+) never appeared; with it, 28% of clips show it.
   Distance into a level adds nothing else: the level doesn't change with it.
-- **Training:** `modal run --detach modal_app.py --game gunner --actions 12
-  --random-keys 0.5 --context-prob 0.5 --causal ...` (`--game gunner` sets 64 x 96,
-  4 planes, `predict="data"`). A local smoke run (width 64 x 2, batch 4, 200 steps,
+- **Training:** `modal run --detach modal_app.py --run NAME --overrides "game=gunner
+  task=world model=dit512x12"` (`game=gunner` sets 64 x 96, 4 planes, 12 actions as 4
+  buttons, `predict="data"`; `task=world` causal, clean prefixes, random keys 0.5). A local smoke run (width 64 x 2, batch 4, 200 steps,
   MPS) trains, validates, samples and checkpoints: loss 1.85 -> 0.33, ~73 clips/s.
 - **Mechanics benchmark (`games/gunner/bench.py` on the shared `games/bench.py`,
   `benchmarks/gunner-<look>/`):** did the event happen as planned? 10 mechanics x 16 scenarios: run right, run left, wall
@@ -1035,18 +1036,39 @@ read off the frames (`measure.read_score`). On `dino-dit256x12-causal-rk`:
 - **`validation_loss`**: the velocity loss on fixed clips (seed 1), fixed noise and 8
   evenly spaced noise levels. Deterministic, and independent of the training schedule.
 
-### Configuration (`config.py`)
+### Configuration (`config.py`, `configs/`)
 
-`TrainConfig` is grouped by what each setting controls: `model` (DiTConfig), `data`
-(game, look, random_keys, seed, workers), `loss` (schedule, context_prob,
-action_dropout), `optim` (lr and its schedule, grad clip, EMA decay, the fresh-parameter
-multiplier), `eval` (task, validation, samples, rollout prompt and steps), `checkpoint`
-(dir, every, keep, init_from, reset_ema), and the run itself at the top (steps,
-stop_at, batch_size, device, amp, compile). Checkpoints save `asdict(cfg)`;
-`TrainConfig.from_dict` reads it back, including the flat configs saved before the
-sections existed (`config.FLAT` maps each old name to its section). `modal_app`'s flags
-keep their names and land in their sections. Each game's data wiring is one entry in
-`data.GAMES` (shape, looks, training dataset, fixed clips), not a chain of `if`s.
+Runs are composed with **Hydra**. The schema -- every setting, its type and default --
+is the `TrainConfig` dataclass, in sections: `model` (DiTConfig), `data`, `loss`,
+`optim`, `eval`, `checkpoint`, and the run itself on top (steps, stop_at, batch_size,
+device, amp, compile). `configs/train.yaml` picks one of each **config group** and
+anything can be overridden on the command line:
+
+```bash
+python -m tiny_world_model.train game=gunner task=world model=dit512x12 \
+    data.look=jungle optim.lr=3e-4 steps=60000 checkpoint.dir=runs/jungle
+python -m tiny_world_model.train --cfg job game=gunner task=world   # print, don't train
+python -m tiny_world_model.train -m model=dit256x12,dit512x12 ...   # a sweep, in turn
+```
+
+- **`game/`** (dino, explore, gunner, mix): the clips -- `data.dataset` and
+  `data.stream` as Hydra `_target_`s (partial: the trainer adds seed and clip_len) --
+  and the model shape they need (height, width, channels, actions, buttons, predict).
+  gunner's `data.look` (default jungle) reaches both by interpolation; mix's games are
+  `data.dataset.games=[explore,gunner]`.
+- **`task/`** (video, world): `eval.task`, a `_target_` (`tasks.VideoTask`,
+  `tasks.WorldTask`); world also sets causal, context_prob 0.5 and random_keys 0.5.
+- **`model/`**: sizes (dit64x2, dit128x8, dit256x12, dit512x12, dit768x12).
+- **`instantiate` builds what comes in kinds** -- the dataset, the fixed-clip stream,
+  the task -- so a new game or task is a YAML file, not a branch in the trainer.
+- `compose(overrides)` gives the same TrainConfig in Python (tests, Modal). `TrainConfig()`
+  with no Hydra is a dino video run (the notebook builds it directly). Checkpoints save
+  `asdict(cfg)`; `TrainConfig.from_dict` reads it back, including the flat configs
+  saved before the sections existed (`config.FLAT`).
+- Gotchas: config dataclasses can't be frozen (OmegaConf makes frozen nodes read-only,
+  so overrides fail); a model that doesn't fit its game now fails at the first batch
+  ("clips are ..., model expects ..."), not before -- Modal composes locally, so a typo
+  in an override still fails before a GPU starts.
 
 ### Training (`train.py`)
 
@@ -1061,8 +1083,7 @@ AdamW (fused on CUDA), peak lr 1e-3 after 500 linear warmup steps. Then `lr_deca
   (20% of the old run) but never trains cooled-down weights at a high rate again.
 - **`stop_at`** ends a call at that step without changing the schedule (the lr still
   follows `steps`), so runs of several sizes can share one schedule, pause at the
-  same step and be resumed later as if never stopped. Via Modal:
-  `--config '{"stop_at": 20000}'`.
+  same step and be resumed later as if never stopped: the override `stop_at=20000`.
 - `"cosine"`: decays over all steps. Shaped by `steps`, so raising `steps` on resume
   jumps the lr back up; `train()` prints a warning when a resume changes the lr.
 - `"constant"`: what the first Colab run used (lr 3e-4). Checkpoints without
@@ -1276,6 +1297,7 @@ a browser; the token lands in `~/.modal.toml`).
 
 ```bash
 modal run --detach modal_app.py --run dino-dit128-rope   # submit; prints a dashboard link
+modal run --detach modal_app.py --run jungle --gpu H100 --cpu 12 --overrides "game=gunner task=world model=dit512x12 data.workers=11 compile=true"
 modal app list                                           # running apps, with ids
 modal app logs ap-XXXX -f                                # follow a detached run
 modal app stop ap-XXXX                                   # kill it
@@ -1289,13 +1311,14 @@ modal volume get tiny-world-model runs/dino-dit128-rope artifacts/
   new `--run`.
 - **`--detach` or it dies with the terminal.** Without it, Ctrl-C (or a dropped
   connection) stops the container.
-- **`modal run modal_app.py --help` lists the flags.** They cover the knobs that get
-  tuned; the rest of `TrainConfig` goes through `--config` as JSON, merged over them,
-  nested by section or with the old flat names:
-  `--config '{"loss": {"schedule": {"shift": 1.0}}, "eval": {"val_every": 100}}'`. A key
-  that isn't a setting fails locally before the GPU starts (`test_modal_app.py`).
+- **Settings are Hydra overrides** (`--overrides "game=gunner task=world
+  loss.schedule.shift=1.0 eval.val_every=1000"`), composed from `configs/` on your
+  machine and sent to the container as a finished config, so a typo fails before a GPU
+  starts (`test_modal_app.py`). The flags are only the machine: `--run`, `--gpu`,
+  `--cpu`, `--timeout-hours`. Runs launched before Hydra used one flag per setting;
+  their commands in FINDINGS are history.
 - **The image is built from `uv_pip_install`, not from `pyproject.toml`**: torch, numpy
-  and Pillow, mirroring the `train` extra. The repo itself isn't installed; `games` and
+  and Pillow, mirroring the `train` extra, plus hydra-core (in its own layer). The repo itself isn't installed; `games` and
   `tiny_world_model` are copied in at container startup (`add_local_python_source`,
   `copy=False`), so editing them doesn't rebuild the ~3 GB torch layer. Local code is
   what runs — unlike Colab, nothing is cloned, so changes need no push.

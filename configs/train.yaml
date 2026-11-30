@@ -1,0 +1,27 @@
+# One training run. The schema (every setting and its default) is the TrainConfig
+# dataclass in tiny_world_model/config.py; this file picks a game, a task and a model
+# size from the groups beside it, and anything can be overridden on the command line:
+#
+#   python -m tiny_world_model.train game=gunner task=world model=dit512x12 \
+#       data.look=jungle optim.lr=3e-4 steps=60000 checkpoint.dir=runs/jungle
+#
+# Several runs at once: add -m and comma lists (model=dit256x12,dit512x12).
+defaults:
+  - train_schema
+  - game: dino
+  - task: video
+  - model: dit128x8
+  - _self_
+  # No output folders or log files from Hydra: checkpoint.dir is where a run writes.
+  - override hydra/job_logging: none
+  - override hydra/hydra_logging: none
+
+hydra:
+  run:
+    dir: .
+  sweep:
+    dir: .
+    subdir: .
+  output_subdir: null
+  job:
+    chdir: false

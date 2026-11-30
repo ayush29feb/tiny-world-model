@@ -1,0 +1,4 @@
+# @package _global_
+# Generate whole clips from noise: validated on whole clips, sampled from noise.
+eval:
+  task: {_target_: tiny_world_model.tasks.VideoTask, _partial_: true}

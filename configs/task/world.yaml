@@ -1,0 +1,9 @@
+# @package _global_
+# A playable world model: causal, trained half on clean prefixes so it can be rolled
+# forward, half on random keys so it learns the game rather than the bot; validated
+# on the rollout setting too, and sampled by rolling out from real frames.
+model: {causal: true}
+loss: {context_prob: 0.5}
+data: {random_keys: 0.5}
+eval:
+  task: {_target_: tiny_world_model.tasks.WorldTask, _partial_: true}

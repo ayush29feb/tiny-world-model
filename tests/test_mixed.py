@@ -47,20 +47,22 @@ def test_mixed_clips_use_controller_keys_from_both_games():
 
 def test_training_and_the_player_know_the_mixed_game():
     torch = pytest.importorskip("torch")
-    from tiny_world_model.config import DataConfig
-    from tiny_world_model.data import game_data
-    from tiny_world_model.dit import DiT, DiTConfig
+    from dataclasses import replace
+
+    from hydra.utils import instantiate
+
+    from tiny_world_model.config import compose
+    from tiny_world_model.dit import DiT
     from tiny_world_model.play import game_for
 
-    model = DiTConfig(height=64, width=96, channels=4, dim=32, depth=1, heads=2, causal=True,
-                      actions=C.NUM_KEYS, predict="data")
-    data = DataConfig(game="explore+gunner", random_keys=0.5)
-    game = game_data(data.game)
-    game.check(data, model)
-    dataset = game.dataset(data, 0, model.frames - 1)
+    cfg = compose(["game=mix", "task=world", "data.dataset.games=[explore,gunner]"])
+    model = replace(cfg.model, dim=32, depth=1, heads=2)
+    n = model.frames - 1
+    dataset = instantiate(cfg.data.dataset)(seed=0, clip_len=n, random_keys=0.5)
     batch = next(iter(torch.utils.data.DataLoader(dataset, batch_size=4)))
     assert batch["frames"].shape == (4, 32, 64, 96) and batch["actions"].shape == (4, 31)
-    assert [c.game for c in game.clips(data, 1, model.frames - 1, 4)] == list(GAMES) * 2
+    fixed = instantiate(cfg.data.stream)(seed=1, clip_len=n)
+    assert [next(fixed).game for _ in range(4)] == list(GAMES) * 2
     spec = game_for(DiT(model), "gunner")
     assert len(spec.keys) == C.NUM_KEYS and "gunner" in spec.name
     frames, keys = spec.prompts(np.random.default_rng(0)).next()

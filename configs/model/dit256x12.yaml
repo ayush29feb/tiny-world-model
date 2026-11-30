@@ -1,0 +1,4 @@
+# Width 256 x depth 12, 4 heads of 64.
+dim: 256
+depth: 12
+heads: 4

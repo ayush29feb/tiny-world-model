@@ -134,6 +134,8 @@ class WorldTask(VideoTask):
     name = "world"
 
     def __init__(self, cfg, device: str, val_clips: list, shown: list) -> None:
+        if not cfg.model.causal:
+            raise ValueError("the world task rolls a model forward; it needs model.causal")
         super().__init__(cfg, device, val_clips, shown)
         pt = cfg.model.patching.patch_t
         # The prompt: rollout_prompt real frames, at most half the clip, whole tubelets.
@@ -170,16 +172,3 @@ class WorldTask(VideoTask):
     def describe(self) -> str:
         return (f"rolled out from {self.prompt} real frames "
                 f"(real | model, {self.cfg.eval.rollout_steps} steps)")
-
-
-def make_task(cfg, device: str, val_clips: list, shown: list) -> VideoTask:
-    """`cfg.eval.task`: "video", "world", or "auto" -- world for a causal model trained on
-    clean prefixes (context_prob > 0), video otherwise."""
-    task = cfg.eval.task
-    if task == "auto":
-        task = "world" if cfg.model.causal and cfg.loss.context_prob > 0 else "video"
-    if task == "world" and not cfg.model.causal:
-        raise ValueError("the world task rolls a model forward; it needs causal=True")
-    if task not in ("video", "world"):
-        raise ValueError(f"task must be 'video', 'world' or 'auto', got {task!r}")
-    return (WorldTask if task == "world" else VideoTask)(cfg, device, val_clips, shown)

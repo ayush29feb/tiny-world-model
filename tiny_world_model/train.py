@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import itertools
 import math
 import re
 import shutil
@@ -32,6 +33,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 import torch
+from hydra.utils import instantiate
 from torch.utils.data import DataLoader
 
 from tiny_world_model.config import (  # noqa: F401 - re-exported for callers
@@ -42,7 +44,6 @@ from tiny_world_model.config import (  # noqa: F401 - re-exported for callers
     OptimConfig,
     TrainConfig,
 )
-from tiny_world_model.data import game_data
 from tiny_world_model.dit import DiT, DiTConfig
 from tiny_world_model.flow import flow_matching_loss
 
@@ -378,8 +379,6 @@ class Trainer:
         self.monitor = monitor or PrintMonitor()
         self.device = cfg.device or default_device()
         self.amp = cfg.amp and self.device == "cuda"
-        self.game = game_data(cfg.data.game)
-        self.game.check(cfg.data, cfg.model)
         lr_at(0, cfg)  # fail now, not mid-run, on an unknown lr_decay
 
         self.model = DiT(cfg.model).to(self.device)
@@ -397,22 +396,27 @@ class Trainer:
         if state is not None:
             self.opt.load_state_dict(state["opt"])
 
-        # Offsetting the data seed by the resume step avoids replaying clips trained on.
+        # The game's clips (data.dataset / data.stream: Hydra targets, set per game in
+        # configs/game). Clips have one more frame than actions. Offsetting the data seed
+        # by the resume step avoids replaying clips already trained on.
         clip_len = cfg.model.frames - 1
-        dataset = self.game.dataset(cfg.data, cfg.data.seed + self.start, clip_len)
+        dataset = instantiate(cfg.data.dataset)(
+            seed=cfg.data.seed + self.start, clip_len=clip_len, random_keys=cfg.data.random_keys)
         self.batches = iter(DataLoader(
             dataset, batch_size=cfg.batch_size, num_workers=cfg.data.workers,
             pin_memory=self.device == "cuda", persistent_workers=cfg.data.workers > 0))
 
         # Fixed clips from another seed: the validation set, and the sample GIF's clips
         # (the start of the same stream, so a sample sits beside the real clip that
-        # followed the same keys). How they are used is the task's.
-        from tiny_world_model.tasks import make_task
-
+        # followed the same keys). How they are used is the task's (eval.task).
         e = cfg.eval
-        val = self.game.clips(cfg.data, e.val_seed, clip_len, e.val_clips) if e.val_every else []
-        shown = self.game.clips(cfg.data, e.val_seed, clip_len, e.sample_clips)
-        self.task = make_task(cfg, self.device, val, shown)
+
+        def fixed(n: int) -> list:
+            stream = instantiate(cfg.data.stream)(seed=e.val_seed, clip_len=clip_len)
+            return list(itertools.islice(stream, n))
+
+        self.task = instantiate(e.task)(
+            cfg, self.device, fixed(e.val_clips) if e.val_every else [], fixed(e.sample_clips))
 
         # Compile a wrapper and keep `model` for checkpoints, so saved weights don't get
         # the wrapper's "_orig_mod." prefix and load either way.
@@ -549,3 +553,26 @@ class Trainer:
 def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
     """Train and return the EMA model."""
     return Trainer(cfg, monitor).run()
+
+
+def main() -> None:
+    """`python -m tiny_world_model.train [overrides]`: compose configs/train.yaml with
+    Hydra and train. `-m` runs a sweep (model=dit256x12,dit512x12), one run after
+    another; give each its own checkpoint.dir."""
+    import hydra
+    from omegaconf import OmegaConf
+
+    from tiny_world_model.config import CONFIGS, register
+
+    register()
+
+    @hydra.main(config_path=str(CONFIGS), config_name="train", version_base="1.3")
+    def run(cfg) -> None:
+        print(OmegaConf.to_yaml(cfg), flush=True)
+        train(OmegaConf.to_object(cfg))
+
+    run()
+
+
+if __name__ == "__main__":
+    main()

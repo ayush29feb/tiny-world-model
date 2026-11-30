@@ -1,0 +1,14 @@
+# @package _global_
+# Several colour games through one 20-key controller (a d-pad, A, B). Which games:
+# data.dataset.games (any of games.registry.MIX); the fixed clips take them in turn.
+data:
+  game: mix
+  dataset:
+    _target_: games.mixed_dataset.MixedClips
+    _partial_: true
+    games: [explore, gunner]
+  stream:
+    _target_: games.mixed.interleaved
+    _partial_: true
+    games: "${data.dataset.games}"
+model: {height: 64, width: 96, channels: 4, actions: 20, buttons: controller, predict: data}

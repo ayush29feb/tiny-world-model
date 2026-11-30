@@ -13,15 +13,19 @@ it. Checkpoints and sample GIFs go to the `tiny-world-model` Modal volume under
     modal volume ls tiny-world-model runs/my-run
     modal volume get tiny-world-model runs/my-run artifacts/   # bring the GIFs home
 
-`modal run modal_app.py --help` lists the flags. They cover the knobs that get tuned;
-anything else in TrainConfig goes through --config, as JSON merged over them:
+The run's settings are Hydra overrides of configs/train.yaml, composed here on your
+machine (so a typo fails before a GPU is rented) and sent to the container whole:
 
-    modal run --detach modal_app.py --run noisy --config '{"schedule": {"shift": 1.0}}'
+    modal run --detach modal_app.py --run jungle-512 --gpu H100 --cpu 12 \
+        --overrides "game=gunner task=world model=dit512x12 optim.lr=3e-4 steps=60000 \
+                     data.workers=11 compile=true checkpoint.keep=30"
+
+`python -m tiny_world_model.train --cfg job <overrides>` prints what they compose to.
 """
 
 from __future__ import annotations
 
-import json
+import shlex
 from pathlib import Path
 
 import modal
@@ -37,6 +41,9 @@ HOUR = 60 * 60
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .uv_pip_install("torch>=2.3", "numpy>=1.24", "pillow>=9")
+    # Its own layer, so adding it didn't rebuild the torch one. The container only
+    # instantiates (data and task targets); composing happens on your machine.
+    .uv_pip_install("hydra-core>=1.3")
     # The repo isn't pip-installed. These two packages are copied in at container
     # startup (copy=False), so editing them doesn't rebuild the ~3 GB torch image.
     .add_local_python_source("games", "tiny_world_model")
@@ -46,61 +53,15 @@ volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
 app = modal.App(APP_NAME, image=image)
 
 
-def build_overrides(
-    steps: int = 20_000,
-    batch_size: int = 64,
-    lr: float = 1e-3,
-    lr_decay: str = "wsd",
-    dim: int = 128,
-    depth: int = 8,
-    heads: int = 4,
-    positions: str = "rope",
-    frames: int = 32,
-    attention: str = "full",  # or "factorized"; see DiTConfig
-    causal: bool = False,  # block-causal in time, for a model that can be rolled forward
-    actions: int = 0,  # 0 = unconditional; 3 conditions on the dino game's actions
-    buttons: str = "",  # "" one vector per action; a layout ("gunner") one per button
-    action_dropout: float = 0.1,
-    guidance: float = 1.0,
-    context_prob: float = 0.0,  # share of clips trained as a rollout step; see TrainConfig
-    random_keys: float = 0.0,  # share of clips whose keys ignore the screen; see TrainConfig
-    init_from: str = "",  # another run's checkpoint to start from, on the volume
-    compile: bool = False,  # noqa: A002 - named after TrainConfig.compile
-    num_workers: int = 2,
-    config: str = "{}",
-    game: str = "dino",  # "explore", "gunner", a "+" mix ("explore+gunner") or "all":
-    # also sets the frame size and colours
-) -> dict:
-    """TrainConfig settings from the command line, in their sections (see
-    tiny_world_model/config.py): the flags, then `config` -- JSON, nested by section
-    or with flat names -- over them."""
-    from tiny_world_model.config import merge, nest
+def compose(run: str, overrides: str) -> dict:
+    """configs/train.yaml with these Hydra `overrides` (one string, split like a shell
+    line), checkpointing into the volume's runs/<run>: a plain dict, ready to send."""
+    from dataclasses import asdict
 
-    colour = game in ("explore", "gunner") or game == "all" or "+" in game  # 64 x 96
-    flags = {
-        "steps": steps, "batch_size": batch_size, "compile": compile, "game": game,
-        "lr": lr, "lr_decay": lr_decay, "num_workers": num_workers,
-        "action_dropout": action_dropout, "guidance": guidance,
-        "context_prob": context_prob, "random_keys": random_keys,
-        "init_from": init_from or None,
-        "model": {
-            "dim": dim, "depth": depth, "heads": heads, "positions": positions,
-            "frames": frames, "attention": attention, "causal": causal,
-            "actions": actions, "buttons": buttons,
-            # A 512-value colour token is wider than the model, so predict clean
-            # frames, not velocity (see DiTConfig.predict).
-            **({"height": 64, "width": 96, "channels": 4, "predict": "data"} if colour else {}),
-        },
-    }
-    return merge(nest(flags), nest(json.loads(config)))
+    from tiny_world_model.config import compose as compose_config
 
-
-def build_config(run: str, overrides: dict):
-    """TrainConfig for `run`, checkpointing into the volume. Needs torch."""
-    from tiny_world_model.config import TrainConfig, merge
-
-    run_dir = str(Path(VOL) / "runs" / run)
-    return TrainConfig.from_dict(merge(overrides, {"checkpoint": {"dir": run_dir}}))
+    cfg = compose_config([*shlex.split(overrides), f"checkpoint.dir={VOL}/runs/{run}"])
+    return asdict(cfg)
 
 
 class GifMonitor:
@@ -137,13 +98,14 @@ class GifMonitor:
 # app is created, before --gpu/with_options applies, so it has to be the least
 # demanding GPU we would ever ask for.
 @app.function(volumes={VOL: volume}, gpu="T4", cpu=4.0, timeout=24 * HOUR)
-def run_training(run: str, overrides: dict) -> dict:
+def run_training(run: str, settings: dict) -> dict:
     """Train into <volume>/runs/<run>, resuming whatever is already there."""
     import torch
 
+    from tiny_world_model.config import TrainConfig
     from tiny_world_model.train import train
 
-    cfg = build_config(run, overrides)
+    cfg = TrainConfig.from_dict(settings)
     run_dir = Path(cfg.checkpoint.dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     # Name the card: --gpu is applied with with_options, so this is the only way to
@@ -163,81 +125,23 @@ def run_training(run: str, overrides: dict) -> dict:
 @app.local_entrypoint()
 def main(
     run: str = "dino-dit128-rope",
-    # "T4" is the cheapest and the only one measured: 115 clips/s at batch 64, but
-    # only ~8% of its peak FLOPS, so bigger cards scale badly until that improves.
-    # "A10" is the next step up; skip "L4", which has less bandwidth than a T4.
+    # Measured: T4 115 clips/s at width 128; A100-40GB 169 and H100 ~490 at 512 x 12
+    # causal -- the H100 does the most steps per dollar there.
     gpu: str = "T4",
-    cpu: float = 4.0,  # 2 data workers make far more clips than the GPU can train on
+    cpu: float = 4.0,  # give the data workers (data.workers) a core each, plus one
     timeout_hours: float = 24.0,  # Modal's maximum; a killed run resumes on re-submit
-    steps: int = 20_000,
-    batch_size: int = 64,
-    lr: float = 1e-3,
-    lr_decay: str = "wsd",
-    dim: int = 128,
-    depth: int = 8,
-    heads: int = 4,
-    positions: str = "rope",
-    frames: int = 32,
-    attention: str = "full",  # or "factorized": cheaper per layer, less expressive
-    # Block-causal attention in time: a tubelet-frame never sees a later one. Needed
-    # for a world model that gets rolled forward, and the setting where conditioning
-    # has to earn its keep. Causal in patch_t-frame steps, not frame by frame.
-    causal: bool = False,
-    # Condition on the keys pressed. 0 trains the unconditional model; for the dino
-    # game pass 3, which is len(games.dino.Action) -- NOOP, JUMP and DUCK.
-    actions: int = 0,
-    # How an action becomes a vector: "" one learned vector per key combination; a
-    # layout ("gunner", "controller", "explore", "dino") one per button, added up.
-    buttons: str = "",
-    action_dropout: float = 0.1,  # share of clips trained with no actions, for guidance
-    guidance: float = 1.0,  # classifier-free guidance for the sample GIFs; 1 = off
-    # Share of clips trained with a clean prefix, so the model can be rolled forward
-    # one tubelet-frame at a time (flow.rollout). Pair with --causal.
-    context_prob: float = 0.0,
-    # Share of clips recorded with keys that ignore the screen. The bot's keys follow
-    # the obstacles, so a model trained only on them learns its policy with the game.
-    random_keys: float = 0.0,
-    # Start from another run's weights rather than from scratch, e.g.
-    # "/vol/runs/dino-dit256x12-rope/checkpoint.pt". Not a resume: step 0, new
-    # optimizer, and the model may differ from the one that saved it.
-    init_from: str = "",
-    compile: bool = False,  # noqa: A002
-    num_workers: int = 2,
-    config: str = "{}",
-    # "dino", or "explore" for the 16-colour explorer (sets the model to 64 x 96 with 4
-    # colour planes; pass --actions 5, and --num-workers 4 with --cpu 6: a new map per
-    # clip makes data ~2.5x dearer than dino's).
-    game: str = "dino",
+    # Hydra overrides of configs/train.yaml, e.g. "game=gunner task=world
+    # model=dit512x12 optim.lr=3e-4 steps=60000". Empty: the default dino run.
+    overrides: str = "",
 ) -> None:
     """Submit one training run and follow its log until it finishes."""
-    overrides = build_overrides(
-        steps=steps,
-        batch_size=batch_size,
-        lr=lr,
-        lr_decay=lr_decay,
-        dim=dim,
-        depth=depth,
-        heads=heads,
-        positions=positions,
-        frames=frames,
-        attention=attention,
-        causal=causal,
-        actions=actions,
-        buttons=buttons,
-        action_dropout=action_dropout,
-        guidance=guidance,
-        context_prob=context_prob,
-        random_keys=random_keys,
-        init_from=init_from,
-        compile=compile,
-        num_workers=num_workers,
-        config=config,
-        game=game,
-    )
-    print(f"submitting {run!r} on {gpu}: {json.dumps(overrides)}")
+    import json
+
+    settings = compose(run, overrides)
+    print(f"submitting {run!r} on {gpu}: {overrides or '(defaults)'}\n{json.dumps(settings)}")
     result = run_training.with_options(
         gpu=gpu, cpu=cpu, timeout=round(timeout_hours * HOUR)
-    ).remote(run, overrides)
+    ).remote(run, settings)
     print(
         f"finished {result['steps']} steps; {len(result['files'])} files in "
         f"{result['run_dir']}\n"

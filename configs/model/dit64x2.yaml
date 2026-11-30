@@ -1,0 +1,4 @@
+# Width 64 x depth 2, 2 heads of 32.
+dim: 64
+depth: 2
+heads: 2

@@ -23,6 +23,9 @@ class MixedClips(IterableDataset):
         super().__init__()
         self.seed, self.clip_len = seed, clip_len
         self.random_keys, self.weights, self.games = random_keys, weights, tuple(games)
+        from games.mixed import parse
+
+        parse("+".join(self.games))  # unknown names fail here, not in a worker
 
     def __iter__(self):
         # Each worker its own stream, or every worker would play the same games.

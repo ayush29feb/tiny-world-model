@@ -1,12 +1,19 @@
 """Everything a training run is set by, grouped by what it controls.
 
-    TrainConfig(
-        model=DiTConfig(dim=512, depth=12, heads=8, causal=True, actions=12),
-        data=DataConfig(game="gunner", look="jungle", random_keys=0.5),
-        loss=LossConfig(context_prob=0.5),
-        optim=OptimConfig(lr=3e-4),
-        steps=60_000,
-    )
+These dataclasses are the schema. Runs are composed with Hydra from `configs/`: one
+`train.yaml`, and config groups for the parts that come in kinds -- `game` (its clips
+and the model shape they need), `task` (video or world) and `model` (sizes):
+
+    python -m tiny_world_model.train game=gunner task=world model=dit512x12 \
+        data.look=jungle optim.lr=3e-4 steps=60000
+
+    cfg = compose(["game=gunner", "task=world"])        # the same, in Python
+
+Things that come in kinds are named by `_target_` and built with Hydra's
+`instantiate`: the game's training dataset and fixed-clip stream (`data.dataset`,
+`data.stream`) and the task (`eval.task`), so adding a game or a task is a YAML file,
+not another branch in the trainer. `TrainConfig()` with no Hydra at all is a dino
+video run.
 
 - `model` -- the network (tiny_world_model.dit.DiTConfig).
 - `data` -- which game's clips, in which look, with how many random keys.
@@ -24,6 +31,8 @@ including the flat configs of checkpoints saved before the sections existed.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
 
 from tiny_world_model.dit import DiTConfig
 from tiny_world_model.flow import Schedule
@@ -44,6 +53,14 @@ class DataConfig:
     random_keys: float = 0.0
     seed: int = 0
     workers: int = 2  # DataLoader processes making clips
+    # How to make the clips, as Hydra targets (partial: the trainer adds the seed and
+    # clip_len). `dataset` is the training stream, an IterableDataset given
+    # random_keys; `stream` the fixed clips for validation and samples. Set per game
+    # by configs/game/*.yaml.
+    dataset: Any = field(default_factory=lambda: {
+        "_target_": "games.dino.dataset.DinoClips", "_partial_": True})
+    stream: Any = field(default_factory=lambda: {
+        "_target_": "games.dino.clip_stream", "_partial_": True})
 
 
 @dataclass
@@ -78,10 +95,11 @@ class OptimConfig:
 
 @dataclass
 class EvalConfig:
-    # What the run is for (tiny_world_model/tasks.py): "video" (whole clips from
-    # noise), "world" (rolled forward from real frames, as played), or "auto" (world
-    # for a causal model trained on clean prefixes).
-    task: str = "auto"
+    # What the run is for, a Hydra target (tiny_world_model/tasks.py): VideoTask
+    # (whole clips from noise) or WorldTask (rolled forward from real frames, as
+    # played). Set by configs/task/*.yaml.
+    task: Any = field(default_factory=lambda: {
+        "_target_": "tiny_world_model.tasks.VideoTask", "_partial_": True})
     log_every: int = 50
     val_every: int = 250  # 0 turns validation off
     val_clips: int = 32
@@ -194,3 +212,25 @@ def merge(base: dict, over: dict) -> dict:
         out[key] = (merge(out[key], value) if isinstance(value, dict)
                     and isinstance(out.get(key), dict) else value)
     return out
+
+
+CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+
+
+def register() -> None:
+    """Make TrainConfig the schema configs/train.yaml builds on ("train_schema")."""
+    from hydra.core.config_store import ConfigStore
+
+    ConfigStore.instance().store(name="train_schema", node=TrainConfig)
+
+
+def compose(overrides: list[str] | tuple[str, ...] = ()) -> TrainConfig:
+    """configs/train.yaml with Hydra `overrides` ("game=gunner", "optim.lr=3e-4"), as
+    a TrainConfig -- what `python -m tiny_world_model.train` would train."""
+    from hydra import compose as hydra_compose
+    from hydra import initialize_config_dir
+    from omegaconf import OmegaConf
+
+    register()
+    with initialize_config_dir(str(CONFIGS), version_base="1.3"):
+        return OmegaConf.to_object(hydra_compose("train", overrides=list(overrides)))

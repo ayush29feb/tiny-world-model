@@ -1,0 +1,8 @@
+# @package _global_
+# The top-down explorer: 64 x 96, 16 colours as 4 bit planes, 5 actions.
+# A 512-value colour token is wider than the model, so it predicts clean frames.
+data:
+  game: explore
+  dataset: {_target_: games.explore.dataset.ExploreClips, _partial_: true}
+  stream: {_target_: games.explore.rollout.clip_stream, _partial_: true}
+model: {height: 64, width: 96, channels: 4, actions: 5, predict: data}

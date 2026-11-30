@@ -19,7 +19,7 @@ from dataclasses import dataclass
 import torch
 
 
-@dataclass(frozen=True)
+@dataclass
 class Patching:
     patch_t: int = 2
     patch_h: int = 8
@@ -42,7 +42,10 @@ class Patching:
         return frames // self.patch_t, height // self.patch_h, width // self.patch_w
 
 
-def patchify(clips: torch.Tensor, patching: Patching = Patching()) -> torch.Tensor:
+PATCHING = Patching()  # the default: 2 x 8 x 8 tubelets
+
+
+def patchify(clips: torch.Tensor, patching: Patching = PATCHING) -> torch.Tensor:
     """(B, T, H, W) -> (B, num_tokens, patch_dim)."""
     b, t, h, w = clips.shape
     gt, gh, gw = patching.grid(t, h, w)
@@ -53,7 +56,7 @@ def patchify(clips: torch.Tensor, patching: Patching = Patching()) -> torch.Tens
 
 
 def unpatchify(
-    tokens: torch.Tensor, frames: int, height: int, width: int, patching: Patching = Patching()
+    tokens: torch.Tensor, frames: int, height: int, width: int, patching: Patching = PATCHING
 ) -> torch.Tensor:
     """(B, num_tokens, patch_dim) -> (B, T, H, W). The exact inverse of patchify."""
     b = tokens.shape[0]
@@ -79,7 +82,7 @@ def to_bool(x: torch.Tensor) -> torch.Tensor:
 
 
 def encode(
-    frames: torch.Tensor, patching: Patching = Patching(), channels: int = 1
+    frames: torch.Tensor, patching: Patching = PATCHING, channels: int = 1
 ) -> torch.Tensor:
     """Clips -> tokens of +-1 values, for any game.
 
@@ -101,7 +104,7 @@ def encode(
 
 def decode(
     tokens: torch.Tensor, frames: int, height: int, width: int,
-    patching: Patching = Patching(), channels: int = 1,
+    patching: Patching = PATCHING, channels: int = 1,
 ) -> torch.Tensor:
     """Tokens -> clips: bool for channels=1, uint8 palette indices otherwise. Each value
     is thresholded at 0, so noisy or generated tokens decode to valid frames."""

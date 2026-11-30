@@ -127,15 +127,16 @@ def test_mixes_name_any_colour_games():
 
 def test_training_accepts_any_mix():
     pytest.importorskip("torch")
-    from tiny_world_model.config import DataConfig
-    from tiny_world_model.data import game_data
-    from tiny_world_model.dit import DiTConfig
+    from hydra.utils import instantiate
 
-    model = DiTConfig(height=64, width=96, channels=4, actions=20, causal=True, predict="data")
-    for game in ("explore+gunner", "skyraid+glide+crossing", "all"):
-        game_data(game).check(DataConfig(game=game), model)
-    with pytest.raises(ValueError):
-        game_data("glide+chess")
+    from tiny_world_model.config import compose
+
+    for games in ("[explore,gunner]", "[skyraid,glide,crossing]"):
+        cfg = compose(["game=mix", f"data.dataset.games={games}"])
+        instantiate(cfg.data.dataset)(seed=0, clip_len=31)
+    cfg = compose(["game=mix", "data.dataset.games=[glide,chess]"])
+    with pytest.raises(ValueError, match="chess"):
+        instantiate(cfg.data.dataset)(seed=0, clip_len=31)
 
 
 def test_the_launcher_drives_every_game(monkeypatch):

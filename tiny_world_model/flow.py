@@ -42,7 +42,7 @@ def shift_t(t: torch.Tensor, shift: float) -> torch.Tensor:
     return 1 - shift * noise / (1 + (shift - 1) * noise)
 
 
-@dataclass(frozen=True)
+@dataclass
 class Schedule:
     """Which noise levels training spends its steps on.
 
@@ -67,6 +67,9 @@ class Schedule:
         else:
             raise ValueError(f"unknown dist {self.dist!r}; use 'logit_normal' or 'uniform'")
         return shift_t(t, self.shift)
+
+
+SCHEDULE = Schedule()  # the default: logit-normal shifted by 3
 
 
 def _check_clip_shape(model: DiT, frames: torch.Tensor) -> None:
@@ -128,7 +131,7 @@ def flow_matching_loss(
     model: DiT,
     frames: torch.Tensor,
     actions: torch.Tensor | None = None,
-    schedule: Schedule = Schedule(),
+    schedule: Schedule = SCHEDULE,
     action_dropout: float = 0.0,
     context_prob: float = 0.0,
 ) -> torch.Tensor:

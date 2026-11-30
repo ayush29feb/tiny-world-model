@@ -1,0 +1,4 @@
+# Width 768 x depth 12, 12 heads of 64.
+dim: 768
+depth: 12
+heads: 12

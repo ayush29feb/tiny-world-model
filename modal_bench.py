@@ -19,7 +19,7 @@ import json
 
 import modal
 
-from modal_app import HOUR, build_config, image
+from modal_app import HOUR, compose, image
 
 # modal_app is imported above, so the container needs its source as well.
 bench_image = image.add_local_python_source("modal_app")
@@ -63,8 +63,8 @@ def build_variants(
     lrs: str = "",
     compare_compile: bool = False,
 ) -> list[dict]:
-    """The cross product of model shapes, batch sizes, learning rates and compile, as
-    TrainConfig overrides. Model fields go under "model", which build_config expects."""
+    """The cross product of model shapes, batch sizes, learning rates and compile, each
+    a dict of TrainConfig settings by section, to merge over a composed config."""
     variants = []
     for shape in models.split(","):
         model = model_overrides(shape, attention)
@@ -111,9 +111,9 @@ def time_variants(variants: list[dict], steps: int, validate: bool = False) -> l
         label = variant.pop("label")
         print(f"  {label}", flush=True)
         try:
-            from tiny_world_model.config import merge
+            from tiny_world_model.config import TrainConfig, merge
 
-            cfg = build_config("bench", merge(variant, {
+            cfg = TrainConfig.from_dict(merge(variant, {
                 "steps": steps,
                 "optim": {"lr_decay": "constant" if validate else "wsd",
                           "warmup_steps": 100 if validate else 1},
@@ -167,10 +167,11 @@ def profile_step(overrides: dict, steps: int) -> str:
     import torch
     from torch.profiler import ProfilerActivity, profile
 
+    from tiny_world_model.config import TrainConfig
     from tiny_world_model.dit import DiT
     from tiny_world_model.flow import flow_matching_loss
 
-    cfg = build_config("profile", overrides)
+    cfg = TrainConfig.from_dict(overrides)
     card = torch.cuda.get_device_name(0)
     model = DiT(cfg.model).cuda()
     opt = torch.optim.AdamW(model.parameters(), lr=1e-4, fused=True)
@@ -219,26 +220,31 @@ def main(
     cpu: float = 8.0,
     # Named --trace, not --profile: `modal run` has its own --profile flag.
     trace: bool = False,  # instead of timing, profile the kernels of the first batch
+    # Hydra overrides of configs/train.yaml every variant starts from, e.g.
+    # "game=gunner task=world" (the variants then set the model, batch, lr, compile).
+    overrides: str = "",
 ) -> None:
     """Time the training step across batch sizes on one GPU, and print a table."""
+    from tiny_world_model.config import merge
+
+    base = compose("bench", overrides)
     first = int(batch_sizes.split(",")[0])
     if trace:
         print(f"profiling batch {first} on {gpu}")
         print(
             profile_step.with_options(gpu=gpu, cpu=cpu).remote(
-                {
+                merge(base, {
                     "batch_size": first,
                     "compile": compile,
                     "model": model_overrides(models.split(",")[0], attention),
-                },
+                }),
                 min(steps, 20),
             )
         )
         return
 
-    variants = build_variants(
-        models, attention, batch_sizes, compile, num_workers, lrs, compare_compile
-    )
+    variants = [merge(base, v) for v in build_variants(
+        models, attention, batch_sizes, compile, num_workers, lrs, compare_compile)]
 
     print(f"timing {len(variants)} variants on {gpu}, {steps} steps each")
     results = time_variants.with_options(gpu=gpu, cpu=cpu).remote(
