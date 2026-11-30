@@ -79,6 +79,8 @@ tiny_world_model/  the model (all torch)
   dit.py           DiT: the diffusion transformer, DiTConfig, per-button action vectors
   flow.py          flow-matching loss, Euler samplers, rollout, Stream (KV cache)
   train.py         training loop: TrainConfig, train(), checkpoints, EMA
+  tasks.py         what a run is for: video (clips from noise) or world (rolled out from
+                   real frames, beside the real game, keys drawn under each frame)
   render.py        clips -> animated GIF grid
   notebook.py      LiveMonitor: live loss plot + generated clips in Colab/Jupyter
   play.py          play the model in a window, or record long rollouts with a key bar
@@ -1119,6 +1121,15 @@ step-to-step noise the EMA removes, so expect the green and orange val lines to
 meet during the cooldown. Grad clip 1.0,
 batch 64. Every 250 steps it computes the validation loss for both the trained and the
 EMA weights; both are plotted with the training loss.
+**Two tasks, two monitors (`tasks.py`, `TrainConfig.task`).** A *video* run is
+validated on whole clips at 8 noise levels and its GIFs are clips from noise. A *world*
+run (auto: causal with `context_prob > 0`) is validated on that and on the rollout
+setting (`val_rollout`: the first `rollout_prompt` frames clean, loss on the rest), and
+its GIFs roll the EMA model out from 8 real frames with `Stream` at `rollout_steps` (4,
+as played), real clip beside model, keys drawn under every frame. The old monitor
+sampled every model from noise -- a task a playable model never runs -- so its GIFs
+showed a shuffling world while play was steady.
+
 **Samples always come from an EMA of the weights**, drawn from the same fixed noise each
 time so progress is comparable. The EMA decay warms up as `min(0.999, (1+n)/(10+n))`
 over its n updates (see the gotcha below). The samples panel shows the fraction of

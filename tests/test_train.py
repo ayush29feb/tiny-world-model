@@ -460,7 +460,10 @@ def test_a_conditioned_run_trains_samples_and_checkpoints(tmp_path):
     )
     train(cfg, monitor=recorder)
 
-    assert recorder.samples and recorder.samples[-1][1].shape == (2, 4, 48, 128)
+    from tiny_world_model.tasks import STRIP
+
+    # Each frame has its keys drawn under it.
+    assert recorder.samples and recorder.samples[-1][1].shape == (2, 4, 48 + STRIP, 128)
     assert any("val_loss" in metrics for _, metrics in recorder.logs)
     state = torch.load(tmp_path / "checkpoint.pt", weights_only=False)
     assert state["config"]["model"]["actions"] == len(Action)

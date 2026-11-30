@@ -35,7 +35,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from tiny_world_model.dit import DiT, DiTConfig
-from tiny_world_model.flow import Schedule, flow_matching_loss, sample, validation_loss
+from tiny_world_model.flow import Schedule, flow_matching_loss
 
 
 @dataclass
@@ -105,6 +105,14 @@ class TrainConfig:
 
     # Validation loss on fixed clips, fixed noise and evenly spaced noise levels. Unlike
     # the training loss it doesn't depend on the schedule, so runs can be compared.
+    # What the run is for, and so how it is validated and what the sample GIF shows
+    # (tiny_world_model/tasks.py): "video" (whole clips from noise), "world" (rolled
+    # forward from `rollout_prompt` real frames, `rollout_steps` Euler steps a
+    # tubelet, as the model is played), or "auto": world for a causal model trained
+    # on clean prefixes, video otherwise.
+    task: str = "auto"
+    rollout_prompt: int = 8
+    rollout_steps: int = 4
     val_every: int = 250  # 0 turns it off
     val_clips: int = 32
     val_seed: int = 1  # a different seed from training data
@@ -144,6 +152,9 @@ class PrintMonitor:
             gpu += f"  {metrics['gpu_mem_gb']:.1f} GB"
         if "val_loss" in metrics:
             gpu += f"  val {metrics['val_loss']:.4f} (EMA {metrics['val_loss_ema']:.4f})"
+        if "val_rollout" in metrics:
+            gpu += (f"  rollout {metrics['val_rollout']:.4f} "
+                    f"(EMA {metrics['val_rollout_ema']:.4f})")
         print(
             f"step {step:6d}  loss {metrics['loss']:.4f}  "
             f"{metrics['clips_per_sec']:.0f} clips/s  {metrics['tflops']:.1f} TFLOPS  "
@@ -577,26 +588,14 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
     )
     batches = iter(loader)
 
-    # A fixed validation set: clips from a different seed, and fixed noise to go with them.
-    val_frames = val_noise = val_actions = None
-    if cfg.val_every > 0:
-        clips = game_clips(cfg, cfg.val_seed, cfg.val_clips)
-        val_frames = torch.stack([torch.from_numpy(c.frames) for c in clips]).to(device)
-        if cfg.model.actions:
-            val_actions = torch.stack([torch.from_numpy(c.actions) for c in clips]).to(device)
-        gen = torch.Generator(device=device).manual_seed(cfg.val_seed)
-        val_noise = torch.randn(
-            cfg.val_clips, cfg.model.num_tokens, cfg.model.token_dim,
-            generator=gen, device=device,
-        )
+    # A fixed validation set (clips from a different seed, fixed noise) and fixed
+    # sample clips (the start of the same stream, so a sample can be held up against
+    # the real clip that followed the same keys). How they are used is the task's.
+    from tiny_world_model.tasks import make_task
 
-    # Actions for the sample clips, fixed so the same thing is asked for every time.
-    # Taken from the start of the validation seed's stream, so a sample can be held up
-    # against the real clip that followed the same key presses.
-    sample_actions = None
-    if cfg.model.actions:
-        shown = game_clips(cfg, cfg.val_seed, cfg.sample_clips)
-        sample_actions = torch.stack([torch.from_numpy(c.actions) for c in shown]).to(device)
+    val_clips = game_clips(cfg, cfg.val_seed, cfg.val_clips) if cfg.val_every > 0 else []
+    shown = game_clips(cfg, cfg.val_seed, cfg.sample_clips)
+    task = make_task(cfg, device, val_clips, shown)
 
     # Compile a wrapper and keep `model` itself for checkpoints, so saved weights don't
     # get the wrapper's "_orig_mod." prefix and load either way.
@@ -607,6 +606,7 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
         f"tokens/clip={cfg.model.num_tokens}  batch={cfg.batch_size}  compile={cfg.compile}",
         flush=True,
     )
+    print(f"task {task.name}: samples {task.describe()}", flush=True)
 
     # Matmul FLOPs per clip, so each log can report the arithmetic actually achieved.
     # nvidia-smi's "GPU busy" only says a kernel was resident; TFLOPS against the
@@ -658,10 +658,10 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
             val_start = time.perf_counter()
             with torch.autocast("cuda", dtype=torch.float16, enabled=use_amp):
                 model.eval()
-                val["val_loss"] = validation_loss(model, val_frames, val_noise, val_actions)
+                val.update(task.validate(model))
                 model.train()
                 ema.eval()
-                val["val_loss_ema"] = validation_loss(ema, val_frames, val_noise, val_actions)
+                val.update({f"{k}_ema": v for k, v in task.validate(ema).items()})
             paused += time.perf_counter() - val_start
 
         if done % cfg.log_every == 0 or done == end or val:
@@ -689,18 +689,7 @@ def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
         if done % cfg.sample_every == 0 or done == end:
             sampling_start = time.perf_counter()
             ema.eval()
-            gen = torch.Generator(device=device).manual_seed(cfg.sample_seed)
-            shift = cfg.schedule.shift if cfg.sample_shift is None else cfg.sample_shift
-            clips = sample(
-                ema,
-                cfg.sample_clips,
-                steps=cfg.sample_steps,
-                generator=gen,
-                shift=shift,
-                actions=sample_actions,
-                guidance=cfg.guidance,
-            )
-            monitor.on_samples(done, clips.cpu())
+            monitor.on_samples(done, torch.from_numpy(task.samples(ema)))
             paused += time.perf_counter() - sampling_start
 
         if ckpt is not None and (done % cfg.checkpoint_every == 0 or done == end):
