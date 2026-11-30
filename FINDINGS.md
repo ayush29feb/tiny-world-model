@@ -1228,3 +1228,44 @@ all on H100s, batch 64, compiled, scored on the same EMA validation:
   train with it: the same run, same seed, with QK-norm, and see whether the spikes at
   ~2.8k and ~6.3k go.
 - Commit: this one.
+
+### 46. What the attention scores are: copy heads, not collapse (2026-11-30)
+
+Every layer and head of the key-free styles models (F45), recorded on 2 real clips at
+t = 0.1 / 0.5 / 0.9 with the raw weights: score percentiles, each row's top score and
+its margin over the second, the top weight after softmax, the effective number of keys
+(exp entropy), the share of a head's attention on its single most-attended key, q and k
+lengths, and three attention rows per head drawn over the frames. Reference run at
+2k-10k, the earlier run at 2k-10k, velocity at 2k.
+
+- **Two kinds of layer.** Most spread wide: a typical row's top weight 0.05-0.15,
+  attention over 30-230 keys. Two layers per run are sharp *copy* layers -- layers 5 and
+  7 with a reference (top weight 0.45-0.54, ~5 keys, 10-19% of rows over 90% on one
+  key; heads 6 and 7 of layer 7 one-hot in 50-60% of rows), layers 6 and 7 without.
+  Drawn on the frames, a layer-7 head's query on the hero's column puts 98% on the same
+  spot one tubelet-frame back: look where this was a moment ago. The diffuse layers
+  spread along structure (a layer-2 head reads the whole platform row in every frame).
+- **The extreme scores are one such head at heavy noise.** Layer 12 head 8 in the
+  reference run: largest score 106 / **177** / 120 / 70 / 73 at 2k / 4k / 6k / 8k / 10k,
+  every time at t = 0.1 (at t = 0.9: 58 / 81 / 68 / 56 / 56), every time a query and a
+  key at the *same row and column*, in the same or the neighbouring tubelet-frame. At 4k
+  a quarter of its rows at t = 0.1 were one-hot. With the frame mostly noise, it locks
+  hard onto "the same patch next door" -- a positional copy, not a pathology. It peaked
+  after the first spike (~2.8k), was still high just before the second (~6.3k) and
+  relaxed in the cooldown; the earlier run's extreme (94 by 10k) is its layer-6 copy
+  head, the same pattern, still growing.
+- **No sinks, no collapse.** No key takes more than 14% of any head's attention; the
+  typical row's top score sits at 6-29 by layer and stays put from 2k to 10k; entropy
+  per layer is steady. The most-attended key in most layers is a reference token -- in
+  layer 12 the reference gets 12% of all attention against ~6% for a frame.
+- **What does change between checkpoints:** the sharp layers sharpen (layer 5's rows
+  over 90%: 1.3% -> 10.7%; its keys per row 27 -> 5), layer 12 gets more selective
+  (keys per row 126 -> 30, its typical top score 10 -> 23), and the q and k lengths grow
+  in those layers. The diffuse layers barely move.
+- **For the spikes:** the one place scores run away is a copy head on near-noise input,
+  and it ran away *after* a spike, not before one. Checkpoints 2,000 steps apart can't
+  see a spike's moment, so this doesn't rule out logit growth, but nothing here looks
+  like the entropy collapse QK-norm prevents. The velocity model, which spiked too, had
+  no sharp layers at all at 2k (0.1% one-hot rows). If the spikes need explaining, the
+  next measurement is the scores logged every few hundred steps across one, not more
+  checkpoints. Charts: `artifacts/attn/` (not committed). Commit: this one.
