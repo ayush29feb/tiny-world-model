@@ -179,12 +179,13 @@ def gunner_theme(seed: int) -> GunnerTheme:
 _CLASSIC_SKYLINE = {"hills": "hills", "dunes": "dunes", "peaks": "peaks", "walls": "battlements"}
 
 
-def classic_theme() -> GunnerTheme:
-    """The game's first look: hand-made jungle, desert, snow and fortress."""
+def classic_theme(only: tuple[str, ...] | None = None) -> GunnerTheme:
+    """The game's first look: hand-made jungle, desert, snow and fortress -- or `only`
+    some of them (("jungle",): one biome everywhere)."""
     from games.gunner.game import CLASSIC_BIOMES
 
     looks = []
-    for i, b in enumerate(CLASSIC_BIOMES):
+    for i, b in enumerate(b for b in CLASSIC_BIOMES if only is None or b.name in only):
         layers = [(_CLASSIC_SKYLINE[b.ridge], b.far, 0.5, 10, 14, 0)]
         params = {k: getattr(b, k) for k in LEVEL_KEYS}
         looks.append(Look(b.name, b.sky, b.sky, 64, Color.WHITE if b.stars else -1, None,
@@ -194,4 +195,4 @@ def classic_theme() -> GunnerTheme:
                  "run1": S.PLAYER_RUN[1]}, list(S.SOLDIER_RUN),
                 {"whole": S.TURRET, "hit": S.TURRET_HIT, "rubble": S.RUBBLE},
                 S.BULLET, S.ENEMY_BULLET, list(S.BLAST), S.LIFE, False, int(Color.YELLOW))
-    return GunnerTheme("classic", looks, cast, {})
+    return GunnerTheme("classic" if only is None else "+".join(only), looks, cast, {})

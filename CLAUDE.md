@@ -439,6 +439,10 @@ lives, then GAME OVER and the frame freezes. No model yet.
   cooldown, bunker rate, enemy shot speed). Colour roles keep the cast clear of every
   zone's backdrop (`roles(rng, cast)`), tested over 60 worlds. Zones are 48 columns;
   each screen column's sky follows the zone of the ground under it.
+- **One biome** (`theme="jungle"`, or "desert", "snow", "fortress"): the classic cast and
+  physics with every zone that biome -- the simplest world, for getting the mechanics
+  learned first. `TrainConfig.look`, `clip_stream(look=)`, `bench --look jungle`
+  (`benchmarks/gunner-jungle`), and the player starts a model in the look it trained on.
 - **Classic** (`theme="classic"`, and 1 world in 10 at random): the hand-made jungle,
   desert, snow and fortress (`CLASSIC_BIOMES`): desert flatter with more soldiers,
   snow the most pits, fortress the most ledges and bunkers.

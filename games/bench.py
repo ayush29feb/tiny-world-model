@@ -175,7 +175,8 @@ def main(game) -> None:
     """`python -m games.<game>.bench build|check --look classic|random`."""
     p = argparse.ArgumentParser(description=game.__doc__.split("\n\n")[0])
     p.add_argument("command", choices=("build", "check"))
-    p.add_argument("--look", default="classic", choices=("classic", "random"))
+    p.add_argument("--look", default="classic",
+                   help="classic or random; the run-and-gun also takes one biome (jungle)")
     p.add_argument("--per", type=int, default=16, help="scenarios per mechanic")
     p.add_argument("--seed", type=int, default=0)
     a = p.parse_args()

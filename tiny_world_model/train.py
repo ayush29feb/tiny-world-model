@@ -88,8 +88,9 @@ class TrainConfig:
     # "all": keys from one shared controller, 20 combinations). The model must match;
     # see GAMES and MIXED.
     game: str = "dino"
-    # The run-and-gun's worlds: "random" (each level its own look and physics) or
-    # "classic" (the hand-made look and one set of physics, nothing hidden per world).
+    # The run-and-gun's worlds: "random" (each level its own look and physics),
+    # "classic" (the hand-made look and one set of physics, nothing hidden per world),
+    # or one classic biome everywhere ("jungle", "desert", "snow", "fortress").
     look: str = "random"
     data_seed: int = 0
     num_workers: int = 2
@@ -507,8 +508,10 @@ def param_groups(model: DiT, fresh: list[str], cfg: TrainConfig) -> list[dict]:
 def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:
     """Train and return the EMA model."""
     cfg = cfg or TrainConfig()
-    if cfg.look not in ("random", "classic") or (cfg.look != "random" and cfg.game != "gunner"):
-        raise ValueError(f"look {cfg.look!r}: 'random', or 'classic' for the run-and-gun")
+    from games.gunner.game import THEMES
+
+    if cfg.look not in THEMES or (cfg.look != "random" and cfg.game != "gunner"):
+        raise ValueError(f"look {cfg.look!r}: 'random', or for the run-and-gun one of {THEMES}")
     monitor = monitor or PrintMonitor()
     device = cfg.device or default_device()
     use_amp = cfg.amp and device == "cuda"

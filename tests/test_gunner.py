@@ -3,6 +3,7 @@
 import itertools
 
 import numpy as np
+import pytest
 
 from games.gunner import LEFT, NONE, NUM_ACTIONS, RIGHT, GunnerGame, action, level, parts
 from games.gunner.bots import Gunner
@@ -308,3 +309,14 @@ def test_replaying_a_clips_keys_gives_its_frames():
     finally:
         R.record = original
     assert all(ok for _, ok in checks) and {r for r, _ in checks} == {True, False}
+
+
+def test_a_one_biome_world_is_that_biome_everywhere_with_the_classic_cast():
+    from games.gunner.theme import classic_theme
+
+    g = GunnerGame(seed=4, theme="jungle")
+    assert [lk.name for lk in g.theme.looks] == ["jungle"]
+    assert set(level(g.seed, np.arange(-500, 500), g.config, g._table)["biome"]) == {0}
+    assert g.theme.cast.hero == classic_theme().cast.hero and g.config == GunnerConfig()
+    with pytest.raises(ValueError):
+        GunnerGame(seed=0, theme="moon")

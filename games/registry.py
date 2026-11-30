@@ -218,7 +218,7 @@ GAMES: dict[str, Entry] = {
         lambda b, g: C.from_explore(b.act(g)), _explore_params, _explore_set, _explore_warmup),
     "gunner": Entry(
         "gunner", "Run-and-gun", "left/right run, up or A jump, B shoot",
-        _gunner_make, ("classic", "random"), C.to_gunner, _gunner_bot,
+        _gunner_make, ("classic", "random", "jungle"), C.to_gunner, _gunner_bot,
         lambda b, g: C.from_gunner(b.act(g)), _gunner_params, _gunner_set, _gunner_warmup),
     "skyraid": _arcade("games.skyraid", "SkyRaid", "SkyBot", "Sky Raid",
                        "d-pad flies, B fires, A fires a spread"),

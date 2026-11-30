@@ -800,3 +800,14 @@ commit(s).
   of the time, and half the data is the bot's) and walls don't stop it; deaths and
   GAME OVER never happen on cue. Not measured: longer training, and fire with guidance.
 
+### 38. One world: the jungle only (2026-11-29)
+- **Why:** to get the core mechanics (run, jump, fire, walls, dying) learned before any
+  variety, take away the last of it: classic still cycles four biomes (jungle, desert,
+  snow, fortress) in 48-column zones, each with its own ground, sky, backdrop, pits and
+  mix of hills, ledges and enemies.
+- **`theme="jungle"`** (any one classic biome works): the classic cast and physics, every
+  zone the jungle -- navy night sky, hills, grass and dirt, water pits, bushes, soldiers
+  and bunkers. `TrainConfig.look = "jungle"`, `clip_stream(look=)`, the launcher's
+  looks, and `benchmarks/gunner-jungle` (built on the current rules). The player now
+  starts a model in the look it trained on (`model.trained_look`, from the checkpoint).
+

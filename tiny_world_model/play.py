@@ -99,6 +99,8 @@ def load(checkpoint: str | Path | None, device: str) -> DiT:
         raise SystemExit(f"{checkpoint} is not a block-causal model with actions")
     model = DiT(config)
     model.load_state_dict(state["ema"])
+    # The run-and-gun look it trained on, so the window starts it in that world.
+    model.trained_look = state["config"].get("look")
     return model.to(device).eval()
 
 
@@ -842,9 +844,9 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--game", choices=("explore", "gunner"),
                         help="which game to play, for a model trained on both")
-    parser.add_argument("--theme", choices=("classic", "random"), default="classic",
-                        help="start in the classic look (what models so far trained on) or "
-                             "in new random worlds")
+    parser.add_argument("--theme", default=None,
+                        help="classic, random, or one run-and-gun biome (jungle); default: "
+                             "the look the model trained on, else classic")
     parser.add_argument("--prompts", choices=("explore", "gunner"),
                         help="start from another game's real frames (keys translated): "
                              "e.g. an explorer model on the run-and-gun")
@@ -857,7 +859,9 @@ def main() -> None:
                              "python -m tiny_world_model.explore_eval")
         record(model, args.record, args.frames, args.steps, args.seed, args.keys, args.scale)
     else:
-        spec = game_for(model, args.game, args.theme)
+        theme = args.theme or getattr(model, "trained_look", None)
+        theme = "classic" if theme in (None, "random") and args.theme is None else theme
+        spec = game_for(model, args.game, theme)
         if args.prompts and args.prompts != spec.name:
             source = {"explore": EXPLORE, "gunner": GUNNER}[args.prompts]
             if (source.name, spec.name) not in KEY_TRANSLATIONS:
