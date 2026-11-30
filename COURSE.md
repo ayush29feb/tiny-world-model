@@ -65,6 +65,11 @@ factorized attention). Size a run before renting a GPU.
 ~490 clips/s, 88 -> ~258 TFLOPS), both at ~26-28% of their fp16 peak; the widest
 model was the *fastest* run on an H100. Throughput keeps rising for the first few
 thousand steps (375 -> 490), so time a run after warm-up, not in its first minute.
+Per dollar (Modal list prices, Nov 2026: A100-40GB $2.10/h, H100 $3.95/h): the A100
+does ~4,500 steps/$ of GPU time, the H100 ~6,200-7,000 -- **1.4-1.6x more steps per
+dollar on the H100**, about the same once ~$0.5/h of CPUs for the data workers is
+added to each (A100 ~3,700, H100 ~5,400-6,100). Faster *and* cheaper per step, as the
+A100 was against the T4: the bigger chip wins when the model fills it.
 - Have: CLAUDE.md "Measured speeds", F36, F38.
 
 **E1.4 Where the time goes: memory-bound, not FLOP-bound.** A kernel trace: ~63% of
