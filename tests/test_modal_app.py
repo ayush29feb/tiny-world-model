@@ -16,12 +16,12 @@ def test_default_flags_build_the_default_training_config():
 
     assert cfg.steps == 20_000
     assert cfg.batch_size == 64
-    assert cfg.lr_decay == "wsd"
+    assert cfg.optim.lr_decay == "wsd"
     assert cfg.model.dim == 128
     assert cfg.model.depth == 8
     assert cfg.model.positions == "rope"
     # Checkpoints must land on the mounted volume, or a killed run can't be resumed.
-    assert cfg.checkpoint_dir == f"{modal_app.VOL}/runs/run1"
+    assert cfg.checkpoint.dir == f"{modal_app.VOL}/runs/run1"
 
 
 def test_config_json_overrides_flags_and_keeps_its_siblings():
@@ -31,11 +31,11 @@ def test_config_json_overrides_flags_and_keeps_its_siblings():
     cfg = modal_app.build_config("run2", overrides)
 
     assert cfg.steps == 100
-    assert cfg.val_every == 0
+    assert cfg.eval.val_every == 0
     assert cfg.model.depth == 2
     assert cfg.model.dim == 128  # a partial "model" dict keeps the other flags
-    assert cfg.schedule.shift == 1.0
-    assert cfg.schedule.dist == "logit_normal"  # Schedule's own default
+    assert cfg.loss.schedule.shift == 1.0
+    assert cfg.loss.schedule.dist == "logit_normal"  # Schedule's own default
 
 
 def test_an_unknown_setting_fails_here_and_not_on_a_gpu():
@@ -58,7 +58,7 @@ def test_every_benchmark_variant_is_a_valid_training_config():
     )
 
     assert len(variants) == 2 * 2 * 2 * 2  # models x batches x lrs x compile on/off
-    assert {v["lr"] for v in variants} == {3e-4, 1e-3}
+    assert {v["optim"]["lr"] for v in variants} == {3e-4, 1e-3}
     for variant in variants:
         settings = {k: v for k, v in variant.items() if k != "label"}
         cfg = modal_app.build_config("bench", settings)
@@ -76,8 +76,8 @@ def test_action_flags_land_at_the_right_nesting_level():
     )
 
     assert cfg.model.actions == 3
-    assert cfg.action_dropout == 0.2
-    assert cfg.guidance == 2.5
+    assert cfg.loss.action_dropout == 0.2
+    assert cfg.eval.guidance == 2.5
 
 
 def test_training_is_unconditional_unless_actions_are_asked_for():
@@ -94,17 +94,17 @@ def test_causal_is_a_model_setting_and_defaults_to_off():
 
 def test_context_prob_is_a_training_setting():
     cfg = modal_app.build_config("run8", modal_app.build_overrides(context_prob=0.5))
-    assert cfg.context_prob == 0.5
+    assert cfg.loss.context_prob == 0.5
 
 
 def test_random_keys_is_a_training_setting():
     cfg = modal_app.build_config("run9", modal_app.build_overrides(random_keys=0.5))
-    assert cfg.random_keys == 0.5
+    assert cfg.data.random_keys == 0.5
 
 
 def test_game_explore_sets_the_colour_frame_shape():
     cfg = modal_app.build_config("run10", modal_app.build_overrides(game="explore", actions=5))
-    assert cfg.game == "explore"
+    assert cfg.data.game == "explore"
     assert (cfg.model.height, cfg.model.width, cfg.model.channels) == (64, 96, 4)
     assert cfg.model.predict == "data"  # its tokens are wider than the model
 
@@ -112,6 +112,16 @@ def test_game_explore_sets_the_colour_frame_shape():
 def test_game_explore_plus_gunner_is_one_colour_model_with_controller_keys():
     cfg = modal_app.build_config("run11", modal_app.build_overrides(game="explore+gunner",
                                                                     actions=20))
-    assert cfg.game == "explore+gunner"
+    assert cfg.data.game == "explore+gunner"
     assert (cfg.model.height, cfg.model.width, cfg.model.channels) == (64, 96, 4)
     assert cfg.model.predict == "data" and cfg.model.actions == 20
+
+
+def test_config_json_may_be_nested_by_section():
+    overrides = modal_app.build_overrides(
+        config='{"data": {"look": "jungle"}, "eval": {"val_every": 1000}, '
+               '"checkpoint": {"keep": 30}}',
+        game="gunner", actions=12)
+    cfg = modal_app.build_config("run5", overrides)
+    assert (cfg.data.look, cfg.eval.val_every, cfg.checkpoint.keep) == ("jungle", 1000, 30)
+    assert cfg.checkpoint.dir.endswith("runs/run5") and cfg.model.predict == "data"

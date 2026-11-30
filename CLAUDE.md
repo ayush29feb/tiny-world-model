@@ -78,7 +78,9 @@ tiny_world_model/  the model (all torch)
   tokenizer.py     patchify / unpatchify clips into 2x8x8 tubelet tokens (lossless)
   dit.py           DiT: the diffusion transformer, DiTConfig, per-button action vectors
   flow.py          flow-matching loss, Euler samplers, rollout, Stream (KV cache)
-  train.py         training loop: TrainConfig, train(), checkpoints, EMA
+  config.py        TrainConfig in sections: model, data, loss, optim, eval, checkpoint
+  data.py          each game's clips for training: shape, looks, dataset, fixed clips
+  train.py         Trainer: the loop, learning rate, EMA, checkpoints; train(cfg)
   tasks.py         what a run is for: video (clips from noise) or world (rolled out from
                    real frames, beside the real game, keys drawn under each frame)
   render.py        clips -> animated GIF grid
@@ -380,7 +382,7 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
 - **`games/registry.py`:** `GAMES[name]` = make(seed, look), looks, `to_game`, bot,
   `bot_key`, params/set_param, warmup (how a clip enters the game), in_mix. `MIX` =
   the 64 x 96 colour games. Dino is in the launcher but not the mix.
-- **Mixes:** `TrainConfig(game=...)` / `modal_app --game` take any "+"-joined list of
+- **Mixes:** `DataConfig(game=...)` / `modal_app --game` take any "+"-joined list of
   `MIX` ("explore+gunner", "skyraid+glide+crossing") or "all"; model 64 x 96, 4
   planes, 20 actions, predict="data". Validation interleaves the games.
 - **Clips/s per core:** explore 134, gunner 71, skyraid 46, glide 148, crossing 154,
@@ -448,7 +450,7 @@ lives, then GAME OVER and the frame freezes. No model yet.
   each screen column's sky follows the zone of the ground under it.
 - **One biome** (`theme="jungle"`, or "desert", "snow", "fortress"): the classic cast and
   physics with every zone that biome -- the simplest world, for getting the mechanics
-  learned first. `TrainConfig.look`, `clip_stream(look=)`, `bench --look jungle`
+  learned first. `DataConfig.look`, `clip_stream(look=)`, `bench --look jungle`
   (`benchmarks/gunner-jungle`), and the player starts a model in the look it trained on.
 - **Classic** (`theme="classic"`, and 1 world in 10 at random): the hand-made jungle,
   desert, snow and fortress (`CLASSIC_BIOMES`): desert flatter with more soldiers,
@@ -496,7 +498,7 @@ lives, then GAME OVER and the frame freezes. No model yet.
   tubelet's two actions and so can't tell "fire, nothing" from "nothing, fire". A press
   then always lands on a tubelet's first frame. Recording clears the buttons held from
   the lead-in. Benchmark prompts and plans follow the same cadence. Replaying a clip's
-  keys on a copy of its game gives its frames exactly (tested). `clip_stream(look="classic")` / `TrainConfig.look = "classic"` keeps every
+  keys on a copy of its game gives its frames exactly (tested). `clip_stream(look="classic")` / `DataConfig(look="classic")` keeps every
   level in the hand-made look and physics. A game over on the way in is kept 10% of the
   time. **~73 clips/s per core** with themes (mixed with the explorer ~103) -- use
   6+ DataLoader workers on an A100.
@@ -547,7 +549,7 @@ or WASD, A = Z/Space, B = X/J. What a key does is the game's business:
 
 - `to_explore` / `to_gunner` turn a key into the game's own action; `from_*` turn a
   bot's action into a key (a bot's jump is A).
-- **Mixed clips** (`mixed_stream`, `MixedClips`, `TrainConfig(game="explore+gunner")`):
+- **Mixed clips** (`mixed_stream`, `MixedClips`, `DataConfig(game="explore+gunner")`):
   each clip from one game at random (equal by default), made like that game's own
   clips, then 32 frames by its bot (keys read as the controller) or by random
   controller keys -- all 20, buttons included, in both games, so "B does nothing
@@ -624,7 +626,7 @@ rate. It is easy to end up with data that is mostly the first 500 frames.
 ### The data mix: `random_keys`
 
 The share of clips whose keys ignore the screen (`clip_stream`, `DinoClips`,
-`TrainConfig.random_keys`, `--random-keys`; default 0). Each such clip is played on a
+`DataConfig.random_keys`, `--random-keys`; default 0). Each such clip is played on a
 `deepcopy` of a bot's game with `random_keys()`: a uniformly chosen key held for a
 geometric number of frames (mean 6), so jumps still happen. The copy starts wherever
 the bot has got to and sees the same obstacles -- the game's randomness does not
@@ -691,7 +693,7 @@ Not yet measured on Colab, whose CPUs are likely slower.
 - **A run only resumes a checkpoint made by the same model.** `train()` compares the
   model settings saved in the checkpoint with the config and stops with the
   differences if they differ (`check_same_model`); older checkpoints without
-  `positions` count as `"learned"`. Use a new `checkpoint_dir` per architecture.
+  `positions` count as `"learned"`. Use a new `checkpoint.dir` per architecture.
 - **Compare runs by the validation loss, never the training loss.** The training loss
   averages over the schedule's noise levels, and noisier levels have a higher loss, so
   changing the schedule moves it with no change in the model. In a small test run the
@@ -823,7 +825,7 @@ which handicaps the causal one; a from-scratch causal run has not been measured.
   needs the past at a different noise level from the present -- see "Rolling
   forward" below.
 
-### Rolling forward (`flow.rollout`, `TrainConfig.context_prob`)
+### Rolling forward (`flow.rollout`, `LossConfig.context_prob`)
 
 - **The flow time can be one per tubelet-frame.** `model(x, t)` takes `t` as `(B,)`,
   one level for the clip, or `(B, 16)`, one per tubelet-frame; adaLN then modulates
@@ -1033,6 +1035,19 @@ read off the frames (`measure.read_score`). On `dino-dit256x12-causal-rk`:
 - **`validation_loss`**: the velocity loss on fixed clips (seed 1), fixed noise and 8
   evenly spaced noise levels. Deterministic, and independent of the training schedule.
 
+### Configuration (`config.py`)
+
+`TrainConfig` is grouped by what each setting controls: `model` (DiTConfig), `data`
+(game, look, random_keys, seed, workers), `loss` (schedule, context_prob,
+action_dropout), `optim` (lr and its schedule, grad clip, EMA decay, the fresh-parameter
+multiplier), `eval` (task, validation, samples, rollout prompt and steps), `checkpoint`
+(dir, every, keep, init_from, reset_ema), and the run itself at the top (steps,
+stop_at, batch_size, device, amp, compile). Checkpoints save `asdict(cfg)`;
+`TrainConfig.from_dict` reads it back, including the flat configs saved before the
+sections existed (`config.FLAT` maps each old name to its section). `modal_app`'s flags
+keep their names and land in their sections. Each game's data wiring is one entry in
+`data.GAMES` (shape, looks, training dataset, fixed clips), not a chain of `if`s.
+
 ### Training (`train.py`)
 
 AdamW (fused on CUDA), peak lr 1e-3 after 500 linear warmup steps. Then `lr_decay`:
@@ -1121,7 +1136,7 @@ step-to-step noise the EMA removes, so expect the green and orange val lines to
 meet during the cooldown. Grad clip 1.0,
 batch 64. Every 250 steps it computes the validation loss for both the trained and the
 EMA weights; both are plotted with the training loss.
-**Two tasks, two monitors (`tasks.py`, `TrainConfig.task`).** A *video* run is
+**Two tasks, two monitors (`tasks.py`, `EvalConfig.task`).** A *video* run is
 validated on whole clips at 8 noise levels and its GIFs are clips from noise. A *world*
 run (auto: causal with `context_prob > 0`) is validated on that and on the rollout
 setting (`val_rollout`: the first `rollout_prompt` frames clean, loss on the rest), and
@@ -1134,8 +1149,8 @@ showed a shuffling world while play was steady.
 time so progress is comparable. The EMA decay warms up as `min(0.999, (1+n)/(10+n))`
 over its n updates (see the gotcha below). The samples panel shows the fraction of
 pixels on: real clips are ~5%, and ~50% means the samples are still noise. fp16 autocast + GradScaler on CUDA
-(the T4 has no fast bf16); full precision elsewhere. With `checkpoint_dir` set, it saves
-every `checkpoint_every` steps (write, then rename) and resumes automatically; the data
+(the T4 has no fast bf16); full precision elsewhere. With `checkpoint.dir` set, it saves
+every `checkpoint.every` steps (write, then rename) and resumes automatically; the data
 seed is offset by the resume step so resumed runs don't replay the same clips.
 
 **Keeping the GPU busy.** The loop is written so the CPU never waits for the GPU
@@ -1204,16 +1219,16 @@ A100-80GB for an `A100-40GB` request, which bills at the higher rate.
 - **A run only resumes a checkpoint made by the same model.** `train()` compares the
   model settings saved in the checkpoint with the config and stops with the
   differences if they differ (`check_same_model`); older checkpoints without
-  `positions` count as `"learned"`. Use a new `checkpoint_dir` per architecture.
+  `positions` count as `"learned"`. Use a new `checkpoint.dir` per architecture.
 - **Keep old checkpoints: a loss spike is only recoverable if one survives.** The 30k
   run at width 256 spiked at step ~8,250 (train loss 0.027 -> 0.060 in one window,
   validation 0.037 -> 0.128) with no NaN and no scaler trouble -- plain optimizer
   instability at lr 1e-3, which a 1,500-step lr probe cannot see. The weights mostly
   recovered but **the EMA did not**: 0.031 -> 0.236, still 0.205 some 750 steps later,
   so every sample GIF after a spike looks far worse than the model really is.
-  `checkpoint.pt` is overwritten every `checkpoint_every` steps, so by the time a spike
+  `checkpoint.pt` is overwritten every `checkpoint.every` steps, so by the time a spike
   shows up in the validation loss the checkpoint from before it is gone.
-  `keep_checkpoints` (default 5) keeps numbered copies; to rewind, copy one over
+  `checkpoint.keep` (default 5) keeps numbered copies; to rewind, copy one over
   `checkpoint.pt` and start the run again, with `reset_ema=True` if the EMA was hit.
   The cooldown keepsake is `checkpoint_cooled_step<N>.pt`, so pruning spares it.
 - **Compare runs by the validation loss, never the training loss.** The training loss
@@ -1226,7 +1241,7 @@ A100-80GB for an `A100-40GB` request, which bills at the higher rate.
   output layer is zero, so its velocities are too small to move samples off the noise.
   The first Colab run hit this at step 1,000. Fixed with the decay warmup; resuming a
   checkpoint saved before the fix (no `ema_updates` key) restarts the EMA from the
-  trained weights, and `TrainConfig(reset_ema=True)` forces that.
+  trained weights, and `CheckpointConfig(reset_ema=True)` forces that.
 - **Don't judge samples by "% of pixels matching".** ~95% of pixels are background, so
   an empty frame already matches ~95%. Look at the samples, or measure how many
   *on* pixels are reproduced.
@@ -1275,9 +1290,10 @@ modal volume get tiny-world-model runs/dino-dit128-rope artifacts/
 - **`--detach` or it dies with the terminal.** Without it, Ctrl-C (or a dropped
   connection) stops the container.
 - **`modal run modal_app.py --help` lists the flags.** They cover the knobs that get
-  tuned; the rest of `TrainConfig` goes through `--config` as JSON, merged over them:
-  `--config '{"schedule": {"shift": 1.0}, "val_every": 100}'`. A key that isn't a
-  `TrainConfig` field fails locally before the GPU starts (`test_modal_app.py`).
+  tuned; the rest of `TrainConfig` goes through `--config` as JSON, merged over them,
+  nested by section or with the old flat names:
+  `--config '{"loss": {"schedule": {"shift": 1.0}}, "eval": {"val_every": 100}}'`. A key
+  that isn't a setting fails locally before the GPU starts (`test_modal_app.py`).
 - **The image is built from `uv_pip_install`, not from `pyproject.toml`**: torch, numpy
   and Pillow, mirroring the `train` extra. The repo itself isn't installed; `games` and
   `tiny_world_model` are copied in at container startup (`add_local_python_source`,

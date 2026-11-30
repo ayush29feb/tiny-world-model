@@ -2,7 +2,7 @@
 update in place while training runs.
 
     from tiny_world_model.notebook import LiveMonitor
-    train(cfg, monitor=LiveMonitor(save_dir=cfg.checkpoint_dir))
+    train(cfg, monitor=LiveMonitor(save_dir=cfg.checkpoint.dir))
 
 Needs IPython, matplotlib and Pillow, which Colab already has.
 """

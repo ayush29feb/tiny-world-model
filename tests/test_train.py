@@ -9,9 +9,16 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from games.dino.game import Action  # noqa: E402
+from tiny_world_model.config import (  # noqa: E402
+    CheckpointConfig,
+    DataConfig,
+    EvalConfig,
+    OptimConfig,
+    TrainConfig,
+)
 from tiny_world_model.dit import DiT, DiTConfig  # noqa: E402
 from tiny_world_model.render import clips_to_gif  # noqa: E402
-from tiny_world_model.train import TrainConfig, param_groups, train  # noqa: E402
+from tiny_world_model.train import param_groups, train  # noqa: E402
 
 TINY = DiTConfig(frames=4, dim=32, depth=2, heads=2)
 
@@ -42,7 +49,8 @@ def tiny_config(**overrides):
         val_every=0,  # building a validation set takes ~2s; only the val tests turn it on
     )
     base.update(overrides)
-    return TrainConfig(**base)
+    # Flat names (lr=, checkpoint_dir=, ...) land in their sections: config.FLAT.
+    return TrainConfig.from_dict(base)
 
 
 def test_logs_and_samples_arrive_on_schedule():
@@ -318,10 +326,10 @@ def test_checkpoints_from_before_rope_resume_as_learned(tmp_path):
 
 
 def test_cosine_decay_runs_from_peak_to_floor():
-    from tiny_world_model.train import _lr_at
+    from tiny_world_model.train import lr_at
 
-    cfg = TrainConfig(steps=1000, warmup_steps=100, lr=1e-3, lr_decay="cosine")
-    lrs = [_lr_at(s, cfg) for s in range(cfg.steps)]
+    cfg = TrainConfig(steps=1000, optim=OptimConfig(warmup_steps=100, lr=1e-3, lr_decay="cosine"))
+    lrs = [lr_at(s, cfg) for s in range(cfg.steps)]
     assert lrs[99] == pytest.approx(1e-3)  # end of warmup: the peak
     assert max(lrs) == pytest.approx(1e-3)
     assert lrs[549] == pytest.approx(5.5e-4)  # halfway through the decay
@@ -331,18 +339,18 @@ def test_cosine_decay_runs_from_peak_to_floor():
 
 
 def test_constant_lr_stays_at_peak():
-    from tiny_world_model.train import _lr_at
+    from tiny_world_model.train import lr_at
 
-    cfg = TrainConfig(steps=1000, warmup_steps=100, lr=1e-3, lr_decay="constant")
-    assert {_lr_at(s, cfg) for s in range(100, 1000)} == {1e-3}
+    cfg = TrainConfig(steps=1000, optim=OptimConfig(warmup_steps=100, lr=1e-3, lr_decay="constant"))
+    assert {lr_at(s, cfg) for s in range(100, 1000)} == {1e-3}
 
 
 def test_wsd_is_flat_then_cools_down_over_the_last_fifth():
-    from tiny_world_model.train import _lr_at, cooldown_start
+    from tiny_world_model.train import cooldown_start, lr_at
 
-    cfg = TrainConfig(steps=1000, warmup_steps=100, lr=1e-3, lr_decay="wsd")
+    cfg = TrainConfig(steps=1000, optim=OptimConfig(warmup_steps=100, lr=1e-3, lr_decay="wsd"))
     assert cooldown_start(cfg) == 800
-    lrs = [_lr_at(s, cfg) for s in range(cfg.steps)]
+    lrs = [lr_at(s, cfg) for s in range(cfg.steps)]
     assert set(lrs[99:800]) == {1e-3}
     assert lrs[899] == pytest.approx(5.5e-4)  # halfway through the cooldown
     assert lrs[-1] == pytest.approx(1e-4)
@@ -371,8 +379,8 @@ def test_extending_a_finished_wsd_run_rewinds_to_before_the_cooldown(tmp_path, c
     steps = [s for s, _ in rec.logs]
     assert steps[0] == 9  # resumed from step 8, not 10
     lrs = dict((s, m["lr"]) for s, m in rec.logs)
-    assert lrs[9] == lrs[16] == pytest.approx(longer.lr)  # full rate again until step 16
-    assert lrs[20] == pytest.approx(longer.lr * longer.min_lr_ratio)
+    assert lrs[9] == lrs[16] == pytest.approx(longer.optim.lr)  # full rate again until step 16
+    assert lrs[20] == pytest.approx(longer.optim.lr * longer.optim.min_lr_ratio)
     assert torch.load(tmp_path / "checkpoint_before_cooldown.pt", weights_only=False)["step"] == 16
 
 
@@ -414,9 +422,9 @@ def test_numbered_checkpoints_are_kept_and_pruned(tmp_path):
 
     cfg = TrainConfig(
         model=DiTConfig(frames=4, dim=32, depth=1, heads=2),
-        steps=6, batch_size=2, num_workers=0, device="cpu",
-        val_every=0, sample_every=100, log_every=100,
-        checkpoint_dir=str(tmp_path), checkpoint_every=1, keep_checkpoints=3,
+        data=DataConfig(workers=0), steps=6, batch_size=2, device="cpu",
+        eval=EvalConfig(val_every=0, sample_every=100, log_every=100),
+        checkpoint=CheckpointConfig(dir=str(tmp_path), every=1, keep=3),
     )
     train(cfg)
 
@@ -432,9 +440,9 @@ def test_numbered_checkpoints_are_kept_and_pruned(tmp_path):
 def test_keeping_no_checkpoints_leaves_only_the_resume_pointer(tmp_path):
     cfg = TrainConfig(
         model=DiTConfig(frames=4, dim=32, depth=1, heads=2),
-        steps=3, batch_size=2, num_workers=0, device="cpu",
-        val_every=0, sample_every=100, log_every=100,
-        checkpoint_dir=str(tmp_path), checkpoint_every=1, keep_checkpoints=0,
+        data=DataConfig(workers=0), steps=3, batch_size=2, device="cpu",
+        eval=EvalConfig(val_every=0, sample_every=100, log_every=100),
+        checkpoint=CheckpointConfig(dir=str(tmp_path), every=1, keep=0),
     )
     train(cfg)
 
@@ -544,7 +552,7 @@ def test_parameters_that_came_from_scratch_get_their_own_rate_and_no_decay(tmp_p
         fresh_param_lr_mult=10.0,
     )
     model = DiT(cfg.model)
-    groups = param_groups(model, ["action_embed.weight"], cfg)
+    groups = param_groups(model, ["action_embed.weight"], cfg.optim.fresh_param_lr_mult)
 
     assert len(groups) == 2
     assert groups[0]["lr_mult"] == 10.0 and groups[0]["weight_decay"] == 0.0
@@ -557,9 +565,9 @@ def test_parameters_that_came_from_scratch_get_their_own_rate_and_no_decay(tmp_p
 def test_one_rate_throughout_when_nothing_is_fresh_or_the_multiplier_is_off():
     cfg = tiny_config(model=TINY_ACTIONS, fresh_param_lr_mult=10.0)
     model = DiT(cfg.model)
-    assert len(param_groups(model, [], cfg)) == 1
+    assert len(param_groups(model, [], cfg.optim.fresh_param_lr_mult)) == 1
     off = tiny_config(model=TINY_ACTIONS, fresh_param_lr_mult=1.0)
-    assert len(param_groups(model, ["action_embed.weight"], off)) == 1
+    assert len(param_groups(model, ["action_embed.weight"], off.optim.fresh_param_lr_mult)) == 1
 
 
 def test_a_seeded_run_resumes_with_its_groups_intact(tmp_path):

@@ -99,7 +99,7 @@ class VideoTask:
             if cfg.model.actions:
                 self.val_actions = torch.stack(
                     [torch.from_numpy(c.actions) for c in val_clips]).to(device)
-            gen = torch.Generator(device=device).manual_seed(cfg.val_seed)
+            gen = torch.Generator(device=device).manual_seed(cfg.eval.val_seed)
             self.val_noise = torch.randn(len(val_clips), cfg.model.num_tokens,
                                          cfg.model.token_dim, generator=gen, device=device)
         # The sample GIF's clips: the start of the validation stream, so the keys asked
@@ -116,12 +116,12 @@ class VideoTask:
     @torch.no_grad()
     def samples(self, ema: DiT) -> np.ndarray:
         cfg = self.cfg
-        gen = torch.Generator(device=self.device).manual_seed(cfg.sample_seed)
-        shift = cfg.schedule.shift if cfg.sample_shift is None else cfg.sample_shift
+        gen = torch.Generator(device=self.device).manual_seed(cfg.eval.sample_seed)
+        shift = cfg.loss.schedule.shift if cfg.eval.sample_shift is None else cfg.eval.sample_shift
         actions = (None if self.shown_actions is None
                    else torch.from_numpy(self.shown_actions).to(self.device))
-        clips = sample(ema, cfg.sample_clips, steps=cfg.sample_steps, generator=gen,
-                       shift=shift, actions=actions, guidance=cfg.guidance)
+        clips = sample(ema, cfg.eval.sample_clips, steps=cfg.eval.sample_steps, generator=gen,
+                       shift=shift, actions=actions, guidance=cfg.eval.guidance)
         return with_keys(clips.cpu().numpy(), self.shown_actions, self.layout)
 
     def describe(self) -> str:
@@ -137,7 +137,7 @@ class WorldTask(VideoTask):
         super().__init__(cfg, device, val_clips, shown)
         pt = cfg.model.patching.patch_t
         # The prompt: rollout_prompt real frames, at most half the clip, whole tubelets.
-        self.prompt = min(cfg.rollout_prompt, cfg.model.frames // 2) // pt * pt
+        self.prompt = min(cfg.eval.rollout_prompt, cfg.model.frames // 2) // pt * pt
         if self.prompt == 0:
             raise ValueError(f"a {cfg.model.frames}-frame clip has no room for a prompt")
         self.context = self.prompt // pt
@@ -153,10 +153,10 @@ class WorldTask(VideoTask):
         """Real clip and rollout, interleaved: real 0, model 0, real 1, model 1, ..."""
         cfg, p = self.cfg, self.prompt
         real, keys = self.shown_frames, self.shown_actions
-        gen = torch.Generator(device=self.device).manual_seed(cfg.sample_seed)
+        gen = torch.Generator(device=self.device).manual_seed(cfg.eval.sample_seed)
         stream = Stream(ema, torch.from_numpy(real[:, :p]),
                         None if keys is None else torch.from_numpy(keys[:, : p - 1]),
-                        steps=cfg.rollout_steps, generator=gen)
+                        steps=cfg.eval.rollout_steps, generator=gen)
         pt, made = cfg.model.patching.patch_t, [real[:, :p]]
         for f in range(p, real.shape[1], pt):
             # Frames f .. f + pt - 1 are made by actions f - 1 .. f + pt - 2.
@@ -169,15 +169,15 @@ class WorldTask(VideoTask):
 
     def describe(self) -> str:
         return (f"rolled out from {self.prompt} real frames "
-                f"(real | model, {self.cfg.rollout_steps} steps)")
+                f"(real | model, {self.cfg.eval.rollout_steps} steps)")
 
 
 def make_task(cfg, device: str, val_clips: list, shown: list) -> VideoTask:
-    """`cfg.task`: "video", "world", or "auto" -- world for a causal model trained on
+    """`cfg.eval.task`: "video", "world", or "auto" -- world for a causal model trained on
     clean prefixes (context_prob > 0), video otherwise."""
-    task = cfg.task
+    task = cfg.eval.task
     if task == "auto":
-        task = "world" if cfg.model.causal and cfg.context_prob > 0 else "video"
+        task = "world" if cfg.model.causal and cfg.loss.context_prob > 0 else "video"
     if task == "world" and not cfg.model.causal:
         raise ValueError("the world task rolls a model forward; it needs causal=True")
     if task not in ("video", "world"):

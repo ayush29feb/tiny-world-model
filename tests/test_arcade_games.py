@@ -127,14 +127,15 @@ def test_mixes_name_any_colour_games():
 
 def test_training_accepts_any_mix():
     pytest.importorskip("torch")
+    from tiny_world_model.config import DataConfig
+    from tiny_world_model.data import game_data
     from tiny_world_model.dit import DiTConfig
-    from tiny_world_model.train import TrainConfig, check_game
 
     model = DiTConfig(height=64, width=96, channels=4, actions=20, causal=True, predict="data")
     for game in ("explore+gunner", "skyraid+glide+crossing", "all"):
-        check_game(TrainConfig(game=game, model=model))
+        game_data(game).check(DataConfig(game=game), model)
     with pytest.raises(ValueError):
-        check_game(TrainConfig(game="glide+chess", model=model))
+        game_data("glide+chess")
 
 
 def test_the_launcher_drives_every_game(monkeypatch):

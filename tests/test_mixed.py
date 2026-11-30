@@ -47,17 +47,20 @@ def test_mixed_clips_use_controller_keys_from_both_games():
 
 def test_training_and_the_player_know_the_mixed_game():
     torch = pytest.importorskip("torch")
+    from tiny_world_model.config import DataConfig
+    from tiny_world_model.data import game_data
     from tiny_world_model.dit import DiT, DiTConfig
     from tiny_world_model.play import game_for
-    from tiny_world_model.train import TrainConfig, check_game, game_clips, game_dataset
 
     model = DiTConfig(height=64, width=96, channels=4, dim=32, depth=1, heads=2, causal=True,
                       actions=C.NUM_KEYS, predict="data")
-    cfg = TrainConfig(game="explore+gunner", model=model, random_keys=0.5)
-    check_game(cfg)
-    batch = next(iter(torch.utils.data.DataLoader(game_dataset(cfg, 0), batch_size=4)))
+    data = DataConfig(game="explore+gunner", random_keys=0.5)
+    game = game_data(data.game)
+    game.check(data, model)
+    dataset = game.dataset(data, 0, model.frames - 1)
+    batch = next(iter(torch.utils.data.DataLoader(dataset, batch_size=4)))
     assert batch["frames"].shape == (4, 32, 64, 96) and batch["actions"].shape == (4, 31)
-    assert [c.game for c in game_clips(cfg, 1, 4)] == list(GAMES) * 2
+    assert [c.game for c in game.clips(data, 1, model.frames - 1, 4)] == list(GAMES) * 2
     spec = game_for(DiT(model), "gunner")
     assert len(spec.keys) == C.NUM_KEYS and "gunner" in spec.name
     frames, keys = spec.prompts(np.random.default_rng(0)).next()

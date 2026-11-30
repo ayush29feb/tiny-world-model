@@ -79,9 +79,9 @@ def build_variants(
                             "label": label + (" + compile" if compiled else ""),
                             "batch_size": batch,
                             "compile": compiled,
-                            "num_workers": num_workers,
+                            "data": {"workers": num_workers},
                             "model": model,
-                            **({"lr": lr} if lr is not None else {}),
+                            **({"optim": {"lr": lr}} if lr is not None else {}),
                         }
                     )
     return variants
@@ -111,18 +111,19 @@ def time_variants(variants: list[dict], steps: int, validate: bool = False) -> l
         label = variant.pop("label")
         print(f"  {label}", flush=True)
         try:
-            cfg = dataclasses.replace(
-                build_config("bench", variant),
-                steps=steps,
-                checkpoint_dir=None,  # nothing written: this is a stopwatch
-                val_every=max(steps // 4, 1) if validate else 0,
-                lr_decay="constant" if validate else "wsd",
-                warmup_steps=100 if validate else 1,
-                log_every=max(steps // 3, 1),  # the last window skips startup/compile
-                sample_every=steps,  # train() always samples on the last step
-                sample_clips=1,
-                sample_steps=1,
-            )
+            from tiny_world_model.config import merge
+
+            cfg = build_config("bench", merge(variant, {
+                "steps": steps,
+                "optim": {"lr_decay": "constant" if validate else "wsd",
+                          "warmup_steps": 100 if validate else 1},
+                "eval": {"val_every": max(steps // 4, 1) if validate else 0,
+                         "log_every": max(steps // 3, 1),  # the last window skips compile
+                         "sample_every": steps,  # train() always samples on the last step
+                         "sample_clips": 1, "sample_steps": 1},
+            }))
+            # Nothing written: this is a stopwatch.
+            cfg = dataclasses.replace(cfg, checkpoint=dataclasses.replace(cfg.checkpoint, dir=None))
             torch.cuda.reset_peak_memory_stats()
             monitor = Collect()
             train(cfg, monitor=monitor)
@@ -180,7 +181,7 @@ def profile_step(overrides: dict, steps: int) -> str:
     def one_step() -> None:
         opt.zero_grad(set_to_none=True)
         with torch.autocast("cuda", dtype=torch.float16):
-            loss = flow_matching_loss(model, frames, schedule=cfg.schedule)
+            loss = flow_matching_loss(model, frames, schedule=cfg.loss.schedule)
         scaler.scale(loss).backward()
         scaler.step(opt)
         scaler.update()

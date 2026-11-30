@@ -590,8 +590,8 @@ table.files td:first-child { font-family: var(--font-mono); font-size: 0.85rem; 
     <section id="train">
       <span class="eyebrow">07 · Training</span>
       <h2>One loop, written so the GPU never waits</h2>
-      <p class="lead"><code>train(cfg)</code> builds the dataset, model, EMA copy and optimizer from a <code>TrainConfig</code>, resumes from a checkpoint if one exists, then runs this:</p>
-      <div class="codefile"><span>tiny_world_model/train.py · train, the step</span></div>
+      <p class="lead"><code>train(cfg)</code> is <code>Trainer(cfg).run()</code>. The <code>Trainer</code> builds the model, its EMA copy, the optimizer, the game's data stream and the task (video or world: how the run is validated and what its sample GIFs show) from a <code>TrainConfig</code> -- grouped into <code>model</code>, <code>data</code>, <code>loss</code>, <code>optim</code>, <code>eval</code> and <code>checkpoint</code> -- resumes from a checkpoint if one exists, then runs this:</p>
+      <div class="codefile"><span>tiny_world_model/train.py · Trainer.run, Trainer.train_step</span></div>
       <pre class="code">{{train_step}}</pre>
       <p>There is no <code>.item()</code> or <code>print(loss)</code> in it. The running loss stays on the GPU and is read only when logging, so the CPU queues work ahead instead of waiting every step. The rest of the step's pieces:</p>
       <ul>

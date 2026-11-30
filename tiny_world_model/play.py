@@ -100,7 +100,8 @@ def load(checkpoint: str | Path | None, device: str) -> DiT:
     model = DiT(config)
     model.load_state_dict(state["ema"])
     # The run-and-gun look it trained on, so the window starts it in that world.
-    model.trained_look = state["config"].get("look")
+    saved = state["config"]
+    model.trained_look = saved.get("data", {}).get("look", saved.get("look"))
     return model.to(device).eval()
 
 

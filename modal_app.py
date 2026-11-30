@@ -71,55 +71,36 @@ def build_overrides(
     game: str = "dino",  # "explore", "gunner", a "+" mix ("explore+gunner") or "all":
     # also sets the frame size and colours
 ) -> dict:
-    """TrainConfig settings from the command line: the flags, then `config` over them."""
-    overrides: dict = {
-        "steps": steps,
-        "batch_size": batch_size,
-        "lr": lr,
-        "lr_decay": lr_decay,
-        "compile": compile,
-        "num_workers": num_workers,
-        "action_dropout": action_dropout,
-        "guidance": guidance,
-        "context_prob": context_prob,
-        "random_keys": random_keys,
+    """TrainConfig settings from the command line, in their sections (see
+    tiny_world_model/config.py): the flags, then `config` -- JSON, nested by section
+    or with flat names -- over them."""
+    from tiny_world_model.config import merge, nest
+
+    colour = game in ("explore", "gunner") or game == "all" or "+" in game  # 64 x 96
+    flags = {
+        "steps": steps, "batch_size": batch_size, "compile": compile, "game": game,
+        "lr": lr, "lr_decay": lr_decay, "num_workers": num_workers,
+        "action_dropout": action_dropout, "guidance": guidance,
+        "context_prob": context_prob, "random_keys": random_keys,
         "init_from": init_from or None,
         "model": {
-            "dim": dim,
-            "depth": depth,
-            "heads": heads,
-            "positions": positions,
-            "frames": frames,
-            "attention": attention,
-            "causal": causal,
-            "actions": actions,
-            "buttons": buttons,
+            "dim": dim, "depth": depth, "heads": heads, "positions": positions,
+            "frames": frames, "attention": attention, "causal": causal,
+            "actions": actions, "buttons": buttons,
+            # A 512-value colour token is wider than the model, so predict clean
+            # frames, not velocity (see DiTConfig.predict).
+            **({"height": 64, "width": 96, "channels": 4, "predict": "data"} if colour else {}),
         },
     }
-    overrides["game"] = game
-    if game in ("explore", "gunner") or game == "all" or "+" in game:  # 64 x 96, 16 colours
-        # A 512-value colour token is wider than the model, so predict clean frames,
-        # not velocity (see DiTConfig.predict).
-        overrides["model"].update(height=64, width=96, channels=4, predict="data")
-    for key, value in json.loads(config).items():
-        if isinstance(value, dict) and isinstance(overrides.get(key), dict):
-            overrides[key].update(value)  # e.g. {"model": {"depth": 12}} keeps dim
-        else:
-            overrides[key] = value
-    return overrides
+    return merge(nest(flags), nest(json.loads(config)))
 
 
 def build_config(run: str, overrides: dict):
     """TrainConfig for `run`, checkpointing into the volume. Needs torch."""
-    from tiny_world_model.dit import DiTConfig
-    from tiny_world_model.flow import Schedule
-    from tiny_world_model.train import TrainConfig
+    from tiny_world_model.config import TrainConfig, merge
 
-    overrides = dict(overrides)
-    model = DiTConfig(**overrides.pop("model", {}))
-    schedule = Schedule(**overrides.pop("schedule", {}))
     run_dir = str(Path(VOL) / "runs" / run)
-    return TrainConfig(model=model, schedule=schedule, checkpoint_dir=run_dir, **overrides)
+    return TrainConfig.from_dict(merge(overrides, {"checkpoint": {"dir": run_dir}}))
 
 
 class GifMonitor:
@@ -163,7 +144,7 @@ def run_training(run: str, overrides: dict) -> dict:
     from tiny_world_model.train import train
 
     cfg = build_config(run, overrides)
-    run_dir = Path(cfg.checkpoint_dir)
+    run_dir = Path(cfg.checkpoint.dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     # Name the card: --gpu is applied with with_options, so this is the only way to
     # confirm the job actually landed on what was asked for.

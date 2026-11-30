@@ -16,7 +16,7 @@ def config(**kw):
                   predict="data", causal=True, actions=12, buttons="gunner")
     base = dict(model=m, game="gunner", look="jungle", sample_clips=2, sample_steps=2,
                 val_clips=2, device="cpu")
-    return TrainConfig(**{**base, **kw})
+    return TrainConfig.from_dict({**base, **kw})
 
 
 @pytest.fixture(scope="module")
@@ -32,7 +32,7 @@ def test_auto_picks_the_world_task_for_a_causal_model_trained_on_prefixes(clips)
     with pytest.raises(ValueError, match="causal"):
         from dataclasses import replace
 
-        cfg = config(task="world")
+        cfg = config(task="world")  # a flat name; it lives in cfg.eval
         make_task(replace(cfg, model=replace(cfg.model, causal=False)), "cpu", clips, clips)
 
 
