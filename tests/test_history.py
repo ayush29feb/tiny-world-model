@@ -125,3 +125,79 @@ def test_the_command_line_fills_a_run_from_its_log(tmp_path, capsys):
     assert "old-run: 3 log entries, ended at step 6" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="no run 'other'"):
         history.main([str(run / "checkpoint.pt"), "--log", f"other={log}"])
+
+
+def scalars(logdir, tag="loss/train"):
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+    events = EventAccumulator(str(logdir))
+    events.Reload()
+    return [e.step for e in events.Scalars(tag)] if tag in events.Tags()["scalars"] else []
+
+
+def test_tensorboard_shows_the_lineage_on_one_step_axis(tmp_path):
+    """Each run of the lineage is its own TensorBoard run, oldest first, and a
+    warm-started run's steps continue from where its parent stopped."""
+    pytest.importorskip("tensorboard")
+    a, b = tmp_path / "a", tmp_path / "b"
+    train(tiny_config(checkpoint_dir=str(a)), monitor=Recorder())
+    cfg = dict(model=TINY_ACTIONS, lr_decay="constant", checkpoint_dir=str(b),
+               init_from=str(a / "checkpoint.pt"), checkpoint_every=2)
+    train(tiny_config(steps=4, **cfg), monitor=Recorder())
+
+    assert sorted(p.name for p in (b / "tb").iterdir()) == ["0-a", "1-b"]
+    assert scalars(b / "tb" / "0-a") == [2, 4, 6]
+    assert scalars(b / "tb" / "1-b") == [8, 10], "b's steps 2 and 4, after a's 6"
+    assert scalars(b / "tb" / "1-b", "optim/grad_norm") == [8, 10]
+
+    # Resumed, the run's board is rebuilt from its history: no step appears twice.
+    train(tiny_config(steps=6, **cfg), monitor=Recorder())
+    assert scalars(b / "tb" / "1-b") == [8, 10, 12]
+
+
+def test_the_command_line_exports_any_lineage_to_tensorboard(tmp_path, capsys):
+    pytest.importorskip("tensorboard")
+    run = tmp_path / "run"
+    train(tiny_config(checkpoint_dir=str(run)), monitor=Recorder())
+    history.main([str(run / "history.json"), "--out", str(tmp_path / "p.png"),
+                  "--tensorboard", str(tmp_path / "board")])
+    assert scalars(tmp_path / "board" / "0-run") == [2, 4, 6]
+    assert "tensorboard --logdir" in capsys.readouterr().out
+
+
+class FakeVolume:
+    """The two calls modal_board makes, over a dict of path -> bytes."""
+
+    def __init__(self, files):
+        self.files = files
+
+    def listdir(self, path, recursive=False):
+        from modal.types import FileEntry, FileEntryType
+
+        found = [FileEntry(path=p, type=FileEntryType.FILE, mtime=0, size=len(b))
+                 for p, b in self.files.items() if p.startswith(path + "/")]
+        if not found:
+            raise FileNotFoundError(path)
+        return found
+
+    def read_file_into_fileobj(self, path, fileobj):
+        return fileobj.write(self.files[path])
+
+
+def test_modal_board_mirrors_a_runs_board_folder(tmp_path):
+    pytest.importorskip("modal")
+    from modal_board import sync
+
+    vol = FakeVolume({"runs/r/tb/0-a/events.1": b"aa", "runs/r/tb/1-r/events.2": b"b",
+                      "runs/r/checkpoint.pt": b"weights, never copied"})
+    assert sync(vol, "runs/r/tb", tmp_path) == 2
+    assert (tmp_path / "0-a" / "events.1").read_bytes() == b"aa"
+    assert sync(vol, "runs/r/tb", tmp_path) == 0, "nothing changed, nothing copied"
+
+    vol.files["runs/r/tb/1-r/events.2"] = b"bigger"  # the live run logged more
+    del vol.files["runs/r/tb/0-a/events.1"]          # a restart rebuilt the lineage
+    vol.files["runs/r/tb/0-a/events.3"] = b"new"
+    assert sync(vol, "runs/r/tb", tmp_path) == 3
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")
+                  if p.is_file()) == ["0-a/events.3", "1-r/events.2"]
+    assert sync(vol, "runs/nothing/tb", tmp_path / "x") == 0, "a run that has not logged yet"

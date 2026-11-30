@@ -80,7 +80,8 @@ tiny_world_model/  the model (all torch)
   flow.py          flow-matching loss, Euler samplers, rollout, Stream (KV cache)
   config.py        TrainConfig in sections (the schema); compose() with Hydra overrides
   train.py         Trainer: the loop, learning rate, EMA, checkpoints; train(cfg)
-  history.py       a run's curves (and its warm-start lineage's) in the checkpoint; losses.png
+  history.py       a run's curves (and its warm-start lineage's) in the checkpoint;
+                   TensorBoard in the run folder's tb/, and losses.png
   tasks.py         what a run is for: video (clips from noise) or world (rolled out from
                    real frames, beside the real game, keys drawn under each frame)
   render.py        clips -> animated GIF grid
@@ -106,6 +107,7 @@ docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-worl
 configs/           Hydra: train.yaml, and groups game/ (dino explore gunner mix), task/
                    (video world), model/ (dit64x2 ... dit768x12)
 modal_app.py       submit a training run to a GPU on Modal (the other way to train)
+modal_board.py     watch Modal runs in TensorBoard on this machine, live
 COURSE.md          the tutorial plan: modules, episodes, "break it" ablations, video list
 benchmarks/        frozen mechanics benchmarks: <game>-<look> (gunner, explore x classic, random)
 tests/             engine, data, model and training tests; no pygame needed
@@ -1176,7 +1178,18 @@ as played), real clip beside model, keys drawn under every frame. The old monito
 sampled every model from noise -- a task a playable model never runs -- so its GIFs
 showed a shuffling world while play was steady.
 
-**Every run draws its curves into `losses.png` (`history.py`).** Each log line --
+**Every run's curves are in TensorBoard, live (`history.py`):**
+`tensorboard --logdir <run folder>/tb` (on Modal: `python modal_board.py RUN`). Each
+run of the lineage is its own TensorBoard run (`0-gunner-classic`, `1-gunner-jungle`,
+...) on one step axis, each its own colour; the smoothing slider is how to tell
+whether a noisy curve is still falling. Sections: loss, val (val/rollout, raw and
+EMA), optim (lr, grad norm mean/max, fp16-skipped steps), speed; "Custom Scalars"
+puts val against its EMA and grad mean against max; "Text" has the config. When a
+run starts, the trainer deletes `tb/` and rebuilds it from the saved histories (the
+record), then adds each log line as it comes; the writer flushes every 20 s and at
+each checkpoint. A resumed or rewound run therefore never shows a step twice.
+
+**Every run also draws its curves into `losses.png`.** Each log line --
 train loss, learning rate, gradient norm before clipping (mean and max over the log
 window, plus how many fp16-overflow steps GradScaler skipped), clips/s, GPU busy, the
 validation losses -- goes into the run's `history`, saved in every checkpoint. A run
@@ -1350,8 +1363,8 @@ modal volume get tiny-world-model runs/dino-dit128-rope artifacts/
   `--cpu`, `--timeout-hours`. Runs launched before Hydra used one flag per setting;
   their commands in FINDINGS are history.
 - **The image is built from `uv_pip_install`, not from `pyproject.toml`**: torch, numpy
-  and Pillow, mirroring the `train` extra, plus hydra-core and matplotlib (each in its
-  own layer). The repo itself isn't installed; `games` and
+  and Pillow, mirroring the `train` extra, plus hydra-core, and matplotlib with
+  tensorboard (each in its own layer). The repo itself isn't installed; `games` and
   `tiny_world_model` are copied in at container startup (`add_local_python_source`,
   `copy=False`), so editing them doesn't rebuild the ~3 GB torch layer. Local code is
   what runs — unlike Colab, nothing is cloned, so changes need no push.
@@ -1365,9 +1378,12 @@ modal volume get tiny-world-model runs/dino-dit128-rope artifacts/
   for a GPU the account can't use fails there with that GPU's name, whatever `--gpu`
   says, so the decorator holds the least demanding GPU (`T4`). GPUs above the free
   tier need a payment method on the Modal account.
-- **Samples are GIFs in the run folder, and the curves are `losses.png`** beside them,
-  redrawn at every checkpoint (`modal volume get tiny-world-model
-  runs/<run>/losses.png .`). `GifMonitor` prints the same lines as `PrintMonitor` and
+- **Watch a run's curves live with `python modal_board.py RUN [RUN...]`:** it copies
+  each run's `runs/<run>/tb` from the volume to `artifacts/tb/<run>` every 60 s (new or
+  grown files only; it deletes what the run removed) and serves TensorBoard on
+  http://localhost:6006. It only reads the volume: nothing runs on Modal. Runs started
+  before 2026-11-30 have no `tb/`. A static `losses.png` sits in the run folder too.
+- **Samples are GIFs in the run folder.** `GifMonitor` prints the same lines as `PrintMonitor` and
   writes `samples_<step>.gif` next to the checkpoint, then commits the volume so they
   show up in `modal volume ls` mid-run.
 - `--timeout-hours` defaults to 24, Modal's maximum. A longer run means re-submitting,

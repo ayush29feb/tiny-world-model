@@ -325,7 +325,7 @@ table.files td:first-child { font-family: var(--font-mono); font-size: 0.85rem; 
         </div>
         <figcaption>Everything left of the dashed line runs without torch, so the games can run anywhere, and the engine doubles as ground truth when scoring a model. Everything right of it is one model, used three ways.</figcaption>
       </figure>
-      <p>The rest of this page follows a frame through that picture: from the engine, through the tokenizer and the transformer, into a loss, and back out as a frame you see in a window or a browser. Code excerpts are the real source (comments kept, docstrings dropped), taken at commit <code>13bc4b1</code>.</p>
+      <p>The rest of this page follows a frame through that picture: from the engine, through the tokenizer and the transformer, into a loss, and back out as a frame you see in a window or a browser. Code excerpts are the real source (comments kept, docstrings dropped), taken at commit <code>39af40d</code>.</p>
     </section>
 
     <!-- 01 Games -->
@@ -748,6 +748,7 @@ return frames</pre>
         if self._due(cfg.eval.sample_every, done):
             self.sample(done)
         self.save(done)
+    self._to_board(lambda b: b.close())
     return self.ema
 
 def train_step(self, step: int) -&gt; tuple[torch.Tensor, torch.Tensor]:
@@ -772,7 +773,7 @@ def train_step(self, step: int) -&gt; tuple[torch.Tensor, torch.Tensor]:
     _update_ema(self.ema, self.model, ema_decay_at(self.ema_updates, cfg.optim.ema_decay))
     self.ema_updates += 1
     return loss, grad_norm</pre>
-      <p>There is no <code>.item()</code> or <code>print(loss)</code> in it. The running loss and gradient norm stay on the GPU and are read only when logging, so the CPU queues work ahead instead of waiting every step. Each log line is also kept in the checkpoint (with the curves of any run it was warm-started from) and drawn into <code>losses.png</code> beside it at every save. The rest of the step's pieces:</p>
+      <p>There is no <code>.item()</code> or <code>print(loss)</code> in it. The running loss and gradient norm stay on the GPU and are read only when logging, so the CPU queues work ahead instead of waiting every step. Each log line is also kept in the checkpoint (with the curves of any run it was warm-started from) and shown live in TensorBoard (<code>tb/</code> in the run folder, one TensorBoard run per run of the lineage, on one step axis). The rest of the step's pieces:</p>
       <ul>
         <li><b>Warmup-stable-decay learning rate.</b> Linear warmup over 500 steps, flat at the peak \(\eta\) (1e-3), then linear down to \(0.1\eta\) over the last 20%:
           <div class="math">$$\eta(s) = \begin{cases} \eta\,(s+1)/500 & s < 500 \\ \eta & s < s_c \\ \eta + (0.1\eta - \eta)\,\dfrac{s + 1 - s_c}{S - s_c} & \text{after} \end{cases}$$</div>
@@ -925,7 +926,7 @@ for i, blk in enumerate(m.blocks):
       <p>A good reading order: <code>games/dino/game.py</code>, then <code>tokenizer.py</code>, then <code>DiT.forward</code>, then <code>flow_matching_loss</code> and <code>Stream</code>. <code>CLAUDE.md</code> in the repo is the detailed manual: every shape, measured number and gotcha.</p>
     </section>
 
-    <footer>Code excerpts are taken from the source at commit <code>13bc4b1</code>. <a href="../">Home</a> · <a href="../session-notes/">Dino notes</a> · <a href="../explore-notes/">Explorer notes</a> · <a href="https://github.com/ayush29feb/tiny-world-model">GitHub</a></footer>
+    <footer>Code excerpts are taken from the source at commit <code>39af40d</code>. <a href="../">Home</a> · <a href="../session-notes/">Dino notes</a> · <a href="../explore-notes/">Explorer notes</a> · <a href="https://github.com/ayush29feb/tiny-world-model">GitHub</a></footer>
   </main>
 </div>
 

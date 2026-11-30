@@ -907,3 +907,14 @@ commit(s).
   weights live, or the reasoning behind a lineage of warm starts is lost by the time
   anyone asks. Runs before this one have no history; their curves are only as complete
   as the logs that survive (`--log RUN=FILE`).
+- **Then TensorBoard** (same day). The PNG was hard to read: six small panels, and no
+  way to tell whether a noisy curve was still falling. The histories now also feed
+  TensorBoard: `<run>/tb/<i>-<run>` per run of the lineage, rebuilt from the
+  checkpoint when a run starts and appended live, so warm starts continue on one step
+  axis in their own colours, with smoothing, zoom and log scale. Rebuilding from the
+  checkpoint instead of appending to old event files means a resume or a wsd rewind
+  never shows a step twice (tested). For Modal runs, `modal_board.py` copies the
+  volume's `tb/` folders down every minute and serves TensorBoard locally: no web
+  endpoint, nothing public, nothing billed. Checked in the browser on the local
+  three-run lineage: runs listed oldest first, curves continuing at steps 600 and
+  1,000.

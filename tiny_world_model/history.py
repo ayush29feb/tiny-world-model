@@ -1,4 +1,4 @@
-"""A run's training curves, kept with its weights, and drawn as one PNG.
+"""A run's training curves, kept with its weights, in TensorBoard and as one PNG.
 
 Every log line (`Trainer.log`: train loss, learning rate, gradient norm, clips/s,
 GPU busy, validation losses) is appended to the run's `history`, which is saved
@@ -9,13 +9,21 @@ so the curves of every run that led to these weights travel with them:
     lineage = [{"run": "gunner-classic", "source": ".../checkpoint.pt", "end": 20000,
                 "history": [{"step": 50, "loss": 0.41, "lr": 1e-4, ...}, ...]}, ...]
 
-`end` is the step the next run started from. On each save the trainer also writes
-`losses.png` (and the same curves as `history.json`, small enough to fetch from
-Modal without the checkpoint) into the run folder. The x axis counts steps from the
-start of the oldest run in the lineage, one shaded band per run.
+`end` is the step the next run started from. Both views put every run of the
+lineage on one step axis, counted from the start of the oldest:
+
+- **TensorBoard** (`<run folder>/tb/`, live): the trainer rebuilds one sub-folder per
+  run of the lineage from the saved histories when it starts (`0-gunner-classic`,
+  `1-gunner-jungle`, ...), then adds each log line to its own as it trains. Each run
+  is its own colour; the smoothing slider shows whether a noisy curve still falls.
+
+      tensorboard --logdir runs/jungle/tb
+
+- **`losses.png`** and **`history.json`** (written at each save): a static snapshot,
+  and the same curves small enough to fetch from Modal without the checkpoint.
 
     python -m tiny_world_model.history runs/jungle/checkpoint.pt      # -> runs/jungle/losses.png
-    python -m tiny_world_model.history runs/jungle/history.json --out jungle.png
+    python -m tiny_world_model.history runs/jungle/history.json --tensorboard tb/jungle
     python -m tiny_world_model.history CKPT --log gunner-classic=classic.log
 
 Checkpoints saved before history existed have none; `--log RUN=FILE` fills a run's
@@ -266,6 +274,76 @@ def write(run_dir: Path, segments: list[dict]) -> Path:
     return png
 
 
+# --- TensorBoard ---------------------------------------------------------------------
+
+TB = "tb"  # the run folder's TensorBoard logdir: one sub-folder per run of the lineage
+
+# history key -> TensorBoard tag. The prefix is the section the chart lands in.
+TAGS = {
+    "loss": "loss/train",
+    "val_loss": "val/val", "val_loss_ema": "val/val_ema",
+    "val_rollout": "val/rollout", "val_rollout_ema": "val/rollout_ema",
+    "lr": "optim/lr", "grad_norm": "optim/grad_norm", "grad_norm_max": "optim/grad_norm_max",
+    "grad_skipped": "optim/fp16_skipped_steps",
+    "clips_per_sec": "speed/clips_per_sec", "tflops": "speed/tflops",
+    "gpu_util": "speed/gpu_busy_pct", "gpu_mem_gb": "speed/gpu_mem_gb",
+}
+
+# The "Custom Scalars" tab: curves that belong on one chart.
+LAYOUT = {
+    "training": {
+        "validation: raw vs EMA": ["Multiline", [r"^val/val(_ema)?$"]],
+        "rollout: raw vs EMA": ["Multiline", [r"^val/rollout(_ema)?$"]],
+        "gradient norm: mean vs max": ["Multiline", [r"^optim/grad_norm(_max)?$"]],
+    },
+}
+
+
+def board_name(index: int, run: str) -> str:
+    """A run's sub-folder, numbered so TensorBoard lists the lineage oldest first."""
+    return f"{index}-{run}"
+
+
+def starts(segments: list[dict]) -> list[int]:
+    """The step each segment starts at on the lineage's shared axis."""
+    out, at = [], 0
+    for seg in segments:
+        out.append(at)
+        steps = [h["step"] for h in seg["history"]]
+        at += seg["end"] if seg["end"] is not None else (steps[-1] if steps else 0)
+    return out
+
+
+def board(logdir: Path, history: list[dict] = (), offset: int = 0):
+    """A TensorBoard writer for one run, holding `history` already (steps shifted by
+    `offset`, onto the lineage's axis). Left open, so a live run can keep adding."""
+    from torch.utils.tensorboard import SummaryWriter  # needs the tensorboard package
+
+    writer = SummaryWriter(str(logdir), flush_secs=20)
+    writer.add_custom_scalars(LAYOUT)
+    for entry in history:
+        add(writer, entry, offset)
+    return writer
+
+
+def add(writer, entry: dict, offset: int = 0) -> None:
+    """One log entry's numbers as scalars at its step on the lineage's axis."""
+    for key, tag in TAGS.items():
+        value = entry.get(key)
+        if value is not None and math.isfinite(value):
+            writer.add_scalar(tag, value, entry["step"] + offset, walltime=entry.get("time"))
+
+
+def write_boards(root: Path, segments: list[dict]) -> None:
+    """Every segment into root/<i>-<run>, replacing whatever `root` held: the events
+    are rebuilt from the histories, which are the record."""
+    import shutil
+
+    shutil.rmtree(root, ignore_errors=True)
+    for i, (seg, start) in enumerate(zip(segments, starts(segments), strict=True)):
+        board(root / board_name(i, seg["run"]), seg["history"], start).close()
+
+
 # --- command line --------------------------------------------------------------------
 
 
@@ -284,6 +362,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--out", type=Path, help=f"where the PNG goes (default: {PNG} beside it)")
     p.add_argument("--log", action="append", default=[], metavar="RUN=FILE",
                    help="fill RUN's curves from its training log (repeatable)")
+    p.add_argument("--tensorboard", type=Path, metavar="DIR",
+                   help="also write the lineage as TensorBoard runs into DIR")
     args = p.parse_args(argv)
 
     segments = load(args.path)
@@ -300,6 +380,10 @@ def main(argv: list[str] | None = None) -> None:
     for s in segments:
         print(f"{s['run']}: {len(s['history'])} log entries, ended at step {s['end']}")
     print(f"wrote {out}")
+    if args.tensorboard:
+        write_boards(args.tensorboard, segments)
+        print(f"wrote {len(segments)} runs into {args.tensorboard}; view with\n"
+              f"  tensorboard --logdir {args.tensorboard}")
 
 
 if __name__ == "__main__":

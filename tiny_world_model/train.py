@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import itertools
+import json
 import math
 import re
 import shutil
@@ -453,6 +454,7 @@ class Trainer:
         # the wrapper's "_orig_mod." prefix and load either way.
         self.step_model = torch.compile(self.model) if cfg.compile else self.model
         self.window = _Window(self.device)
+        self.open_board()
 
     # --- starting point -------------------------------------------------------------
 
@@ -513,6 +515,7 @@ class Trainer:
             if self._due(cfg.eval.sample_every, done):
                 self.sample(done)
             self.save(done)
+        self._to_board(lambda b: b.close())
         return self.ema
 
     def train_step(self, step: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -563,7 +566,9 @@ class Trainer:
         # The base rate: in a warm start the fresh parameters' group runs at a multiple.
         metrics["lr"] = lr_at(step, self.cfg)
         metrics |= gpu_stats(self.device) | val
-        self.history.append({"step": done, **metrics})
+        entry = {"step": done, "time": time.time(), **metrics}
+        self.history.append(entry)
+        self._to_board(lambda b: history.add(b, entry, self.board_offset))
         self.monitor.on_log(done, metrics)
 
     def sample(self, done: int) -> None:
@@ -584,9 +589,40 @@ class Trainer:
             save_checkpoint(self.ckpt, *args)
             archive_checkpoint(self.ckpt, done, cfg.checkpoint.keep)
             self.plot()
+            self._to_board(lambda b: b.flush())
         cooling = cooldown_start(cfg)
         if cfg.optim.lr_decay == "wsd" and cooling < cfg.steps and done == cooling:
             save_checkpoint(self.ckpt.parent / BEFORE_COOLDOWN, *args)
+
+    def open_board(self) -> None:
+        """TensorBoard in <run folder>/tb: the lineage's runs and this run's own history
+        so far, rebuilt from the checkpoint, then this run's log lines as they come."""
+        self.board, self.board_offset = None, 0
+        if self.ckpt is None:
+            return
+        root = self.ckpt.parent / history.TB
+        mine = {"run": self.ckpt.parent.name, "end": None, "history": self.history}
+        segments = [*self.lineage, mine]
+        self.board_offset = history.starts(segments)[-1]
+        try:
+            history.write_boards(root, self.lineage)
+            name = history.board_name(len(self.lineage), mine["run"])
+            self.board = history.board(root / name, self.history, self.board_offset)
+            self.board.add_text("config", "    " + json.dumps(asdict(self.cfg), indent=2)
+                                .replace("\n", "\n    "), self.board_offset + self.start)
+            print(f"tensorboard --logdir {root}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"warning: no TensorBoard ({type(e).__name__}: {e})", flush=True)
+
+    def _to_board(self, write) -> None:
+        """Write to TensorBoard if it is open; a failure turns it off, never the run."""
+        if self.board is None:
+            return
+        try:
+            write(self.board)
+        except Exception as e:  # noqa: BLE001
+            print(f"warning: TensorBoard off ({type(e).__name__}: {e})", flush=True)
+            self.board = None
 
     def plot(self) -> None:
         """losses.png and history.json in the run folder: this run's curves after its

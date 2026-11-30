@@ -99,7 +99,7 @@ terminal; local code is what runs (commit before launching); keep numbered
 checkpoints (a spike is only recoverable if one survives); `stop_at` to pause a run on
 a long schedule; `modal app stop -y`; app-create rate limits.
 - Have: F25, F36, F41, CLAUDE.md "Modal", "Gotchas". Keep the curves in the checkpoint
-  (`losses.png`, lineage of warm starts): the cloud log keeps ~100 lines `[measured, F41]`.
+  (TensorBoard per lineage, `modal_board.py`): the cloud log keeps ~100 lines `[measured, F41]`.
 
 ---
 
