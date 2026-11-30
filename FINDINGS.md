@@ -866,3 +866,24 @@ commit(s).
   frozen; and a model that doesn't fit its game now fails at the first batch rather
   than before the loop.
 
+### 40. Many art styles, one game (started 2026-11-30)
+- **The jungle model, scored at last** (`gunner-jungle-buttons-dit512x12-causal` step
+  10k, EMA, 4 steps), on the jungle benchmark (rebuilt for the current rules; engine
+  160/160, key-blind 32/160): **81/160**. Run right 16, run left 16, **jump 16, shoot
+  15, rapid fire 10**, wall stops you 5, kill 0, death 2, GAME OVER 0, enemy fires 1
+  (of 16 each). Hero drawn right in 96% of frames. So with one world and clean keys the
+  core controls are learned -- the first model that jumps and shoots on cue -- and the
+  consequences (walls, kills, deaths, GAME OVER, enemy fire) are not yet.
+- **The same model on new art styles** (`benchmarks/gunner-styles`, the same game drawn
+  in random styles; engine 160/160, key-blind 32/160): **31/160**, below key-blind. The
+  hero is drawn right in **6.5%** of frames and the controls show 139 phantom kills,
+  deaths or GAME OVERs: it redraws an unfamiliar world rather than continuing it.
+- **`styles`:** `style_theme(seed)` -- one art style per level (sky, parallax, ground,
+  ledges, props, pits, a cast drawn in it), no zones and so no transitions, the jungle's
+  physics and level mix in every world; one in ten the jungle itself.
+- **Run `gunner-styles-dit512x12`** (in progress): from the jungle model's 10k weights,
+  `game=gunner task=world model=dit512x12 data.look=styles`, lr 3e-4 wsd, 10k steps, H100
+  (~386 clips/s, ~$2). EMA val 1.82 / 1.61 / 1.16 at 1k / 2k / 3k (the jungle run was
+  0.026: new styles are far from what it knew). It trains on all nine art directions,
+  so it can only be tested on unseen *worlds* of seen directions, not unseen styles.
+
