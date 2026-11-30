@@ -225,6 +225,18 @@ levels get trained, and different games decide different things at different lev
 - Have: F5, F18, the table in E3.2. Break it: shift 3 vs 1 vs 5 on dino and the
   run-and-gun, scored on the benchmarks and per level `[open, ~$1 a run]`.
 
+**E3.9 Reading a learning-rate curve.** One curve can't say it could have gone faster:
+it has no counterfactual. What it can show is the symptoms. Too high: spikes, a noisy
+train loss, gradient norm at the clip, validation wandering (29% of its mean at 1e-3).
+Too low: smooth, slow, gradient norm small and steady, and a cooldown that gains little.
+About right: a little noise and the odd bump, and a big drop when the rate cools
+(dino: -43%). The test is comparative: a short sweep from the same start, rates ~3x
+apart, compared at the same step *after* each has cooled -- a hotter run sits higher
+while hot even when it is learning faster. Also: wider models want less (768 spiked at
+1e-3), bigger batches tolerate more, fine-tuning trades speed for forgetting.
+- Have: F7, F8, F36, the styles 1e-3 test (F40). Break it: the same sweep read mid-flat
+  vs after cooldown -- opposite winners `[open]`.
+
 ---
 
 ## Module 4 -- Actions: what a key means to a model
