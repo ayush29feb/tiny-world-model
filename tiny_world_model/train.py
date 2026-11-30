@@ -13,10 +13,12 @@ object with `on_log(step, metrics)` and `on_samples(step, clips)` (see
 tiny_world_model.notebook.LiveMonitor for Colab).
 
 With `checkpoint.dir` set it saves every `checkpoint.every` steps and resumes from
-there automatically; the newest `checkpoint.keep` saves are also kept under numbered
-names, to rewind to. To train longer than planned, raise `steps` and train again with
-the same directory: with the "wsd" learning rate it goes back to the copy saved when
-the cooldown began, trains on at the full rate, and cools down again at the new end.
+there automatically, and each save also draws the run's curves -- and those of the
+runs it was warm-started from -- into losses.png (tiny_world_model/history.py). The
+newest `checkpoint.keep` saves are also kept under numbered names, to rewind to. To
+train longer than planned, raise `steps` and train again with the same directory:
+with the "wsd" learning rate it goes back to the copy saved when the cooldown began,
+trains on at the full rate, and cools down again at the new end.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import itertools
+import json
 import math
 import re
 import shutil
@@ -36,6 +39,7 @@ import torch
 from hydra.utils import instantiate
 from torch.utils.data import DataLoader
 
+from tiny_world_model import history
 from tiny_world_model.config import (  # noqa: F401 - re-exported for callers
     CheckpointConfig,
     DataConfig,
@@ -59,6 +63,8 @@ class PrintMonitor:
             gpu += f"  {metrics['gpu_mem_gb']:.1f} GB"
         if "val_loss" in metrics:
             gpu += f"  val {metrics['val_loss']:.4f} (EMA {metrics['val_loss_ema']:.4f})"
+        if "grad_norm" in metrics:
+            gpu += f"  grad {metrics['grad_norm']:.3f}"
         if "val_rollout" in metrics:
             gpu += (f"  rollout {metrics['val_rollout']:.4f} "
                     f"(EMA {metrics['val_rollout_ema']:.4f})")
@@ -282,6 +288,8 @@ def save_checkpoint(
     cfg: TrainConfig,
     ema_updates: int,
     fresh: list[str] | None = None,
+    history: list[dict] | None = None,
+    lineage: list[dict] | None = None,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -293,6 +301,10 @@ def save_checkpoint(
             "ema": ema.state_dict(),
             "ema_updates": ema_updates,
             "fresh_params": fresh or [],
+            # Every log line of this run, and the runs it was warm-started from:
+            # the curves travel with the weights (tiny_world_model/history.py).
+            "history": history or [],
+            "lineage": lineage or [],
             "opt": opt.state_dict(),
             "scaler": scaler.state_dict(),
             "config": asdict(cfg),
@@ -339,9 +351,9 @@ def param_groups(model: DiT, fresh: list[str], mult: float) -> list[dict]:
 
 
 class _Window:
-    """The loss and throughput since the last log. The running loss stays on the
-    device and is read only at log time, so the CPU never waits for the GPU between
-    steps. Time spent validating and sampling is left out of clips/s."""
+    """The loss, gradient norm and throughput since the last log. The running sums
+    stay on the device and are read only at log time, so the CPU never waits for the
+    GPU between steps. Time spent validating and sampling is left out of clips/s."""
 
     def __init__(self, device: str) -> None:
         self.device = device
@@ -349,11 +361,23 @@ class _Window:
 
     def reset(self) -> None:
         self.loss = torch.zeros((), device=self.device)
-        self.steps = self.clips = 0
+        # Gradient norm before clipping: mean and max over the finite ones (an fp16
+        # overflow gives inf, and GradScaler skips that step), and how many there were.
+        self.grad = torch.zeros((), device=self.device)
+        self.grad_max = torch.zeros((), device=self.device)
+        self.grad_finite = torch.zeros((), device=self.device)
+        self.steps = self.clips = self.grads = 0
         self.start, self.paused = time.perf_counter(), 0.0
 
-    def add(self, loss: torch.Tensor, clips: int) -> None:
+    def add(self, loss: torch.Tensor, clips: int, grad_norm: torch.Tensor | None = None) -> None:
         self.loss += loss.detach()
+        if grad_norm is not None:
+            finite = torch.isfinite(grad_norm)
+            norm = torch.where(finite, grad_norm.detach().float(), 0.0)
+            self.grad += norm
+            self.grad_max = torch.maximum(self.grad_max, norm)
+            self.grad_finite += finite
+            self.grads += 1
         self.steps += 1
         self.clips += clips
 
@@ -367,6 +391,11 @@ class _Window:
         elapsed = time.perf_counter() - self.start - self.paused
         out = {"loss": self.loss.item() / max(self.steps, 1),  # waits for queued GPU work
                "clips_per_sec": self.clips / max(elapsed, 1e-9)}
+        finite = int(self.grad_finite.item())
+        if finite:
+            out |= {"grad_norm": self.grad.item() / finite, "grad_norm_max": self.grad_max.item()}
+        if finite < self.grads:
+            out["grad_skipped"] = self.grads - finite  # fp16 overflows: GradScaler skipped
         self.reset()
         return out
 
@@ -386,6 +415,9 @@ class Trainer:
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.amp)
         self.ckpt = Path(cfg.checkpoint.dir) / "checkpoint.pt" if cfg.checkpoint.dir else None
         self.start, self.ema_updates, self.fresh = 0, 0, []
+        # What was logged so far (this run), and the runs it was warm-started from.
+        self.history: list[dict] = []
+        self.lineage: list[dict] = []
         state = self._resume() or self._warm_start()
 
         # Fused AdamW on CUDA runs the step as one kernel, and checks fp16 overflow on
@@ -422,6 +454,7 @@ class Trainer:
         # the wrapper's "_orig_mod." prefix and load either way.
         self.step_model = torch.compile(self.model) if cfg.compile else self.model
         self.window = _Window(self.device)
+        self.open_board()
 
     # --- starting point -------------------------------------------------------------
 
@@ -438,6 +471,8 @@ class Trainer:
         # Which parameters started from scratch is a property of the run, not of this
         # invocation, so it rides in the checkpoint and survives every resume.
         self.fresh = state.get("fresh_params", [])
+        self.history = [h for h in state.get("history", []) if h["step"] <= self.start]
+        self.lineage = history.ancestors(state)
         # Checkpoints from before the EMA warmup have no "ema_updates", and their EMA
         # still holds a large share of the untrained model: restart it.
         if cfg.checkpoint.reset_ema or "ema_updates" not in state:
@@ -455,6 +490,7 @@ class Trainer:
         source = self.cfg.checkpoint.init_from
         if source:
             self.fresh = seed_from_checkpoint(self.model, self.ema, Path(source))
+            self.lineage = history.lineage_of(Path(source))
             kept = f"; left at their fresh init: {', '.join(self.fresh)}" if self.fresh else ""
             print(f"starting from the weights in {source} at step 0 "
                   f"(new optimizer, new EMA){kept}", flush=True)
@@ -470,7 +506,8 @@ class Trainer:
         print(f"task {self.task.name}: samples {self.task.describe()}", flush=True)
         self.model.train()
         for step in range(self.start, cfg.end):
-            self.window.add(self.train_step(step), cfg.batch_size)
+            loss, grad_norm = self.train_step(step)
+            self.window.add(loss, cfg.batch_size, grad_norm)
             done = step + 1
             val = self.validate() if self._due(cfg.eval.val_every, done) else {}
             if self._due(cfg.eval.log_every, done) or val:
@@ -478,10 +515,12 @@ class Trainer:
             if self._due(cfg.eval.sample_every, done):
                 self.sample(done)
             self.save(done)
+        self._to_board(lambda b: b.close())
         return self.ema
 
-    def train_step(self, step: int) -> torch.Tensor:
-        """One optimizer step; returns the loss, still on the device."""
+    def train_step(self, step: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """One optimizer step; returns the loss and the gradient norm before clipping,
+        both still on the device."""
         cfg, dev = self.cfg, self.device
         batch = next(self.batches)
         # Async copies only from pinned memory on CUDA. On MPS a non_blocking copy of an
@@ -497,12 +536,12 @@ class Trainer:
                                       cfg.loss.action_dropout, cfg.loss.context_prob)
         self.scaler.scale(loss).backward()
         self.scaler.unscale_(self.opt)
-        torch.nn.utils.clip_grad_norm_(self.model.parameters(), cfg.optim.grad_clip)
+        grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), cfg.optim.grad_clip)
         self.scaler.step(self.opt)
         self.scaler.update()
         _update_ema(self.ema, self.model, ema_decay_at(self.ema_updates, cfg.optim.ema_decay))
         self.ema_updates += 1
-        return loss
+        return loss, grad_norm
 
     def _due(self, every: int, done: int) -> bool:
         return every > 0 and (done % every == 0 or done == self.cfg.end)
@@ -526,7 +565,11 @@ class Trainer:
         metrics["tflops"] = metrics["clips_per_sec"] * self.cfg.model.flops_per_clip() / 1e12
         # The base rate: in a warm start the fresh parameters' group runs at a multiple.
         metrics["lr"] = lr_at(step, self.cfg)
-        self.monitor.on_log(done, metrics | gpu_stats(self.device) | val)
+        metrics |= gpu_stats(self.device) | val
+        entry = {"step": done, "time": time.time(), **metrics}
+        self.history.append(entry)
+        self._to_board(lambda b: history.add(b, entry, self.board_offset))
+        self.monitor.on_log(done, metrics)
 
     def sample(self, done: int) -> None:
         with self.window.pause():
@@ -541,13 +584,57 @@ class Trainer:
             return
         cfg = self.cfg
         args = (done, self.model, self.ema, self.opt, self.scaler, cfg, self.ema_updates,
-                self.fresh)
+                self.fresh, self.history, self.lineage)
         if self._due(cfg.checkpoint.every, done):
             save_checkpoint(self.ckpt, *args)
             archive_checkpoint(self.ckpt, done, cfg.checkpoint.keep)
+            self.plot()
+            self._to_board(lambda b: b.flush())
         cooling = cooldown_start(cfg)
         if cfg.optim.lr_decay == "wsd" and cooling < cfg.steps and done == cooling:
             save_checkpoint(self.ckpt.parent / BEFORE_COOLDOWN, *args)
+
+    def open_board(self) -> None:
+        """TensorBoard in <run folder>/tb: the lineage's runs and this run's own history
+        so far, rebuilt from the checkpoint, then this run's log lines as they come."""
+        self.board, self.board_offset = None, 0
+        if self.ckpt is None:
+            return
+        root = self.ckpt.parent / history.TB
+        mine = {"run": self.ckpt.parent.name, "end": None, "history": self.history}
+        segments = [*self.lineage, mine]
+        self.board_offset = history.starts(segments)[-1]
+        try:
+            history.write_boards(root, self.lineage)
+            name = history.board_name(len(self.lineage), mine["run"])
+            self.board = history.board(root / name, self.history, self.board_offset)
+            self.board.add_text("config", "    " + json.dumps(asdict(self.cfg), indent=2)
+                                .replace("\n", "\n    "), self.board_offset + self.start)
+            print(f"tensorboard --logdir {root}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"warning: no TensorBoard ({type(e).__name__}: {e})", flush=True)
+
+    def _to_board(self, write) -> None:
+        """Write to TensorBoard if it is open; a failure turns it off, never the run."""
+        if self.board is None:
+            return
+        try:
+            write(self.board)
+        except Exception as e:  # noqa: BLE001
+            print(f"warning: TensorBoard off ({type(e).__name__}: {e})", flush=True)
+            self.board = None
+
+    def plot(self) -> None:
+        """losses.png and history.json in the run folder: this run's curves after its
+        lineage's. A plot that fails (no matplotlib, say) never stops the run."""
+        mine = {"run": self.ckpt.parent.name, "source": str(self.ckpt), "end": None,
+                "grad_clip": self.cfg.optim.grad_clip, "history": self.history}
+        try:
+            history.write(self.ckpt.parent, [*self.lineage, mine])
+        except Exception as e:  # noqa: BLE001
+            if not getattr(self, "_plot_warned", False):
+                print(f"warning: no {history.PNG} ({type(e).__name__}: {e})", flush=True)
+                self._plot_warned = True
 
 
 def train(cfg: TrainConfig | None = None, monitor=None) -> DiT:

@@ -98,7 +98,8 @@ every checkpoint kept and scored afterwards on a laptop.
 terminal; local code is what runs (commit before launching); keep numbered
 checkpoints (a spike is only recoverable if one survives); `stop_at` to pause a run on
 a long schedule; `modal app stop -y`; app-create rate limits.
-- Have: F25, F36, CLAUDE.md "Modal", "Gotchas".
+- Have: F25, F36, F41, CLAUDE.md "Modal", "Gotchas". Keep the curves in the checkpoint
+  (TensorBoard per lineage, `modal_board.py`): the cloud log keeps ~100 lines `[measured, F41]`.
 
 ---
 
@@ -509,3 +510,5 @@ New ideas land here first, then get a home above.
 - (2026-11-30) Noise on the context (Oasis's dynamic noising, GameNGen's augmentation)
   against our clean prefix plus thresholding, for long-rollout drift. A 1 / 2 / 4 / 8-step
   sweep scored on the benchmarks, like DIAMOND's 1-vs-3-step ablation (HNS 1.96 vs 3.05).
+- (2026-11-30) Gradient norm as the early warning: now logged (F41). Does it rise before
+  the validation loss on a spike? Look at the next run that spikes, and at 768 x 12 at 1e-3.
