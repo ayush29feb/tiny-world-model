@@ -15,6 +15,10 @@ under `docs/`. Pages are static: plain HTML, no build step (`docs/.nojekyll`). T
 rerun it after changing a function the walkthrough quotes, and edit `template.html`, not
 `index.html`. New runs' losses go in `docs/assets/losses.js` for the charts.
 
+**Keep the course outline current.** `COURSE.md` is the plan for the tutorial videos:
+modules of episodes, each with what we measured (FINDINGS entries) and the ablation that
+shows it breaking. New findings get cited in their episode; new ideas go in its inbox.
+
 **Keep the findings log and commit messages detailed.** This project's history is
 meant to become a tutorial on training world models, a short video per detail. After
 any experiment, bug or design decision, add a dated entry to `FINDINGS.md` (what we
@@ -96,6 +100,7 @@ docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-worl
   explore/         the explorer model in the browser, the same way
   games/           every game and its benchmarks; images made by make.py
 modal_app.py       submit a training run to a GPU on Modal (the other way to train)
+COURSE.md          the tutorial plan: modules, episodes, "break it" ablations, video list
 benchmarks/        frozen mechanics benchmarks: <game>-<look> (gunner, explore x classic, random)
 tests/             engine, data, model and training tests; no pygame needed
 ```
