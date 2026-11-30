@@ -353,6 +353,15 @@ model that doesn't use a key scores the same either way. The cleanest single num
 for "does it use jump".
 - Have: F35, F36, F37 (jump +0.3% -> +24%).
 
+**E7.5b Monitor what you ship.** The training GIFs come from `flow.sample`: all 32
+frames generated together from pure noise, no real frames, 50 Euler steps -- a whole
+world invented from nothing, every tubelet at the same noise level, each seeing only
+noisy versions of the ones before it. The playable model never does that: it starts
+from 8 real frames and makes one tubelet at a time after a clean, committed past
+(`Stream`). So the GIFs look like a shuffling world while play is steady -- the
+monitor was showing a task the product never runs. Better: roll the monitor out the
+way it ships, from a real prompt, beside the real continuation `[open]`.
+
 **E7.5 Long rollouts and drift.** A minute of dino play stays clean; the score's
 hundreds digit drifts at the carry (2/7). The explorer's world drifts from the
 engine's after a few seconds while frames stay clean.
