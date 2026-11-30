@@ -662,4 +662,16 @@ commit(s).
   starts one. So the 4-step sampler (its last step jumps from t = 0.5, where an
   unsure few-pixel event rounds to nothing) is not what hides it; the model never
   learned that B makes one. Consistent with the flat loss gap.
+- **How often B actually fires in the training clips** (1,500 clips of `clip_stream(seed=7,
+  random_keys=0.5)`, each recorded step checked against the engine's own rule: fires
+  if alive, cooldown 0 and fewer than 3 shots out). B is pressed on 14,781 frames and
+  fires on **20%** of them: blocked by the cooldown 65%, game over 6%, dying 4%, three
+  shots already out 5%. Bot clips fire on 28% of B frames, random-key clips 18%. The
+  reason is holding: random keys hold ~6 frames and the bot holds B too, so most B
+  frames come mid-cooldown. **The first frame of a press fires 74% of the time; a held B
+  11%.** Per clip: 80% have B pressed, 74% fire at least once (~2 shots a clip), 6% press
+  B and never fire. The cooldown is hidden state (4-8 frames, drawn per world), only
+  partly readable from how far the last shot has flown. So "B -> a shot" is a noisy
+  label, but there are ~2.5M real shot onsets in 20k steps of batches, and **jump,
+  which has no cooldown, is not learned either** -- the noise can't be the whole story.
 
