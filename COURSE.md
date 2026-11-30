@@ -514,6 +514,18 @@ New ideas land here first, then get a home above.
   keeps it too). Shots, kills and deaths never appeared: small rare events are the
   last thing learned and the first lost across styles (F43). Episode idea: separate
   "it got better" from "the change did it" with a null-input control.
+- (2026-11-30) Lower loss is not better play: after a cooldown, a lower rate (-3%), a
+  second warm-up (-2.4%) and twice the width (-2% more, 4x parameters) all moved
+  validation and none moved a benchmark mechanic (F44). Episode: "what the loss can't
+  see" -- show the three curves falling and the benchmark table frozen beside them.
+  Break it: grow a model by HyperCloning, prove the outputs identical, then watch it
+  trail the control for 2,000 steps before it pays.
+- (2026-11-30) A reference frame: one frame of the same game at another moment, always
+  clean, marked only by its RoPE position (32 steps before the window), kept in the
+  KV cache forever by turning its keys in time as the window slides (F45). Episode:
+  "telling the model which world it is in". Ablations: no reference; a sprite-sheet
+  card instead (rejected as too perfect an input); a frame from the clip itself (it
+  would copy that moment); a learned tag instead of a RoPE gap.
 - (2026-11-30) Experiments as configs: with Hydra groups (game, task, model size) every
   "break it" ablation is one override and a sweep is `-m` -- worth an episode in
   Module 1 on organising experiments so a run is reproducible from one line.

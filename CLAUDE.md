@@ -897,6 +897,34 @@ which handicaps the causal one; a from-scratch causal run has not been measured.
 - Not built yet: noise on the context (GameNGen's fix for drift over long rollouts),
   and showing `context_prob` runs' rollout loss in the training monitor.
 
+### A reference frame (`DiTConfig.reference`)
+
+- **What it is:** the clip's first tubelet-frame is one frame of the same game at
+  another moment, twice, so a model always has a picture of the world it is in, even
+  after the prompt has scrolled out of its window. Run-and-gun only so far:
+  `clip_stream(reference=True)` (`reference_frame`: a copy of the level from its start,
+  a random HUD, the bot playing 0-900 frames undrawn) puts it in front with the null
+  action (12) for both frames; 47 clips/s per core against 68. `configs/game/gunner.yaml`
+  passes `model.reference` to the dataset, so `model.reference=true model.frames=34`
+  is the whole switch (34 = 2 + a 32-frame clip).
+- **Nothing learned marks it, only RoPE:** it sits `REFERENCE_GAP` = 32 time steps
+  before frame 0 (frames at 0..15), an offset no two frames of a window have. It is
+  tokenized like any frame. Always clean (t = 1, also when `t` is one time for the
+  clip) and never in the loss: the loss and `validation_loss` treat it as a clean prefix
+  every clip has, under any rollout prefix (`validation_loss(context=k)` still counts
+  real frames).
+- **Causal:** it sees only itself, every frame sees it. Bidirectional: it sees
+  everything (no mask, to keep flash attention), so its encoding changes when a
+  curriculum turns causal.
+- **Rolling out:** `Stream` takes it as the prompt's first 2 frames and never drops it;
+  as the window slides, `DiT.move_in_time` turns its cached keys along RoPE's time axis
+  to stay 32 before the oldest cached frame -- exact, since its keys depend on nothing
+  else (tested to 1e-5 at every layer). `with_reference(model, frames, actions)` puts
+  a prompt's first frame in front (the benchmark and the player use it). `sample`
+  takes `reference=` and holds it clean. Not yet in the ONNX export or `attention.py`.
+- First runs: `gunner-ref-{uncond,continue,keys}-dit512x12`, the F40-F43 curriculum
+  repeated with the reference (F45).
+
 ### Real time: the KV cache (`DiT.forward_block`, `flow.Stream`)
 
 - **The cache is exact.** A tubelet-frame that is final sits at t = 1 and, with
