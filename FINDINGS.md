@@ -966,4 +966,21 @@ commit(s).
   (from 44; jump 14/16 again, shoot 0). Hero drawn right 37.5% / 38.7% / 84% (from 23 / 23
   / 81). More steps help everywhere and generalise to the unseen art directions about as
   well as to the seen ones -- but jump and shoot in new styles still wait on the hero.
+- **The key-free stage again, from scratch on styles** (`gunner-styles-uncond-dit512x12`):
+  bidirectional, no keys, 512 x 12, styles, lr 1e-3 wsd, 10k steps. Modal served an
+  H200 for the H100 request; 275-450 clips/s, ~35 min. EMA validation 1.94 / 0.95 /
+  0.62 / 0.49 / 0.35 / 0.30 / **0.264** at 1k / 2k / 3k / 6k / 8k / 9k / 10k; the
+  cooldown (8k-10k) took 25% off. Two loss spikes at 1e-3 (step ~3,100: train 0.11 ->
+  0.61, grad 1.44 over the clip; ~4,800: 0.27), each recovered within ~300 steps while
+  the EMA took ~1,000 to shed it (EMA val 0.62 -> 1.24 -> 0.66). From scratch on many
+  styles, 1e-3 sits near the edge: a lower peak (5e-4) or a longer warmup next time.
+- **Its samples looked like a bug at 4k and weren't.** Clips from pure noise blended
+  several styles into blocky collages, and 5 of 8 showed GAME OVER (16% of real styles
+  clips do, 12% of jungle ones). Real clips render right and the same sampler drew clean
+  jungle clips, so: with many styles and no frame to anchor one, an unsure model averages
+  them, and the one thing drawn identically in every style -- the GAME OVER banner --
+  comes out confidently. By 10k each clip mostly holds one style, heroes appear, and
+  GAME OVER is on 1 of 8 frames shown. Lesson: whole-clip-from-noise is the hardest,
+  least useful task for a world that the first frame should decide; a key-free stage
+  trained to *continue* real frames (causal, clean prefixes) would fit the goal better.
 
