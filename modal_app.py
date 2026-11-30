@@ -12,6 +12,7 @@ it. Checkpoints and sample GIFs go to the `tiny-world-model` Modal volume under
     modal app stop ap-XXXX                    # kill it
     modal volume ls tiny-world-model runs/my-run
     modal volume get tiny-world-model runs/my-run artifacts/   # bring the GIFs home
+    modal volume get tiny-world-model runs/my-run/losses.png .   # just the curves
 
 The run's settings are Hydra overrides of configs/train.yaml, composed here on your
 machine (so a typo fails before a GPU is rented) and sent to the container whole:
@@ -36,14 +37,15 @@ VOL = "/vol"  # where the volume is mounted inside the container
 HOUR = 60 * 60
 
 # Mirrors the "train" extra in pyproject.toml. pip's linux torch wheel is already a
-# CUDA build, so nothing CUDA-specific is pinned here. No pygame, and no matplotlib:
-# the live loss plot is a notebook thing, and a detached run only has its log.
+# CUDA build, so nothing CUDA-specific is pinned here. No pygame.
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .uv_pip_install("torch>=2.3", "numpy>=1.24", "pillow>=9")
     # Its own layer, so adding it didn't rebuild the torch one. The container only
     # instantiates (data and task targets); composing happens on your machine.
     .uv_pip_install("hydra-core>=1.3")
+    # For losses.png, drawn into the run folder at every checkpoint (history.py).
+    .uv_pip_install("matplotlib>=3.7")
     # The repo isn't pip-installed. These two packages are copied in at container
     # startup (copy=False), so editing them doesn't rebuild the ~3 GB torch image.
     .add_local_python_source("games", "tiny_world_model")
@@ -68,7 +70,7 @@ class GifMonitor:
     """Print each log line, and write the sample grids next to the checkpoint.
 
     The notebook's LiveMonitor updates a plot in place, which a detached job has
-    nowhere to put; this keeps the GIFs and leaves the numbers in the log.
+    nowhere to put; this keeps the GIFs. The curves are the trainer's losses.png.
     """
 
     def __init__(self, run_dir: Path) -> None:

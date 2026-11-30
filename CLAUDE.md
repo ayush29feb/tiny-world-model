@@ -80,6 +80,7 @@ tiny_world_model/  the model (all torch)
   flow.py          flow-matching loss, Euler samplers, rollout, Stream (KV cache)
   config.py        TrainConfig in sections (the schema); compose() with Hydra overrides
   train.py         Trainer: the loop, learning rate, EMA, checkpoints; train(cfg)
+  history.py       a run's curves (and its warm-start lineage's) in the checkpoint; losses.png
   tasks.py         what a run is for: video (clips from noise) or world (rolled out from
                    real frames, beside the real game, keys drawn under each frame)
   render.py        clips -> animated GIF grid
@@ -1175,6 +1176,28 @@ as played), real clip beside model, keys drawn under every frame. The old monito
 sampled every model from noise -- a task a playable model never runs -- so its GIFs
 showed a shuffling world while play was steady.
 
+**Every run draws its curves into `losses.png` (`history.py`).** Each log line --
+train loss, learning rate, gradient norm before clipping (mean and max over the log
+window, plus how many fp16-overflow steps GradScaler skipped), clips/s, GPU busy, the
+validation losses -- goes into the run's `history`, saved in every checkpoint. A run
+warm-started with `checkpoint.init_from` also saves its parent's history and the
+parent's own `lineage` (each with the step the next run started from), so the curves
+of every run behind a set of weights travel with them. At each checkpoint save the
+trainer writes `losses.png` and `history.json` (the same curves, kilobytes, to fetch
+from Modal without the checkpoint) into the run folder: six panels -- train loss,
+validation and rollout loss (raw and EMA), lr, grad norm against the clip, throughput
+-- on one step axis counted from the start of the oldest run, a band per run.
+`python -m tiny_world_model.history CKPT|RUN_DIR|history.json [--out PNG]` redraws it.
+- A rewound run (extended past a wsd cooldown) resumes the history of the copy it
+  rewinds to; the discarded cooldown's curves stay in `checkpoint_cooled_step<N>.pt`.
+- Checkpoints from before this (every run up to 2026-11-30) have no history; `--log
+  RUN=FILE` fills a run's curves from its `PrintMonitor` lines. `modal app logs`
+  only returns the last ~100 lines, so for those runs most of the curve is gone. One
+  without a saved lineage still finds its parent through `init_from` if that file
+  exists (`history.ancestors`), so resuming such a run draws the parent's band.
+- A plot that fails (no matplotlib) prints one warning and never stops the run. Don't
+  move history to a per-step write: it is appended at log time only, no GPU sync.
+
 **Samples always come from an EMA of the weights**, drawn from the same fixed noise each
 time so progress is comparable. The EMA decay warms up as `min(0.999, (1+n)/(10+n))`
 over its n updates (see the gotcha below). The samples panel shows the fraction of
@@ -1327,7 +1350,8 @@ modal volume get tiny-world-model runs/dino-dit128-rope artifacts/
   `--cpu`, `--timeout-hours`. Runs launched before Hydra used one flag per setting;
   their commands in FINDINGS are history.
 - **The image is built from `uv_pip_install`, not from `pyproject.toml`**: torch, numpy
-  and Pillow, mirroring the `train` extra, plus hydra-core (in its own layer). The repo itself isn't installed; `games` and
+  and Pillow, mirroring the `train` extra, plus hydra-core and matplotlib (each in its
+  own layer). The repo itself isn't installed; `games` and
   `tiny_world_model` are copied in at container startup (`add_local_python_source`,
   `copy=False`), so editing them doesn't rebuild the ~3 GB torch layer. Local code is
   what runs — unlike Colab, nothing is cloned, so changes need no push.
@@ -1341,9 +1365,11 @@ modal volume get tiny-world-model runs/dino-dit128-rope artifacts/
   for a GPU the account can't use fails there with that GPU's name, whatever `--gpu`
   says, so the decorator holds the least demanding GPU (`T4`). GPUs above the free
   tier need a payment method on the Modal account.
-- **Samples are GIFs in the run folder, not a live plot.** `GifMonitor` prints the same
-  lines as `PrintMonitor` and writes `samples_<step>.gif` next to the checkpoint, then
-  commits the volume so they show up in `modal volume ls` mid-run.
+- **Samples are GIFs in the run folder, and the curves are `losses.png`** beside them,
+  redrawn at every checkpoint (`modal volume get tiny-world-model
+  runs/<run>/losses.png .`). `GifMonitor` prints the same lines as `PrintMonitor` and
+  writes `samples_<step>.gif` next to the checkpoint, then commits the volume so they
+  show up in `modal volume ls` mid-run.
 - `--timeout-hours` defaults to 24, Modal's maximum. A longer run means re-submitting,
   which resumes.
 

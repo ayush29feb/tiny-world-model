@@ -887,3 +887,23 @@ commit(s).
   0.026: new styles are far from what it knew). It trains on all nine art directions,
   so it can only be tested on unseen *worlds* of seen directions, not unseen styles.
 
+### 41. Keep the curves with the weights (2026-11-30)
+- **What was missing.** Asked for the loss plots of the jungle and styles runs, there
+  were none to show: the trainer printed a line per log and kept nothing. Every curve
+  on the site was parsed by hand from Modal logs, and `modal app logs` returns only the
+  last ~100 lines (fetched at step ~7,500, the run in progress showed nothing before
+  step 5,200).
+- **Now:** every log line (train loss, lr, gradient norm, clips/s, GPU, validation) is
+  appended to `history` in the checkpoint, and a warm-started run copies its parent's
+  history and lineage, so `gunner-styles` would carry `gunner-classic-buttons ->
+  gunner-jungle-buttons -> gunner-styles` in one file. Each save writes `losses.png`
+  and `history.json` in the run folder (`tiny_world_model/history.py`). Checked on a
+  local three-run lineage (video -> world -> world with random keys, tiny model, CPU):
+  one step axis, a band per run, the lr schedule of each run visible end to end.
+- **Gradient norm is new in the log** (before clipping; mean and max per window, and
+  fp16-skipped steps). It is the signal a spike shows first, before validation does.
+  Kept on the GPU and read at log time like the loss, so no per-step sync.
+- **Lesson:** metrics are part of the checkpoint. A run's history has to live where its
+  weights live, or the reasoning behind a lineage of warm starts is lost by the time
+  anyone asks. Runs before this one have no history; their curves are only as complete
+  as the logs that survive (`--log RUN=FILE`).
