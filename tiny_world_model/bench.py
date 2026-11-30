@@ -25,7 +25,7 @@ from PIL import Image
 from games import bench as core
 from games import controller as C
 from tiny_world_model import play as P
-from tiny_world_model.flow import Stream
+from tiny_world_model.flow import Stream, with_reference
 from tiny_world_model.train import default_device
 
 
@@ -45,8 +45,8 @@ def roll(model, prompts: np.ndarray, prompt_keys: np.ndarray, plans: np.ndarray,
     """(B, 8, H, W) prompts, (B, 7) and (B, L) model keys -> (B, L, H, W) frames."""
     device = next(model.parameters()).device
     gen = torch.Generator(device=device).manual_seed(seed)
-    stream = Stream(model, torch.from_numpy(prompts), torch.from_numpy(prompt_keys),
-                    steps=steps, generator=gen)
+    shown, keys = with_reference(model, torch.from_numpy(prompts), torch.from_numpy(prompt_keys))
+    stream = Stream(model, shown, keys, steps=steps, generator=gen)
     pt = model.config.patching.patch_t
     out = [stream.step(torch.from_numpy(plans[:, i:i + pt])).cpu().numpy()
            for i in range(0, plans.shape[1], pt)]

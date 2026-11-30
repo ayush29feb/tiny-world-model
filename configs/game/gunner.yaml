@@ -5,6 +5,8 @@
 data:
   game: gunner
   look: jungle
-  dataset: {_target_: games.gunner.dataset.GunnerClips, _partial_: true, look: "${data.look}"}
-  stream: {_target_: games.gunner.rollout.clip_stream, _partial_: true, look: "${data.look}"}
+  dataset: {_target_: games.gunner.dataset.GunnerClips, _partial_: true, look: "${data.look}",
+            reference: "${model.reference}"}
+  stream: {_target_: games.gunner.rollout.clip_stream, _partial_: true, look: "${data.look}",
+           reference: "${model.reference}"}
 model: {height: 64, width: 96, channels: 4, actions: 12, buttons: gunner, predict: data}

@@ -28,17 +28,26 @@ then pairs (actions[2k - 1], actions[2k]) the same. A press then always lands on
 tubelet's first frame, and its effect has one time it can happen. The buttons the
 game holds from the unrecorded lead-in are cleared when recording starts, so a
 first press is never silently a held one.
+
+**A reference** (`reference=True`, for a model with DiTConfig.reference): the clip's
+first two frames are another moment of the same game -- a copy of the level played
+from its start by the bot for a random 0 to `max_skip` frames (`reference_frame`) --
+and their actions the null action (12). It shows the world the clip is in, not the
+clip; the model is told it is the reference only by where it sits (its RoPE
+position). The clip keeps its length: two fewer frames are played.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from games.gunner.bots import Gunner
-from games.gunner.game import GunnerGame
+from games.gunner.game import ACTION_NAMES, GunnerGame
+
+NULL = len(ACTION_NAMES)  # the null action: a model's "no key", for the reference
 
 
 def random_keys(rng: np.random.Generator, n: int, mean_hold: float,
@@ -83,6 +92,21 @@ def skip(game: GunnerGame, player: Gunner, frames: int) -> None:
         if game.done:
             return
         game.step(player.act(game), render=False)
+
+
+def reference_frame(game: GunnerGame, rng: np.random.Generator, max_skip: int) -> np.ndarray:
+    """A frame of `game`'s level at another moment: a copy started over from the
+    level's beginning, a random HUD, and the bot playing 0 to `max_skip` frames
+    undrawn. A game that ends on the way gives its opening screen instead. `game`
+    itself is untouched."""
+    g = game.clone()
+    g.reset()  # the same level, from its start
+    random_hud(g, rng)
+    player = Gunner(np.random.default_rng(int(rng.integers(2**31))))
+    skip(g, player, int(rng.integers(max_skip + 1)))
+    if g.done:
+        g.reset()
+    return g.render()
 
 
 @dataclass(frozen=True)
@@ -131,10 +155,12 @@ def clip_stream(
     mean_hold: float = 6.0,
     look: str = "random",
     key_frames: int = 2,
+    reference: bool = False,
 ) -> Iterator[Clip]:
     """Clips forever, deterministic from `seed`. See the module docstring. `look`
     "classic" keeps every level in the hand-made look and physics (one cast, one
-    gravity), "random" draws each level's own (classic 1 in 10)."""
+    gravity), "random" draws each level's own (classic 1 in 10). `reference` makes
+    the first two frames another moment of the same game (`reference_frame`)."""
     rng = np.random.default_rng(seed)
     while True:
         game = GunnerGame(seed=int(rng.integers(2**31)), theme=look)
@@ -145,4 +171,10 @@ def clip_stream(
         # frozen frames is not.
         if game.done and rng.random() > 0.1:
             continue
-        yield record(game, player, rng, clip_len, random_keys, mean_hold, key_frames)
+        if not reference:
+            yield record(game, player, rng, clip_len, random_keys, mean_hold, key_frames)
+            continue
+        ref = reference_frame(game, rng, max_skip)
+        clip = record(game, player, rng, clip_len - 2, random_keys, mean_hold, key_frames)
+        yield replace(clip, frames=np.concatenate([np.stack([ref, ref]), clip.frames]),
+                      actions=np.concatenate([[NULL, NULL], clip.actions]).astype(np.int64))

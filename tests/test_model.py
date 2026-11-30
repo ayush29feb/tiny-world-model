@@ -11,6 +11,7 @@ from games.dino import clip_stream  # noqa: E402
 from games.dino.game import Action  # noqa: E402
 from tiny_world_model.dit import (  # noqa: E402
     MIN_NOISE,
+    REFERENCE_GAP,
     DiT,
     DiTConfig,
     block_causal_mask,
@@ -930,3 +931,124 @@ def test_a_data_model_returns_the_velocity_its_clean_guess_implies():
 def test_predict_must_be_velocity_or_data():
     with pytest.raises(ValueError, match="predict"):
         DiT(DiTConfig(predict="noise"))
+
+
+# --- a reference: a clean picture of the world, always in context ----------------
+
+REF = replace(CAUSAL_ACT, frames=10, reference=True)  # the reference + 4 tubelet-frames
+
+
+def test_only_its_rope_position_marks_the_reference():
+    """No learned vector: the reference is REFERENCE_GAP time steps before frame 0,
+    the frames after it at 0, 1, 2, ... and nothing else differs."""
+    model = DiT(REF)
+    plain = DiT(replace(REF, reference=False))
+    assert {n for n, _ in model.named_parameters()} == {n for n, _ in plain.named_parameters()}
+    gt, gh, gw = REF.grid
+    head = REF.dim // REF.heads
+    cos, _ = rope_tables((1, gh, gw), head, REF.rope_theta, offset=-REFERENCE_GAP)
+    frames_cos, _ = rope_tables((gt - 1, gh, gw), head, REF.rope_theta)
+    hw = gh * gw
+    assert torch.equal(model.rope_cos[:hw], cos)
+    assert torch.equal(model.rope_cos[hw:], frames_cos)
+
+
+def ref_clips(n: int) -> torch.Tensor:
+    """Clips whose first tubelet-frame is a picture: the same frame twice."""
+    clips = real_clips(n, frames=REF.frames)
+    clips[:, 1] = clips[:, 0]
+    return clips
+
+
+def test_a_reference_sees_only_itself_and_every_frame_sees_it():
+    model = woken(REF)
+    hw = tubelet_frames(REF)
+    x = patchify(to_signed(ref_clips(2)), REF.patching)
+    t = torch.full((2,), 0.5)
+    actions = real_actions(2, frames=REF.frames)
+    with torch.no_grad():
+        before = model(x, t, actions)
+        later = x.clone()
+        later[:, hw:] = torch.randn_like(later[:, hw:])
+        after = model(later, t, actions)
+        changed_ref = x.clone()
+        changed_ref[:, :hw] = torch.randn_like(changed_ref[:, :hw])
+        moved = model(changed_ref, t, actions)
+    assert torch.equal(before[:, :hw], after[:, :hw])  # frames can't reach it
+    assert not torch.allclose(before[:, hw:], moved[:, hw:])  # it reaches every frame
+
+
+def test_a_reference_is_clean_whatever_time_the_clip_is_given():
+    model = woken(REF)
+    x = patchify(to_signed(ref_clips(2)), REF.patching)
+    actions = real_actions(2, frames=REF.frames)
+    gt = REF.grid[0]
+    with torch.no_grad():
+        one = model(x, torch.full((2,), 0.3), actions)
+        per = model(x, torch.tensor([[1.0] + [0.3] * (gt - 1)] * 2), actions)
+    assert torch.equal(one, per)
+
+
+def test_a_cached_frame_with_a_reference_matches_the_full_model():
+    model = woken(REF)
+    hw = tubelet_frames(REF)
+    x1 = patchify(to_signed(ref_clips(2)), REF.patching)
+    actions = real_actions(2, frames=REF.frames)
+    per_frame = _with_null_first(REF, actions)
+    k, t = 3, 0.4
+    noisy = x1.clone()
+    noisy[:, k * hw :] = (1 - t) * torch.randn_like(noisy[:, k * hw :]) + t * x1[:, k * hw :]
+    times = torch.tensor([[1.0] * k + [t] * (REF.grid[0] - k)] * 2)
+    with torch.no_grad():
+        full = model(noisy, times, actions)[:, k * hw : (k + 1) * hw]
+    past = None
+    for j in range(k):  # the reference REFERENCE_GAP before frame 0, then frames 0, 1, ...
+        position = -REFERENCE_GAP if j == 0 else j - 1
+        _, kv = model.forward_block(x1[:, j * hw : (j + 1) * hw], torch.ones(2),
+                                    per_frame[:, 2 * j : 2 * j + 2], past, position)
+        past = _append(past, kv)
+    cached, _ = model.forward_block(noisy[:, k * hw : (k + 1) * hw], torch.full((2,), t),
+                                    per_frame[:, 2 * k : 2 * k + 2], past, k - 1)
+    assert torch.allclose(cached, full, atol=1e-5)
+
+
+def test_moving_cached_keys_in_time_is_exact():
+    """The reference sees only itself, so all its keys, every layer's, are the ones
+    it would have had at any other position, turned by RoPE's time angle."""
+    model = woken(REF)
+    hw = tubelet_frames(REF)
+    ref = patchify(to_signed(ref_clips(2)), REF.patching)[:, :hw]
+    null = torch.full((2, 2), REF.actions)
+    with torch.no_grad():
+        _, at0 = model.forward_block(ref, torch.ones(2), null, None, 0)
+        _, at7 = model.forward_block(ref, torch.ones(2), null, None, 7)
+    for (k_moved, v_moved), (k7, v7) in zip(model.move_in_time(at0, 7), at7, strict=True):
+        assert torch.allclose(k_moved, k7, atol=1e-5)
+        assert torch.allclose(v_moved, v7, atol=1e-6)
+
+
+def test_a_stream_keeps_its_reference_just_before_the_window():
+    model = woken(REF)
+    hw = tubelet_frames(REF)
+    prompt = ref_clips(2)[:, :4]  # the reference and one tubelet of frames
+    actions = real_actions(2, frames=REF.frames)[:, :3]
+    stream = Stream(model, prompt, actions, steps=2, generator=torch.Generator().manual_seed(0))
+    assert stream.ref_position == -REFERENCE_GAP and stream.position == 1
+    for _ in range(9):
+        frames = stream.step(torch.zeros(2, 2, dtype=torch.long))
+        assert frames.shape == (2, 2, 48, 128)
+    # A window of 5: the reference, 3 cached tubelet-frames and the new one.
+    cached = stream.cache[0][0].shape[2] // hw
+    assert cached == 3
+    assert stream.ref_position == stream.position - cached - REFERENCE_GAP
+    assert all(k.shape[2] == hw for k, _ in stream.ref_kv)
+
+
+def test_sampling_with_a_reference_gives_it_back_unchanged():
+    model = woken(replace(REF, causal=False))
+    clips = ref_clips(2)
+    out = sample(model, 2, steps=2, actions=real_actions(2, frames=REF.frames),
+                 reference=clips[:, :2], generator=torch.Generator().manual_seed(0))
+    assert torch.equal(out[:, :2], clips[:, :2])
+    with pytest.raises(ValueError, match="reference"):
+        sample(model, 2, steps=2)

@@ -22,13 +22,15 @@ from games.gunner.rollout import clip_stream
 
 class GunnerClips(IterableDataset):
     def __init__(self, seed: int = 0, clip_len: int = 32, max_skip: int = 900,
-                 random_keys: float = 0.5, look: str = "random") -> None:
+                 random_keys: float = 0.5, look: str = "random",
+                 reference: bool = False) -> None:
         super().__init__()
         self.seed = seed
         self.clip_len = clip_len
         self.max_skip = max_skip
         self.random_keys = random_keys
         self.look = look
+        self.reference = reference  # first two frames: another moment of the same game
 
     def __iter__(self):
         # Each worker its own stream, or every worker would play the same levels.
@@ -36,7 +38,7 @@ class GunnerClips(IterableDataset):
         worker_id = worker.id if worker is not None else 0
         stream_seed = int(np.random.SeedSequence([self.seed, worker_id]).generate_state(1)[0])
         for clip in clip_stream(stream_seed, self.clip_len, self.max_skip, self.random_keys,
-                                 look=self.look):
+                                 look=self.look, reference=self.reference):
             yield {
                 "frames": torch.from_numpy(clip.frames),
                 "actions": torch.from_numpy(clip.actions),

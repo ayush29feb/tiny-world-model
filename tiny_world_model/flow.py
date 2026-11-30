@@ -27,7 +27,7 @@ from dataclasses import dataclass
 import torch
 import torch.nn.functional as F
 
-from tiny_world_model.dit import DiT
+from tiny_world_model.dit import REFERENCE_GAP, DiT
 from tiny_world_model.tokenizer import decode, encode, unpatchify
 
 
@@ -157,15 +157,17 @@ def flow_matching_loss(
     t = schedule.sample(x1.shape[0], x1.device)
     if actions is not None and action_dropout:
         actions = drop_actions(actions, action_dropout, model.config.actions)
-    context = None
+    # A reference (DiTConfig.reference) is a clean prefix every clip has: tubelet-frame
+    # 0, at t = 1 and out of the loss. A rollout step's prefix comes on top of it.
+    base = int(model.config.reference)
+    b, gt = x1.shape[0], model.config.grid[0]
+    context = torch.full((b,), base, device=x1.device) if base else None
     if context_prob > 0:
-        gt = model.config.grid[0]
-        if gt < 2:
+        if gt - base < 2:
             raise ValueError("context_prob needs at least two tubelet-frames per clip")
-        b = x1.shape[0]
-        k = torch.randint(1, gt, (b,), device=x1.device)
+        k = base + torch.randint(1, gt - base, (b,), device=x1.device)
         use = torch.rand(b, device=x1.device) < context_prob
-        context = torch.where(use, k, torch.zeros_like(k))
+        context = torch.where(use, k, torch.full_like(k, base))
     return _velocity_loss(model, x1, x0, t, actions, context)
 
 
@@ -189,11 +191,13 @@ def validation_loss(
 
     `context` > 0 scores the rollout setting instead: the first `context`
     tubelet-frames of every clip are clean and the loss is over the rest. Only
-    compare scores taken at the same `context`.
+    compare scores taken at the same `context`. A model's reference
+    (DiTConfig.reference) is clean on top of `context`, and never scored.
     """
     _check_clip_shape(model, frames)
     x1 = encode(frames, model.config.patching, model.config.channels)
     b = x1.shape[0]
+    context += int(model.config.reference)
     prefix = torch.full((b,), context, device=x1.device) if context else None
     total = 0.0
     for t in ts:
@@ -250,6 +254,7 @@ def sample(
     shift: float = 3.0,
     actions: torch.Tensor | None = None,
     guidance: float = 1.0,
+    reference: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Generate clips from noise with Euler steps.
 
@@ -261,6 +266,10 @@ def sample(
     1 is classifier-free guidance: each step is pushed away from what the model would
     predict with no actions at all, which makes the actions count for more. It costs
     a second forward pass per step.
+
+    A model with a reference (DiTConfig.reference) needs `reference`: (num_clips,
+    patch_t, H, W), the picture of each clip's world as its first frames. It is held
+    clean and comes back as the first frames; the rest is made from noise.
     """
     c = model.config
     device = next(model.parameters()).device
@@ -269,14 +278,21 @@ def sample(
     )
     if actions is not None and actions.shape[0] != num_clips:
         raise ValueError(f"got {actions.shape[0]} action sequences for {num_clips} clips")
+    hw = 0
+    if c.reference:
+        if reference is None:
+            raise ValueError("this model needs a reference: the first frames of its clips")
+        ref = encode(reference.to(device), c.patching, c.channels)
+        hw = ref.shape[1]
+        x[:, :hw] = ref
     times = sampling_times(steps, shift, device)
     for t, t_next in zip(times[:-1], times[1:], strict=True):
-        tt = t.expand(num_clips)
+        tt = t.expand(num_clips)  # the model holds a reference at t = 1 itself
         v = model(x, tt, actions)
         if guidance != 1.0 and actions is not None:
             uncond = model(x, tt, None)
             v = uncond + guidance * (v - uncond)
-        x = x + (t_next - t) * v
+        x[:, hw:] = x[:, hw:] + (t_next - t) * v[:, hw:]
     if threshold:
         return decode(x, c.frames, c.height, c.width, c.patching, c.channels)
     if c.channels != 1:
@@ -317,6 +333,8 @@ def rollout(
     _check_clip_shape(model, prompt)
     if not 0 <= context < gt:
         raise ValueError(f"context must be 0..{gt - 1} tubelet-frames, got {context}")
+    if c.reference and context < 1:
+        raise ValueError("a model with a reference needs it in the context: context >= 1")
     device = next(model.parameters()).device
     b = prompt.shape[0]
     if actions is not None and actions.shape[0] != b:
@@ -338,6 +356,25 @@ def rollout(
             x[:, start:] += (t_next - t) * v[:, start:]
         x[:, start : start + hw] = torch.where(x[:, start : start + hw] > 0, 1.0, -1.0)
     return decode(x, c.frames, c.height, c.width, c.patching, c.channels)
+
+
+def with_reference(model: DiT, frames: torch.Tensor,
+                   actions: torch.Tensor | None) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """A prompt as a model with a reference (DiTConfig.reference) takes it: the
+    prompt's first frame, twice, in front as the reference, and the null action for
+    both. A model without one gets the prompt back unchanged. frames (B, F, H, W),
+    actions (B, F - 1) or None."""
+    c = model.config
+    if not c.reference:
+        return frames, actions
+    pt = c.patching.patch_t
+    first = frames[:, :1].expand(-1, pt, *frames.shape[2:])
+    frames = torch.cat([first, frames], dim=1)
+    if actions is not None and c.actions:
+        null = torch.full((actions.shape[0], pt), c.actions, dtype=actions.dtype,
+                          device=actions.device)
+        actions = torch.cat([null, actions], dim=1)
+    return frames, actions
 
 
 class Stream:
@@ -366,6 +403,12 @@ class Stream:
     Whether the model stays coherent that far is a separate question -- training
     never went past one clip. No classifier-free guidance: its unconditional branch
     would need a second cache, built without actions. Run the model in float32.
+
+    A model with a reference (DiTConfig.reference) takes it as the prompt's first
+    patch_t frames, as its clips have it. It never leaves the cache: the window
+    holds it and the last `window - 1` tubelet-frames of the game, and as those slide
+    on, its keys are moved along in time (`DiT.move_in_time`) so it always sits
+    REFERENCE_GAP before the oldest, where it sat in training.
     """
 
     def __init__(
@@ -394,6 +437,12 @@ class Stream:
         self.times = sampling_times(steps, shift, self.device)
         self.cache: list[tuple[torch.Tensor, torch.Tensor]] | None = None
         self.position = start
+        self.reference = c.reference
+        self.ref_kv: list[tuple[torch.Tensor, torch.Tensor]] | None = None
+        self.ref_position = start - REFERENCE_GAP
+        if self.reference and f < 2 * pt:
+            raise ValueError("a model with a reference needs it and at least one tubelet "
+                             "of real frames in the prompt")
 
         tokens = encode(prompt_frames.to(self.device), c.patching, c.channels)
         per_frame = None
@@ -405,20 +454,43 @@ class Stream:
                 per_frame = torch.cat([null, prompt_actions.to(self.device).long()], dim=1)
         for j in range(f // pt):
             fa = None if per_frame is None else per_frame[:, j * pt : (j + 1) * pt]
-            self._commit(tokens[:, j * self.hw : (j + 1) * self.hw], fa)
+            block = tokens[:, j * self.hw : (j + 1) * self.hw]
+            if self.reference and j == 0:
+                ones = torch.ones(b, device=self.device)
+                _, self.ref_kv = self.model.forward_block(block, ones, fa, None,
+                                                          self.ref_position)
+                continue
+            self._commit(block, fa)
+
+    def _past(self) -> list[tuple[torch.Tensor, torch.Tensor]] | None:
+        """What the next tubelet-frame attends to: the reference, if any, and the cache.
+        Order doesn't matter to attention without a mask; positions are in the keys."""
+        if self.ref_kv is None:
+            return self.cache
+        if self.cache is None:
+            return self.ref_kv
+        return [(torch.cat([rk, k], dim=2), torch.cat([rv, v], dim=2))
+                for (rk, rv), (k, v) in zip(self.ref_kv, self.cache, strict=True)]
 
     def _commit(self, tokens: torch.Tensor, frame_actions: torch.Tensor | None) -> None:
         """Cache a finished tubelet-frame's keys and values, from a pass at t = 1."""
         ones = torch.ones(self.batch, device=self.device)
-        _, kv = self.model.forward_block(tokens, ones, frame_actions, self.cache, self.position)
+        _, kv = self.model.forward_block(tokens, ones, frame_actions, self._past(), self.position)
         if self.cache is not None:
             kv = [
                 (torch.cat([k0, k1], dim=2), torch.cat([v0, v1], dim=2))
                 for (k0, v0), (k1, v1) in zip(self.cache, kv, strict=True)
             ]
-        keep = (self.window - 1) * self.hw
+        keep = (self.window - 1 - int(self.reference)) * self.hw
         self.cache = [(k[:, :, -keep:], v[:, :, -keep:]) for k, v in kv] if keep else None
         self.position += 1
+        if self.ref_kv is not None:
+            # REFERENCE_GAP before the oldest tubelet-frame still cached, as in training.
+            oldest = self.position - (self.cache[0][0].shape[2] // self.hw if self.cache else 0)
+            want = oldest - REFERENCE_GAP
+            if want != self.ref_position:
+                self.ref_kv = self.model.move_in_time(self.ref_kv, want - self.ref_position)
+                self.ref_position = want
 
     def step(self, keys: torch.Tensor | None = None) -> torch.Tensor:
         """Generate the next tubelet-frame. keys: (B, patch_t) ints, or None."""
@@ -456,9 +528,10 @@ class Stream:
         x = torch.randn(
             self.batch, self.hw, c.token_dim, generator=self.generator, device=self.device
         )
+        past = self._past()  # joined once per tubelet-frame, not once per step
         for t, t_next in zip(self.times[:-1], self.times[1:], strict=True):
             v, _ = self.model.forward_block(
-                x, t.expand(self.batch), frame_actions, self.cache, self.position
+                x, t.expand(self.batch), frame_actions, past, self.position
             )
             x = x + (t_next - t) * v
             yield

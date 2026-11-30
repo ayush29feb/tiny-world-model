@@ -1117,3 +1117,44 @@ commit(s).
   size; it is a matter of signal per style. Next: more keyed steps, and a long-horizon
   measure (hero present, props per screen) beside the 32-frame validation. Commit: this
   one.
+
+### 44. After the cooldown: a lower rate, a second warm-up, and twice the width (2026-11-30)
+
+Three follow-ups on F43's keyed styles model (val 0.1353, rollout 0.1248, cooled to 5e-5),
+all on H100s, batch 64, compiled, scored on the same EMA validation:
+
+- **Lower still** (`gunner-styles-keys-low-dit512x12`, ~$1): from the *cooled* weights
+  (`checkpoint.from_before_cooldown=false`, carry all), 5,000 steps from 5e-5 down to
+  5e-6. Validation per 500 steps: 0.1344 0.1337 0.1329 0.1326 0.1322 0.1319 0.1316
+  0.1314 0.1312 **0.1310** (rollout 0.1206): -3.2% in all, -0.7% for the first 500 steps
+  and then 0.2-0.3% per 500. The first cooldown gave 3-5% per 1,000 steps; this is the
+  dino result again (F-dino: a second cooldown -0.6%) -- going lower settles what is
+  there, it does not find more. Benchmarks 52 / 48 / 64 (seen / held out / jungle)
+  against 50 / 49 / 64: **3% lower loss, no mechanic moved** -- still no shot, jump in
+  other styles 6/16.
+- **Up again, same width** (`gunner-styles-ctrl-dit512x12`, the control, ~$0.8): the
+  low-rate model's EMA weights only (`grow --same-width`, carry weights: fresh AdamW
+  and EMA), warm up to 1e-4, 3,000 steps flat, cool to 1e-5 over 1,000. Validation
+  0.1317 (+0.5% after the warm-up) 0.1314 0.1307 0.1296 0.1291 0.1285 0.1281 **0.1279**
+  (rollout 0.1175): -2.4% from 0.1310 -- more than the whole 5,000-step low-rate run
+  gave, in 4,000 steps. A rate high enough to move still finds loss a cooled model
+  can't. Benchmarks 50 / 54 / 64.
+- **Twice the width** (`gunner-styles-wide-dit1024x12`, ~$2.5): the same weights grown to
+  1024 x 16 heads by HyperCloning (`tiny_world_model/grow.py`: each residual vector held
+  twice, split weights [W/2 + e, W/2 - e] whose noise cancels; velocities match the 512
+  model to 1e-4 on real clips, validation 0.11318 both), then the control's exact
+  schedule. 231M parameters, 210 clips/s (the 512: ~400), 57 GB. Validation, control
+  beside it: 0.1326 / 0.1317, 0.1315 / 0.1314, 0.1332 / 0.1307 (a wobble), 0.1302 /
+  0.1296, 0.1286 / 0.1291, 0.1276 / 0.1285, 0.1263 / 0.1281, **0.1253 / 0.1279**
+  (rollout 0.1147 / 0.1175). The grown model trailed for 2,000 steps, passed the control
+  at 2,500 and finished 2.0% below it -- for 4x the parameters and ~2x the time per
+  step. Benchmarks not run on the final weights (the first local copy was the step-3,000
+  checkpoint, fetched before the run finished).
+- **Lesson:** at this point neither width nor a lower rate is what the loss is waiting
+  for. All three runs land within 4% of each other, and the two benchmarked ones play
+  exactly as before. The model can draw these worlds; what it lacks is something to
+  tell it *which* world it is in once the prompt has scrolled out of its window --
+  the scenery thinning over 10 s (F43) says the same. Next: a clean reference frame of
+  the world, always in context (F45). Also: fetch a run's final checkpoint only after
+  the app has completed; `history.json` exists from the first checkpoint on, so waiting
+  for it proves nothing. Commit: this one.

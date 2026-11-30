@@ -120,8 +120,12 @@ class VideoTask:
         shift = cfg.loss.schedule.shift if cfg.eval.sample_shift is None else cfg.eval.sample_shift
         actions = (None if self.shown_actions is None
                    else torch.from_numpy(self.shown_actions).to(self.device))
+        pt = cfg.model.patching.patch_t
+        reference = (torch.from_numpy(self.shown_frames[:, :pt]).to(self.device)
+                     if cfg.model.reference else None)  # the clips' own style cards
         clips = sample(ema, cfg.eval.sample_clips, steps=cfg.eval.sample_steps, generator=gen,
-                       shift=shift, actions=actions, guidance=cfg.eval.guidance)
+                       shift=shift, actions=actions, guidance=cfg.eval.guidance,
+                       reference=reference)
         return with_keys(clips.cpu().numpy(), self.shown_actions, self.layout)
 
     def describe(self) -> str:
@@ -142,7 +146,10 @@ class WorldTask(VideoTask):
         self.prompt = min(cfg.eval.rollout_prompt, cfg.model.frames // 2) // pt * pt
         if self.prompt == 0:
             raise ValueError(f"a {cfg.model.frames}-frame clip has no room for a prompt")
-        self.context = self.prompt // pt
+        self.context = self.prompt // pt  # validation_loss adds a reference itself
+        # A reference rides in front of the prompt: the Stream gets it as its first
+        # frames, as the clips have it.
+        self.lead = pt if cfg.model.reference else 0
 
     def validate(self, model: DiT) -> dict[str, float]:
         out = super().validate(model)
@@ -153,7 +160,7 @@ class WorldTask(VideoTask):
     @torch.no_grad()
     def samples(self, ema: DiT) -> np.ndarray:
         """Real clip and rollout, interleaved: real 0, model 0, real 1, model 1, ..."""
-        cfg, p = self.cfg, self.prompt
+        cfg, p = self.cfg, self.lead + self.prompt
         real, keys = self.shown_frames, self.shown_actions
         gen = torch.Generator(device=self.device).manual_seed(cfg.eval.sample_seed)
         stream = Stream(ema, torch.from_numpy(real[:, :p]),

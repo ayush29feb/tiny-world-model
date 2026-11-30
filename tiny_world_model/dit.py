@@ -106,6 +106,16 @@ class DiTConfig:
     # velocity, so samplers, the KV cache and the browser export are unchanged.
     predict: str = "velocity"
 
+    # A reference: the clip's first tubelet-frame is one frame of the world it is in
+    # (twice, to fill a tubelet), always clean (t = 1) and never in the loss. Nothing
+    # learned marks it: it is tokenized like any frame, and what sets it apart is its
+    # RoPE position, REFERENCE_GAP time steps before the first frame -- an offset two
+    # frames of a window are never apart. With `causal` it sees only itself and every
+    # frame sees it, so a rollout keeps it in the cache for good, the same gap before
+    # the oldest frame however far the window has slid (flow.Stream). `frames` counts
+    # it: 34 = the reference (2 frames) + a 32-frame clip.
+    reference: bool = False
+
     @property
     def grid(self) -> tuple[int, int, int]:
         return self.patching.grid(self.frames, self.height, self.width)
@@ -175,6 +185,12 @@ def rope_axis_dims(head_dim: int, axes: int = 3) -> tuple[int, ...]:
             dims[axis] += 2
             leftover -= 2
     return tuple(dims)
+
+
+# How far before a clip's first frame its reference sits, in tubelet-frames
+# (DiTConfig.reference). Two frames of a 16-tubelet window are at most 15 apart, so
+# offsets of 32 and more say "the reference" by position alone.
+REFERENCE_GAP = 32
 
 
 def rope_tables(
@@ -530,6 +546,11 @@ class DiT(nn.Module):
                 }
             else:
                 tables = {"rope": rope_tables(c.grid, head_dim, c.rope_theta)}
+                if c.reference:  # the reference REFERENCE_GAP steps before frame 0
+                    gt, gh, gw = c.grid
+                    ref = rope_tables((1, gh, gw), head_dim, c.rope_theta, offset=-REFERENCE_GAP)
+                    rest = rope_tables((gt - 1, gh, gw), head_dim, c.rope_theta)
+                    tables = {"rope": tuple(torch.cat(p) for p in zip(ref, rest, strict=True))}
             for name, (cos, sin) in tables.items():
                 self.register_buffer(f"{name}_cos", cos, persistent=False)
                 self.register_buffer(f"{name}_sin", sin, persistent=False)
@@ -542,6 +563,11 @@ class DiT(nn.Module):
             self.action_embed = ButtonEmbedding(c.buttons, c.actions, c.dim)
         elif c.actions:
             self.action_embed = nn.Embedding(c.actions + 1, c.dim)  # + 1 for the null
+        if c.reference:
+            if self.use_learned or self.factorized:
+                raise ValueError("a reference needs positions='rope' and full attention")
+            if c.grid[0] < 2:
+                raise ValueError("a reference needs a clip of 2+ tubelet-frames")
 
         self.blocks = nn.ModuleList(
             FactorizedBlock(c.dim, c.heads, c.mlp_ratio, c.grid, c.causal)
@@ -639,6 +665,9 @@ class DiT(nn.Module):
                 "this model has no action conditioning; build it with DiTConfig(actions=N)"
             )
         gt = self.config.grid[0]
+        if t.dim() == 1 and self.config.reference:
+            # One time for the clip means the clip: the reference stays clean.
+            t = torch.cat([torch.ones_like(t)[:, None], t[:, None].expand(-1, gt - 1)], dim=1)
         if t.dim() == 1:
             t = t[:, None]  # one time for the clip: a single group of every token
         elif t.dim() != 2 or t.shape[1] != gt:
@@ -724,6 +753,21 @@ class DiT(nn.Module):
         if c.predict == "data":
             out = to_velocity(out, tokens, t[:, None, None])
         return out, new
+
+    def move_in_time(
+        self, kv: list[tuple[torch.Tensor, torch.Tensor]], steps: int
+    ) -> list[tuple[torch.Tensor, torch.Tensor]]:
+        """Cached keys and values as if their tubelet-frames sat `steps` later in time.
+
+        RoPE turns a key by an angle per axis; turns add, so turning a cached key by
+        the time angle of `steps` (rows and columns by nothing) gives exactly the key
+        computed at the later position. Values carry no position. This is how a
+        rollout keeps its reference REFERENCE_GAP before the window as it slides: the
+        reference sees only itself, so nothing else in its keys depends on where it is.
+        """
+        c = self.config
+        cos, sin = rope_tables((1, 1, 1), c.dim // c.heads, c.rope_theta, offset=steps)
+        return [(apply_rope(k, cos.to(k.device), sin.to(k.device)), v) for k, v in kv]
 
     def num_params(self) -> int:
         return sum(p.numel() for p in self.parameters())

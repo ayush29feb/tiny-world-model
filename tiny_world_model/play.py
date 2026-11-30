@@ -61,7 +61,7 @@ from games.dino.measure import (
     shows_game_over,
 )
 from tiny_world_model.dit import DiT, DiTConfig
-from tiny_world_model.flow import Stream
+from tiny_world_model.flow import Stream, with_reference
 from tiny_world_model.tokenizer import Patching
 from tiny_world_model.weights import resolve
 
@@ -542,13 +542,9 @@ def new_stream(
 ) -> tuple[Stream, np.ndarray]:
     frames, actions = prompts.next(clear)
     gen = torch.Generator(device=next(model.parameters()).device).manual_seed(seed)
-    stream = Stream(
-        model,
-        torch.from_numpy(frames)[None],
-        torch.from_numpy(actions)[None],
-        steps=steps,
-        generator=gen,
-    )
+    shown, keys = with_reference(  # a reference: the prompt's first frame
+        model, torch.from_numpy(frames)[None], torch.from_numpy(actions)[None])
+    stream = Stream(model, shown, keys, steps=steps, generator=gen)
     return stream, frames
 
 

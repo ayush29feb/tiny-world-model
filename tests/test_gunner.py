@@ -351,3 +351,21 @@ def test_held_out_styles_never_come_up_unless_asked_for():
                                      for s in range(20))
     g = GunnerGame(seed=3, theme="styles-heldout")
     assert g.config == GunnerConfig() and len(g.theme.looks) == 1
+
+
+def test_a_reference_clip_starts_with_another_moment_of_its_game_twice():
+    from games.gunner.rollout import NULL, reference_frame
+
+    clip = next(clip_stream(seed=3, clip_len=33, look="styles", reference=True))
+    assert clip.frames.shape == (34, 64, 96) and clip.actions.shape == (33,)
+    assert np.array_equal(clip.frames[0], clip.frames[1])
+    assert list(clip.actions[:2]) == [NULL, NULL] and clip.actions[2:].max() < NULL
+    again = next(clip_stream(seed=3, clip_len=33, look="styles", reference=True))
+    assert np.array_equal(clip.frames, again.frames)  # deterministic from the seed
+    # Taking one leaves the game where it was.
+    game = GunnerGame(seed=5, theme="styles")
+    for _ in range(40):
+        game.step(action(RIGHT))
+    before = (game.x, game.tick, game.render().copy())
+    reference_frame(game, np.random.default_rng(0), 300)
+    assert (game.x, game.tick) == before[:2] and np.array_equal(game.render(), before[2])
