@@ -653,4 +653,13 @@ commit(s).
   missed bullet barely costs squared error; DreamerV2 on the Pong ball; OC-STORM): the
   fix is in what the loss weighs, not in the model's size. Next: a short fine-tune
   that up-weights changed pixels (or the engine's own sprite masks) in the loss.
+- **More sampling steps don't bring the shot back** (256 x 12 at 20k, the 16 classic
+  shoot scenarios, the same 4-step sampler but 4, 20 or 50 steps): passes 0 / 0 / 0,
+  a shot drawn with B 1 / 0 / 0 of 16, without B 0 / 0 / 0. On the ~17 pixels a shot
+  changes in the first 6 frames the model matches the engine 2% of the time at 4 steps
+  and at 50. It does carry bullets that were already flying (5 of the engine's 9 shot
+  sightings in the control's first 4 frames): it can draw a bullet, it just never
+  starts one. So the 4-step sampler (its last step jumps from t = 0.5, where an
+  unsure few-pixel event rounds to nothing) is not what hides it; the model never
+  learned that B makes one. Consistent with the flat loss gap.
 
