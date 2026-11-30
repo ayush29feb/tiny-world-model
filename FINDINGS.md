@@ -616,4 +616,41 @@ commit(s).
   aborts (use `-y`), so the 256 run went past 20k before it stopped; its 20k checkpoint
   is the comparison point. Three `modal run`s at once hit "App create rate limit
   exceeded" on the third; launch them a little apart.
+- **Cut to 4k steps for budget** (a $4 cap): each run was stopped right after its
+  4,000-step checkpoint, ~$3 for the three by list prices. The 256 run's 4k checkpoint is
+  its comparison point. Everything below is at step 4,000 (EMA weights) unless said.
+
+  | | 128 x 6 | 256 x 12 | 512 x 12 | 768 x 12 |
+  |---|---|---|---|---|
+  | parameters | 2.0M | 14.7M | 58.2M | 130.3M |
+  | EMA val loss at 3.5k | 1.82 | 1.01 | 0.73 | **0.56** |
+  | EMA val loss at 4k | 1.74 | 0.94 | **0.60** | 2.56 (mid-spike) |
+  | gunner-classic / -random, of 160 | 8 / 11 | 6 / 12 | **24 / 20** | 7 / 9 (mid-spike) |
+  | run right / run left (classic, of 16) | 6 / 0 | 6 / 0 | **14 / 10** | 1 / 0 |
+  | jump, shoot | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+  | loss up when jump flipped (t = 0.0625) | +0.28% | +0.14% | +0.26% | +0.31% |
+  | loss up when left/right swapped (t = 0.0625) | +27% | +41% | +55% | +7% (mid-spike) |
+  | embedding gap NOOP-J / NOOP-R | 0.25 / 0.97 | 0.32 / 1.30 | 0.60 / 1.85 | 0.89 / 2.43 |
+
+- **Loss falls with size like a power law, at least to 3.5k:** 1.82 -> 1.01 -> 0.73 ->
+  0.56 over 65x the parameters, about loss ~ N^-0.28 at a fixed step. The 512 model at
+  4k (0.60) is where the 256 model was at **20k** (0.61), and its benchmark score at 4k
+  (24 classic) is the 256 model's at ~10k. Bigger models are much more step-efficient.
+- **But capacity did not bring jump or shoot.** Every size's loss moves by at most 0.3%
+  when only the jump or shoot bit is flipped, while the move keys' gap grows with size
+  (27% -> 41% -> 55%). The embedding gap for jump does grow with size (0.25 -> 0.89),
+  so the bigger models do separate the key a little -- they just don't draw anything
+  different for it. 4k steps is early (the 256 model hadn't started by 20k either), so
+  this says "not quickly", not "never".
+- **The 768 model is unstable at lr 1e-3:** EMA val spiked at step 1,500 (0.71 -> 3.61,
+  recovered by 2k) and again at 4,000 (0.56 -> 2.56), the checkpoint we have. Train
+  loss jumped 0.10 -> 0.17 there. Its 4k benchmark and gap numbers are of a damaged
+  model; the clean comparison point for it is the val loss at 3.5k. The 512 model had
+  small bumps (1.5k, 2k) but no spike. A real scaling curve wants a lower peak lr for
+  the widest model (5e-4 or 3e-4) -- the single-lr shortcut above fails at 130M.
+- **Lesson:** capacity buys loss and running, fast, and does nothing yet for the
+  few-pixel keys. That matches the literature on small objects (Oh et al. 2015: a
+  missed bullet barely costs squared error; DreamerV2 on the Pong ball; OC-STORM): the
+  fix is in what the loss weighs, not in the model's size. Next: a short fine-tune
+  that up-weights changed pixels (or the engine's own sprite masks) in the loss.
 
