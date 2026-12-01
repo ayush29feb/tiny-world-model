@@ -571,13 +571,14 @@ New ideas land here first, then get a home above.
   against our clean prefix plus thresholding, for long-rollout drift. A 1 / 2 / 4 / 8-step
   sweep scored on the benchmarks, like DIAMOND's 1-vs-3-step ablation (HNS 1.96 vs 3.05).
   What Oasis's code does: every past frame is re-noised to level min(current, 30% of the
-  steps) -- ~290 of 1,000 -- with fresh noise at every denoising step, so the model never
+  steps) -- level 299 of 1,000, alpha_bar 0.797, SNR 3.9, which is our flow t = 0.66 at
+the same SNR: a heavily noised past -- with fresh noise at every denoising step, so the model never
   sees a clean past at inference. That answers our objection to Diffusion Forcing (the
   shifted schedule rarely draws a clean past): don't use one. The cost is the cache:
   fresh context noise each step means recomputing the window. Our version that keeps the
   cache: train the prefix at a random low level `t_ctx` (we already take `t` per
   tubelet-frame), and at play noise each finished block once, at a fixed `t_ctx`, before
-  caching it. Ablation: t_ctx = 1 (today) / 0.9 / 0.8 / 0.7, on 300-frame explorer
+  caching it. Ablation: t_ctx = 1 (today) / 0.9 / 0.8 / 0.66 (Oasis's), on 300-frame explorer
   rollouts (drift per 2-s window) and the benchmarks.
 - (2026-11-30) Gradient norm as the early warning: now logged (F41). Does it rise before
   the validation loss on a spike? Look at the next run that spikes, and at 768 x 12 at 1e-3.
