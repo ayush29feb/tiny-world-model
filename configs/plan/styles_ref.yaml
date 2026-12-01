@@ -1,0 +1,29 @@
+# @package _global_
+# The run-and-gun styles curriculum with a reference frame, in one run: the three
+# jobs of FINDINGS 45-47 (key-free, then causal continuation, then keys), each
+# continuing where the last stopped -- as those jobs did by starting from the
+# previous stage's pre-cooldown copy -- with one cooldown at the very end.
+#
+#   modal run --detach modal_app.py --run styles-ref --gpu H100 --cpu 12 \
+#       --overrides "game=gunner model=dit512x12 plan=styles_ref data.workers=11 compile=true"
+#
+# The network is built in its final form: causal mask (switched off in the key-free
+# phase), 12 actions as 4 buttons (only the null key until the keys phase), reference.
+model: {causal: true, reference: true, frames: 34}
+data: {look: styles, random_keys: 0.5}
+steps: 31000
+optim:
+  lr_decay: points
+  lr_points:            # [step, rate]: straight lines between, flat beyond
+    - [0, 0.0]
+    - [500, 1.0e-3]     # warm up
+    - [8000, 1.0e-3]    # the key-free stage's rate
+    - [8500, 5.0e-4]    # into the causal stages
+    - [28000, 5.0e-4]
+    - [31000, 5.0e-5]   # one cooldown, at the end
+eval: {val_every: 500, sample_every: 2000}
+checkpoint: {every: 2000, keep: 30}
+phases:
+  - {name: key-free, until: 8000, causal: false, keys: false, context_prob: 0.0, task: video}
+  - {name: continuation, until: 16000, causal: true, keys: false, context_prob: 0.5, task: world}
+  - {name: keys, until: 31000, causal: true, keys: true, context_prob: 0.5, task: world}

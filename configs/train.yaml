@@ -11,6 +11,7 @@ defaults:
   - game: dino
   - task: video
   - model: dit128x8
+  - plan: null  # or a curriculum in one run: plan=styles_ref (configs/plan)
   - _self_
   # No output folders or log files from Hydra: checkpoint.dir is where a run writes.
   - override hydra/job_logging: none

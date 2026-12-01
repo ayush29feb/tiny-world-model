@@ -35,6 +35,7 @@ import time
 from dataclasses import asdict, replace
 from pathlib import Path
 
+import numpy as np
 import torch
 from hydra.utils import instantiate
 from torch.utils.data import DataLoader
@@ -46,6 +47,7 @@ from tiny_world_model.config import (  # noqa: F401 - re-exported for callers
     EvalConfig,
     LossConfig,
     OptimConfig,
+    Phase,
     TrainConfig,
 )
 from tiny_world_model.dit import DiT, DiTConfig
@@ -100,13 +102,13 @@ def default_device() -> str:
     return "cpu"
 
 
-LR_DECAYS = ("wsd", "cosine", "constant")
+LR_DECAYS = ("wsd", "cosine", "constant", "points")
 
 
 def cooldown_start(cfg: TrainConfig) -> int:
     """The step where a "wsd" schedule starts to cool down (cfg.steps for others)."""
     o = cfg.optim
-    if o.lr_decay != "wsd":
+    if o.lr_decay != "wsd":  # "points" draws its own cooldown, wherever it is
         return cfg.steps
     return max(cfg.steps - round(o.cooldown_frac * cfg.steps), o.warmup_steps)
 
@@ -117,6 +119,8 @@ def lr_at(step: int, cfg: TrainConfig, start: float = 0.0) -> float:
     o = cfg.optim
     if o.lr_decay not in LR_DECAYS:
         raise ValueError(f"lr_decay must be one of {LR_DECAYS}, got {o.lr_decay!r}")
+    if o.lr_decay == "points":
+        return rate_from_points(step, o.lr_points)
     if step < o.warmup_steps:
         return start + (o.lr - start) * (step + 1) / o.warmup_steps
     low = o.lr * o.min_lr_ratio
@@ -130,6 +134,17 @@ def lr_at(step: int, cfg: TrainConfig, start: float = 0.0) -> float:
         return o.lr + (low - o.lr) * progress
     progress = min((step + 1 - o.warmup_steps) / max(cfg.steps - o.warmup_steps, 1), 1.0)
     return low + (o.lr - low) * 0.5 * (1 + math.cos(math.pi * progress))
+
+
+def rate_from_points(step: int, points: list) -> float:
+    """The learning rate at `step` on a curve drawn through [[step, rate], ...]: straight
+    lines between the points, flat before the first and after the last."""
+    if not points:
+        raise ValueError('lr_decay "points" needs optim.lr_points: [[step, rate], ...]')
+    xs = [float(p[0]) for p in points]
+    if any(b <= a for a, b in zip(xs, xs[1:], strict=False)):
+        raise ValueError(f"optim.lr_points steps must increase, got {xs}")
+    return float(np.interp(step, xs, [float(p[1]) for p in points]))
 
 
 def saved_plan(saved: dict) -> TrainConfig:
@@ -254,6 +269,10 @@ _LEGACY_MODEL_SETTINGS = {
     "causal": False,
     "channels": 1,
     "predict": "velocity",
+    # Settings added since: a checkpoint without them was trained without them.
+    "buttons": "",
+    "reference": False,
+    "qk_norm": False,
 }
 
 
@@ -439,6 +458,64 @@ class _Window:
         return out
 
 
+TASKS = {"video": "tiny_world_model.tasks.VideoTask", "world": "tiny_world_model.tasks.WorldTask"}
+
+
+def check_plan(cfg: TrainConfig) -> None:
+    """Fail before training, not at a phase boundary hours in, on a plan that can't run."""
+    ends = [p.until for p in cfg.phases]
+    if any(b <= a for a, b in zip(ends, ends[1:], strict=False)) or ends[0] <= 0:
+        raise ValueError(f"phases must end at increasing steps, got {ends}")
+    if ends[-1] < cfg.steps:
+        raise ValueError(f"the last phase ends at {ends[-1]}, before steps={cfg.steps}")
+    for p in cfg.phases:
+        if p.causal and not cfg.model.causal:
+            raise ValueError(f"phase {p.name!r} is causal: build the model with "
+                             "model.causal=true (the earlier phases switch the mask off)")
+        if p.task is not None and p.task not in TASKS:
+            raise ValueError(f"phase {p.name!r}: task must be one of {sorted(TASKS)}")
+        pc = phase_config(cfg, p)
+        if pc.eval.task["_target_"] == TASKS["world"] and not pc.model.causal:
+            raise ValueError(f"phase {p.name!r}: the world task needs a causal phase")
+        if p.keys and not cfg.model.actions:
+            raise ValueError(f"phase {p.name!r} uses keys, but the model has no actions")
+
+
+def phase_at(cfg: TrainConfig, step: int) -> Phase | None:
+    """The phase step `step` (0-based) belongs to: the first one that hasn't ended."""
+    for p in cfg.phases:
+        if step < p.until:
+            return p
+    return cfg.phases[-1] if cfg.phases else None
+
+
+def phase_config(cfg: TrainConfig, phase: Phase | None) -> TrainConfig:
+    """The config as a phase sees it: its settings over the rest. Used for the loss,
+    the data and the monitor -- never to build the network, whose shape is the plan's.
+    With keys off, the monitor's copy says the model has no actions, so it validates
+    and samples with the null key and draws no key bars."""
+    if phase is None:
+        return cfg
+    model, data, loss, ev = cfg.model, cfg.data, cfg.loss, cfg.eval
+    if phase.causal is not None:
+        model = replace(model, causal=phase.causal)
+    if phase.keys is False:
+        model = replace(model, actions=0, buttons="")
+    if phase.random_keys is not None:
+        data = replace(data, random_keys=phase.random_keys)
+    if phase.look is not None:
+        look = {k: {**v, "look": phase.look} if isinstance(v, dict) and "look" in v else v
+                for k, v in (("dataset", data.dataset), ("stream", data.stream))}
+        data = replace(data, look=phase.look, **look)
+    if phase.context_prob is not None:
+        loss = replace(loss, context_prob=phase.context_prob)
+    if phase.action_dropout is not None:
+        loss = replace(loss, action_dropout=phase.action_dropout)
+    if phase.task is not None:
+        ev = replace(ev, task={"_target_": TASKS[phase.task], "_partial_": True})
+    return replace(cfg, model=model, data=data, loss=loss, eval=ev)
+
+
 class Trainer:
     """One training run; see the module docstring."""
 
@@ -470,27 +547,16 @@ class Trainer:
             self.opt.load_state_dict(state["opt"])
         self._carry_optimizer()
 
-        # The game's clips (data.dataset / data.stream: Hydra targets, set per game in
-        # configs/game). Clips have one more frame than actions. Offsetting the data seed
-        # by the resume step avoids replaying clips already trained on.
-        clip_len = cfg.model.frames - 1
-        dataset = instantiate(cfg.data.dataset)(
-            seed=cfg.data.seed + self.start, clip_len=clip_len, random_keys=cfg.data.random_keys)
-        self.batches = iter(DataLoader(
-            dataset, batch_size=cfg.batch_size, num_workers=cfg.data.workers,
-            pin_memory=self.device == "cuda", persistent_workers=cfg.data.workers > 0))
-
-        # Fixed clips from another seed: the validation set, and the sample GIF's clips
-        # (the start of the same stream, so a sample sits beside the real clip that
-        # followed the same keys). How they are used is the task's (eval.task).
-        e = cfg.eval
-
-        def fixed(n: int) -> list:
-            stream = instantiate(cfg.data.stream)(seed=e.val_seed, clip_len=clip_len)
-            return list(itertools.islice(stream, n))
-
-        self.task = instantiate(e.task)(
-            cfg, self.device, fixed(e.val_clips) if e.val_every else [], fixed(e.sample_clips))
+        # A plan's phases build their own data and monitor as they begin (enter_phase);
+        # without one, the run's settings hold from start to end.
+        if cfg.phases:
+            check_plan(cfg)
+        self.phase: Phase | None = None
+        self.pcfg = cfg  # the config as the current phase sees it
+        self.keys = bool(cfg.model.actions)
+        if not cfg.phases:
+            self.batches = self.make_batches(cfg, self.start)
+            self.task = self.make_task(cfg)
 
         # Compile a wrapper and keep `model` for checkpoints, so saved weights don't get
         # the wrapper's "_orig_mod." prefix and load either way.
@@ -498,6 +564,56 @@ class Trainer:
         self.window = _Window(self.device)
         self.bad_logs = 0  # log lines in a row whose loss was not finite
         self.open_board()
+
+    # --- data, monitor and phases ---------------------------------------------------
+
+    def make_batches(self, cfg: TrainConfig, step: int):
+        """The game's clips (data.dataset: a Hydra target set per game in configs/game).
+        Clips have one more frame than actions. Offsetting the data seed by the step
+        avoids replaying clips already trained on, after a resume or a phase change."""
+        dataset = instantiate(cfg.data.dataset)(
+            seed=cfg.data.seed + step, clip_len=cfg.model.frames - 1,
+            random_keys=cfg.data.random_keys)
+        return iter(DataLoader(
+            dataset, batch_size=cfg.batch_size, num_workers=cfg.data.workers,
+            pin_memory=self.device == "cuda", persistent_workers=cfg.data.workers > 0))
+
+    def make_task(self, cfg: TrainConfig):
+        """Fixed clips from another seed: the validation set, and the sample GIF's clips
+        (the start of the same stream, so a sample sits beside the real clip that
+        followed the same keys). How they are used is the task's (eval.task)."""
+        e, clip_len = cfg.eval, cfg.model.frames - 1
+
+        def fixed(n: int) -> list:
+            stream = instantiate(cfg.data.stream)(seed=e.val_seed, clip_len=clip_len)
+            return list(itertools.islice(stream, n))
+
+        return instantiate(e.task)(
+            cfg, self.device, fixed(e.val_clips) if e.val_every else [], fixed(e.sample_clips))
+
+    def enter_phase(self, step: int) -> None:
+        """Switch to the phase `step` belongs to, if it isn't the current one: the mask,
+        the keys, the loss settings, and the data and monitor where theirs changed."""
+        phase = phase_at(self.cfg, step)
+        if phase is self.phase:
+            return
+        old, new = self.pcfg, phase_config(self.cfg, phase)
+        first = self.phase is None
+        self.model.causal = self.ema.causal = new.model.causal
+        self.keys = bool(self.cfg.model.actions) and phase.keys is not False
+        if first or (old.data.random_keys, old.data.look) != (new.data.random_keys, new.data.look):
+            self.batches = None  # let the old workers go before starting new ones
+            self.batches = self.make_batches(new, step)
+        if first or (old.eval.task, old.model.causal, old.model.actions, old.data.look) != (
+                new.eval.task, new.model.causal, new.model.actions, new.data.look):
+            self.task = self.make_task(new)
+        self.phase, self.pcfg = phase, new
+        begun = 0 if self.cfg.phases.index(phase) == 0 else \
+            self.cfg.phases[self.cfg.phases.index(phase) - 1].until
+        print(f"step {step:6d}  phase {phase.name!r} (steps {begun}-{phase.until}): "
+              f"{'causal' if new.model.causal else 'bidirectional'}, "
+              f"{'keys' if self.keys else 'no keys'}, context_prob {new.loss.context_prob}, "
+              f"random_keys {new.data.random_keys}, task {self.task.name}", flush=True)
 
     # --- starting point -------------------------------------------------------------
 
@@ -597,9 +713,13 @@ class Trainer:
         print(f"device={self.device}  amp={self.amp}  params={self.model.num_params():,}  "
               f"tokens/clip={cfg.model.num_tokens}  batch={cfg.batch_size}  "
               f"compile={cfg.compile}", flush=True)
+        if cfg.phases:
+            self.enter_phase(self.start)
         print(f"task {self.task.name}: samples {self.task.describe()}", flush=True)
         self.model.train()
         for step in range(self.start, cfg.end):
+            if cfg.phases:
+                self.enter_phase(step)
             loss, grad_norm = self.train_step(step)
             self.window.add(loss, cfg.batch_size, grad_norm)
             done = step + 1
@@ -621,13 +741,14 @@ class Trainer:
         # unpinned batch hung the next .cpu() (a checkpoint save) for good.
         to_device = lambda x: x.to(dev, non_blocking=dev == "cuda")  # noqa: E731
         frames = to_device(batch["frames"])
-        actions = to_device(batch["actions"]) if cfg.model.actions else None
+        actions = to_device(batch["actions"]) if self.keys else None  # None: the null key
         for group in self.opt.param_groups:
             group["lr"] = lr_at(step, cfg, self.start_lr) * group.get("lr_mult", 1.0)
         self.opt.zero_grad(set_to_none=True)
         with torch.autocast("cuda", dtype=torch.float16, enabled=self.amp):
-            loss = flow_matching_loss(self.step_model, frames, actions, cfg.loss.schedule,
-                                      cfg.loss.action_dropout, cfg.loss.context_prob)
+            lc = self.pcfg.loss  # the phase's, or the run's without a plan
+            loss = flow_matching_loss(self.step_model, frames, actions, lc.schedule,
+                                      lc.action_dropout, lc.context_prob)
         self.scaler.scale(loss).backward()
         self.scaler.unscale_(self.opt)
         grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), cfg.optim.grad_clip)
@@ -719,6 +840,9 @@ class Trainer:
         cooling = cooldown_start(cfg)
         if cfg.optim.lr_decay == "wsd" and cooling < cfg.steps and done == cooling:
             save_checkpoint(self.ckpt.parent / BEFORE_COOLDOWN, *args)
+        for phase in cfg.phases[:-1]:  # each phase's end, kept to benchmark or branch from
+            if done == phase.until:
+                save_checkpoint(self.ckpt.parent / f"checkpoint_{phase.name}.pt", *args)
 
     def open_board(self) -> None:
         """TensorBoard in <run folder>/tb: the lineage's runs and this run's own history

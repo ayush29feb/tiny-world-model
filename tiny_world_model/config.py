@@ -81,8 +81,11 @@ class OptimConfig:
     warmup_steps: int = 500
     # After warmup: "wsd" flat, then down to lr * min_lr_ratio over the last
     # cooldown_frac of the steps (extendable: raise `steps` and resume); "cosine" over
-    # all the steps; "constant".
+    # all the steps; "constant". Or "points": the rate drawn point by point in
+    # `lr_points`, [[step, rate], ...], straight lines between them and flat beyond
+    # the ends (warmup included: `lr` and `warmup_steps` are then not used).
     lr_decay: str = "wsd"
+    lr_points: list[Any] = field(default_factory=list)
     min_lr_ratio: float = 0.1
     cooldown_frac: float = 0.2
     weight_decay: float = 0.0
@@ -143,6 +146,27 @@ class CheckpointConfig:
 
 
 @dataclass
+class Phase:
+    """One stretch of a training plan (`TrainConfig.phases`): it runs from the end of
+    the phase before it to step `until`, with these settings in force; None leaves a
+    setting as the rest of the config has it. Only settings that keep the shape of the
+    weights can change, so the network is built once, in its final form, for the
+    whole plan -- the plan's own model settings include everything any phase uses
+    (model.causal=true if any phase is causal; the keys' vectors exist from step 0
+    and get only the null key while `keys` is off)."""
+
+    name: str = ""
+    until: int = 0
+    causal: bool | None = None  # the block-causal mask on or off
+    keys: bool | None = None  # False: every clip trains (and validates) with no keys
+    context_prob: float | None = None
+    action_dropout: float | None = None
+    random_keys: float | None = None
+    look: str | None = None  # the game's look, where its data takes one
+    task: str | None = None  # "video" or "world": how the phase is validated and sampled
+
+
+@dataclass
 class TrainConfig:
     model: DiTConfig = field(default_factory=DiTConfig)
     data: DataConfig = field(default_factory=DataConfig)
@@ -157,6 +181,9 @@ class TrainConfig:
     device: str | None = None  # None: cuda, else mps, else cpu
     amp: bool = True  # fp16 mixed precision on CUDA; ignored elsewhere
     compile: bool = False  # torch.compile: faster steps after a few minutes
+    # A plan: phases that switch settings at given steps, for a curriculum in one run
+    # (configs/plan/*.yaml). Empty: the settings above, the whole way.
+    phases: list[Phase] = field(default_factory=list)
 
     @property
     def end(self) -> int:
@@ -169,7 +196,8 @@ class TrainConfig:
         saved before the sections existed (see FLAT). Unknown keys are an error."""
         d = nest(d)
         sections = {name: _build(kind, d.pop(name, {})) for name, kind in SECTIONS.items()}
-        return cls(model=_build(DiTConfig, d.pop("model", {})), **sections, **d)
+        phases = [p if isinstance(p, Phase) else Phase(**p) for p in d.pop("phases", [])]
+        return cls(model=_build(DiTConfig, d.pop("model", {})), **sections, phases=phases, **d)
 
 
 SECTIONS = {"data": DataConfig, "loss": LossConfig, "optim": OptimConfig,
@@ -181,7 +209,7 @@ FLAT = {
     "random_keys": ("data", "random_keys"), "data_seed": ("data", "seed"),
     "num_workers": ("data", "workers"),
     "context_prob": ("loss", "context_prob"), "action_dropout": ("loss", "action_dropout"),
-    **{k: ("optim", k) for k in ("lr", "warmup_steps", "lr_decay", "min_lr_ratio",
+    **{k: ("optim", k) for k in ("lr", "warmup_steps", "lr_decay", "lr_points", "min_lr_ratio",
                                  "cooldown_frac", "weight_decay", "grad_clip", "ema_decay",
                                  "fresh_param_lr_mult")},
     **{k: ("eval", k) for k in ("task", "log_every", "val_every", "val_clips", "val_seed",

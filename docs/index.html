@@ -224,7 +224,14 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       <li>
         <time datetime="2026-11-30">30 Nov 2026</time>
         <div>
-          <h3><span class="tag">RUN-AND-GUN</span>New art styles, held out<span class="latest">LATEST</span></h3>
+          <h3><span class="tag">RUN-AND-GUN</span>A picture of the world, always in view<span class="latest">LATEST</span></h3>
+          <p>Every clip now comes with a reference: one frame of the same game at another moment, always clean, set apart from the clip only by where it sits in time. It stays in the model's memory for the whole game. The same three-stage curriculum with it ends 23% lower on validation, and the model scores 64, 56 and 67 of 160 on seen styles, unseen styles and the jungle (from 50, 49 and 64). Jumping in new styles went from 6 to 12 of 16. In 10-second games the hero stays drawn right about twice as long, 43% of frames against 23%. Swap the reference for another world's and the game becomes that world. The sprites, though, are looked up by where they are, not by what they look like. In the player you can now paint the reference before playing. It still never shoots. <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Findings 44–49</a></p>
+        </div>
+      </li>
+      <li>
+        <time datetime="2026-11-30">30 Nov 2026</time>
+        <div>
+          <h3><span class="tag">RUN-AND-GUN</span>New art styles, held out</h3>
           <p>A run-and-gun model trained from scratch on many art styles, in three stages: a key-free video model, then rolling forward from real frames, then keys. Every stage continues the last, carrying over its optimizer state, instead of restarting it. On two art directions it never saw in training, it runs, turns and stops at walls: 49 of 160 benchmark scenarios, up from 35. In 10-second rollouts the hero survives in 3 of 4 worlds in seen styles, where the key-free model lost it in every world within seconds. Most of that gain comes from better training rather than the keys: the same model with no keys keeps the hero too. It jumps on cue in the jungle (15/16) but rarely in other styles, and it never learned to shoot. <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Findings 40–43</a></p>
         </div>
       </li>

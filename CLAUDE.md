@@ -897,6 +897,28 @@ which handicaps the causal one; a from-scratch causal run has not been measured.
 - Not built yet: noise on the context (GameNGen's fix for drift over long rollouts),
   and showing `context_prob` runs' rollout loss in the training monitor.
 
+### A plan: a curriculum in one run (`TrainConfig.phases`, `configs/plan/`)
+
+`plan=styles_ref` runs the styles curriculum (key-free, then causal continuation, then
+keys) as one job instead of three. A plan is `phases` -- each `{name, until, causal,
+keys, context_prob, action_dropout, random_keys, look, task}`, None leaving a setting
+as it is -- and, usually, a rate drawn point by point: `optim.lr_decay=points`,
+`optim.lr_points: [[step, rate], ...]`, straight lines between, flat beyond.
+- **The network is built once, in its final form**, so a phase can only change what
+  keeps the weights' shapes: the causal mask (`model.causal=true` builds it; a phase
+  switches `DiT.causal`), keys (off: every clip trains and validates with the null key;
+  the key vectors exist from step 0), the loss and data mix, and the monitor (video or
+  world). `check_plan` fails a plan that can't run before training starts.
+- **At each phase's start** (`Trainer.enter_phase`) the data loader is rebuilt if
+  `random_keys` or the look changed (seed offset by the step) and the validation set
+  if the task, mask, keys or look did; **at each phase's end** but the last,
+  `checkpoint_<phase>.pt` is kept. A resume lands in the right phase.
+- Differences from the three-job way: no cooldown between stages unless the curve
+  has one (the jobs threw theirs away anyway); the key vectors are not boosted 10x
+  when keys switch on (`fresh_param_lr_mult` applies to warm starts only).
+- Tested on a tiny plan (switch steps, keepsakes, mid-plan resume) and the real
+  `styles_ref` plan shrunk to 30 steps on MPS. Not yet run at full size.
+
 ### QK-norm (`DiTConfig.qk_norm`, off by default)
 
 `model.qk_norm=true` puts an RMSNorm with a learned per-dimension scale
@@ -935,7 +957,13 @@ so whether it steadies the 1e-3 key-free stage is the experiment to run.
   a prompt's first frame in front (the benchmark and the player use it). `sample`
   takes `reference=` and holds it clean. Not yet in the ONNX export or `attention.py`.
 - First runs: `gunner-ref-{uncond,continue,keys}-dit512x12`, the F40-F43 curriculum
-  repeated with the reference (F45).
+  repeated with the reference (F45-F49). The keys model is the **best run-and-gun styles
+  model**: val 0.104 (rollout 0.096) against 0.135, benchmarks 64 / 56 / 67 (seen /
+  held-out / jungle) against 50 / 49 / 64, jump in new styles 12/16; still no shots.
+- **Painting it:** `python -m tiny_world_model.play CKPT` opens a paint window on the
+  reference first (`Painting`, `edit_reference`; E during play). Starting from the
+  painted picture alone falls into a frozen GAME OVER in ~5 of 12 worlds -- a still
+  picture looks like a game that has ended (F49); T starts from real frames instead.
 
 ### Real time: the KV cache (`DiT.forward_block`, `flow.Stream`)
 

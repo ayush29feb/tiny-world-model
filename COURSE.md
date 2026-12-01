@@ -526,6 +526,16 @@ New ideas land here first, then get a home above.
   "telling the model which world it is in". Ablations: no reference; a sprite-sheet
   card instead (rejected as too perfect an input); a frame from the clip itself (it
   would copy that moment); a learned tag instead of a RoPE gap.
+- (2026-11-30) Curriculum as data: one plan of phases and a rate drawn point by point,
+  instead of three jobs that each warm-start the last (configs/plan). Episode: "a
+  training run is a schedule" -- the same curriculum, one command.
+- (2026-11-30) What the loss can't see, part 2: validation is 75% the t = 0.94 level,
+  which the 4-step sampler never visits (it asks at 0, 0.1, 0.25, 0.5); one missing
+  hero would add 0.50 to it, yet a hero fading over 10 s of rollout barely moves it.
+  Measure the thing you care about (hero reader over long rollouts).
+- (2026-11-30) A still picture means GAME OVER: started from the reference alone, the
+  model freezes into the banner in ~5 of 12 worlds -- the only still clips it saw were
+  game-overs. Ablation: start from one real tubelet instead.
 - (2026-11-30) Experiments as configs: with Hydra groups (game, task, model size) every
   "break it" ablation is one override and a sweep is `-m` -- worth an episode in
   Module 1 on organising experiments so a run is reproducible from one line.

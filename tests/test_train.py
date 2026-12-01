@@ -18,7 +18,7 @@ from tiny_world_model.config import (  # noqa: E402
 )
 from tiny_world_model.dit import DiT, DiTConfig  # noqa: E402
 from tiny_world_model.render import clips_to_gif  # noqa: E402
-from tiny_world_model.train import param_groups, train  # noqa: E402
+from tiny_world_model.train import Trainer, lr_at, param_groups, train  # noqa: E402
 
 TINY = DiTConfig(frames=4, dim=32, depth=2, heads=2)
 
@@ -772,3 +772,94 @@ def test_a_loss_that_is_not_finite_now_and_then_is_tolerated():
     t.bad_logs, t.weights_finite = 0, lambda: False
     with pytest.raises(tr.Diverged, match="weights"):
         t.check(20, nan)  # dead weights stop at once
+
+
+# --- a plan: phases and a rate drawn point by point --------------------------------
+
+def test_the_rate_follows_its_points():
+    from tiny_world_model.train import rate_from_points
+
+    pts = [[0, 0.0], [10, 1.0e-3], [20, 1.0e-3], [30, 1.0e-4]]
+    assert rate_from_points(0, pts) == 0.0
+    assert rate_from_points(5, pts) == pytest.approx(5e-4)
+    assert rate_from_points(15, pts) == pytest.approx(1e-3)
+    assert rate_from_points(25, pts) == pytest.approx(5.5e-4)
+    assert rate_from_points(99, pts) == pytest.approx(1e-4)  # flat after the last point
+    with pytest.raises(ValueError, match="increase"):
+        rate_from_points(3, [[0, 1.0], [0, 2.0]])
+    cfg = TrainConfig(steps=30, optim=OptimConfig(lr_decay="points", lr_points=pts))
+    assert lr_at(25, cfg) == pytest.approx(5.5e-4)
+
+
+PLAN = [
+    {"name": "free", "until": 4, "causal": False, "keys": False, "context_prob": 0.0,
+     "task": "video"},
+    {"name": "cont", "until": 8, "causal": True, "keys": False, "context_prob": 0.5,
+     "task": "world"},
+    {"name": "keys", "until": 12, "causal": True, "keys": True, "context_prob": 0.5,
+     "task": "world"},
+]
+
+
+def plan_config(**overrides):
+    model = replace(TINY_ACTIONS, frames=8, causal=True)
+    base = dict(model=model, steps=12, phases=PLAN, lr_decay="points",
+                lr_points=[[0, 1e-4], [2, 1e-3], [10, 1e-3], [12, 1e-4]], sample_every=0)
+    base.update(overrides)
+    return tiny_config(**base)
+
+
+def test_a_plan_is_checked_before_it_runs():
+    from tiny_world_model.train import check_plan
+
+    check_plan(plan_config())
+    bad = [dict(p) for p in PLAN]
+    bad[1]["until"] = 3
+    with pytest.raises(ValueError, match="increasing"):
+        check_plan(plan_config(phases=bad))
+    with pytest.raises(ValueError, match="model.causal=true"):
+        check_plan(plan_config(model=replace(TINY_ACTIONS, frames=8)))
+    early = [dict(p) for p in PLAN]
+    early[2]["until"] = 10
+    with pytest.raises(ValueError, match="before steps"):
+        check_plan(plan_config(phases=early))
+    world = [dict(p) for p in PLAN]
+    world[0]["task"] = "world"
+    with pytest.raises(ValueError, match="needs a causal phase"):
+        check_plan(plan_config(phases=world))
+
+
+class PhaseSpy(Trainer):
+    """Records what each step trained with."""
+
+    seen: list
+
+    def train_step(self, step):
+        self.seen.append((step, self.phase.name, bool(self.model.causal), self.keys,
+                          self.pcfg.loss.context_prob, self.task.name))
+        return super().train_step(step)
+
+
+def test_a_plan_switches_phases_at_their_steps_and_keeps_each_end(tmp_path):
+    PhaseSpy.seen = []
+    PhaseSpy(plan_config(checkpoint_dir=str(tmp_path), checkpoint_every=100)).run()
+    by_step = {s: rest for s, *rest in PhaseSpy.seen}
+    assert by_step[0] == ["free", False, False, 0.0, "video"]
+    assert by_step[3] == ["free", False, False, 0.0, "video"]
+    assert by_step[4] == ["cont", True, False, 0.5, "world"]
+    assert by_step[8] == ["keys", True, True, 0.5, "world"]
+    assert by_step[11] == ["keys", True, True, 0.5, "world"]
+    assert (tmp_path / "checkpoint_free.pt").exists()
+    assert (tmp_path / "checkpoint_cont.pt").exists()
+    assert not (tmp_path / "checkpoint_keys.pt").exists()  # the last phase's end is the end
+    keep = torch.load(tmp_path / "checkpoint_cont.pt", weights_only=False)
+    assert keep["step"] == 8
+
+
+def test_a_plan_resumed_mid_way_picks_up_in_the_right_phase(tmp_path):
+    first = plan_config(checkpoint_dir=str(tmp_path), checkpoint_every=6, stop_at=6)
+    Trainer(first).run()
+    PhaseSpy.seen = []
+    PhaseSpy(plan_config(checkpoint_dir=str(tmp_path), checkpoint_every=6)).run()
+    assert PhaseSpy.seen[0][:2] == (6, "cont")
+    assert [s for s, *_ in PhaseSpy.seen] == list(range(6, 12))

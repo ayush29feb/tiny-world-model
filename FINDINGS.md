@@ -1338,3 +1338,48 @@ enemy 6, bunker 13.
   like" does; and/or leave some of each head's dimensions out of RoPE so a lookup can
   match content at any offset. Scripts: `sprite_attn.py` (session scratchpad).
   Commit: this one.
+
+### 49. The reference curriculum, keys and all: 64/56/67, the hero kept twice as long (2026-11-30)
+
+The F43 curriculum repeated with the reference frame (F45's design), each stage exactly
+as before: `gunner-ref-continue-dit512x12` (causal, clean prefixes on half the clips, no
+keys, 5e-4, 10k steps, from stage 1's pre-cooldown copy) and `gunner-ref-keys-dit512x12`
+(4 buttons, 5e-4, 15k steps, from stage 2's pre-cooldown copy). H100s, ~330 clips/s for
+stage 2 and ~220 for stage 3 (the same H100 model, about 60% of the TFLOPS -- a slower
+instance, not the code); ~$10 for the three stages.
+
+- **Validation, EMA, against the same stage without the reference:** continuation
+  0.297 / 0.362 at 500, 0.240 / 0.291 at 2k, 0.190 / 0.236 at 5k (already below the old
+  stage's cooled final 0.191), final **0.149 / 0.191** (rollout 0.140 / 0.181); keys
+  0.160 / 0.204 at 500, 0.133 / 0.176 at 5k (below the old final 0.135), final
+  **0.1038 / 0.1353** (rollout **0.0955 / 0.1248**): 20-26% lower at every reading.
+- **Benchmarks** (EMA, 4 steps; the reference is the prompt's first frame):
+
+  | of 160 | earlier keyed model (F43) | 2nd warm-up control (F44) | **reference** |
+  |---|---|---|---|
+  | seen styles | 50 | 50 | **64** (run 16/16, wall 16, jump **12**, shoot 0) |
+  | held-out styles | 49 | 54 | **56** (run 12/14, wall 16, jump **11**, shoot 0) |
+  | jungle | 64 | 64 | **67** (jump 14, death 4, shoot 0) |
+  | hero drawn right, seen / held out | 63% / 48% | 64% / 51% | **74% / 57%** |
+
+  Jump in new art went from 6 and 4 of 16 to 12 and 11. Shooting is still 0 everywhere.
+- **10-second rollouts** (F48's 12 worlds and keys, hero reader): with run+shoot the
+  hero is drawn right in **43%** of frames in seen styles (earlier best model 23%), 26%
+  held out (5%); with jumps 42% (17%); with nothing pressed 87% (63%). In the last
+  second it is still there in 4 of 12 worlds with keys (1 before), 9 of 12 with nothing
+  pressed (6). Jumping no longer costs the hero anything.
+- **Starting from the picture alone** (the reference, no real frames -- trained, since
+  the no-prefix half of every causal clip makes its first tubelet from the reference
+  alone): hero 24% with keys, 37% with nothing pressed, and in ~5 of 12 worlds the
+  first frames are a GAME OVER banner that then stays. A still picture shown twice
+  looks like a game that has ended: the only frozen clips in training are the ~10% kept
+  after a GAME OVER, and with nothing else to go on that banner -- drawn the same in
+  every style -- is the confident guess. Fixes to try: start from one real tubelet, or
+  train some clips from the reference alone without game-overs.
+- **Lesson:** one clean picture of the world, kept in view, is worth more than anything
+  else tried on this model -- more than a lower rate, twice the width or a second
+  warm-up (F44) -- and it shows in play, not just in the loss. It reads the look
+  through same-place lookups (F48), which is enough for the hero, whom the camera holds
+  in one column. Next: let it look things up by content (F48's random shifts, or the
+  `reference_rope` options), and a plan config to run the whole curriculum as one job
+  (`configs/plan/styles_ref.yaml`, built this session). Commit: this one.
