@@ -55,6 +55,8 @@ def widen(state: dict[str, torch.Tensor], config: DiTConfig, noise: float = 0.02
     """A state dict and config for the same model at twice the width, same outputs."""
     if config.attention != "full":
         raise ValueError("widen handles full attention only")
+    if config.qk_norm:
+        raise ValueError("widen doesn't handle qk_norm yet (its scales would need halving)")
     if config.positions != "rope":
         raise ValueError("widen handles RoPE positions only (learned ones are easy to add)")
     gen = torch.Generator().manual_seed(seed)

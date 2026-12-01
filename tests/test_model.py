@@ -1052,3 +1052,58 @@ def test_sampling_with_a_reference_gives_it_back_unchanged():
     assert torch.equal(out[:, :2], clips[:, :2])
     with pytest.raises(ValueError, match="reference"):
         sample(model, 2, steps=2)
+
+
+# --- QK-norm ----------------------------------------------------------------------
+
+def test_without_qk_norm_the_model_has_the_same_tensors_as_before():
+    plain = {n for n, _ in DiT(CAUSAL_ACT).named_parameters()}
+    assert not any("q_norm" in n or "k_norm" in n for n in plain)
+    normed = {n for n, _ in DiT(replace(CAUSAL_ACT, qk_norm=True)).named_parameters()}
+    assert normed - plain == {f"blocks.{i}.{q}_norm.weight" for i in range(CAUSAL_ACT.depth)
+                              for q in "qk"}
+
+
+def test_qk_norm_bounds_the_attention_scores():
+    """With q and k normalised, a score is at most |scale|^2 * sqrt(head_dim) however
+    large the projections grow."""
+    from tiny_world_model.dit import split_heads
+
+    config = replace(CAUSAL_ACT, qk_norm=True)
+    model = woken(config)
+    block = model.blocks[0]
+    with torch.no_grad():
+        block.qkv.weight.mul_(1000)  # projections run away
+        h = torch.randn(2, 10, config.dim)
+        q, k, _ = split_heads(h, block.qkv, block.heads, None, block.qk_norms())
+        hd = config.dim // config.heads
+        scores = (q @ k.transpose(-1, -2)) / hd ** 0.5
+    assert scores.abs().max() <= hd ** 0.5 + 1e-3
+
+
+def test_a_cached_frame_with_qk_norm_matches_the_full_model():
+    config = replace(REF, qk_norm=True)
+    model = woken(config)
+    with torch.no_grad():
+        for block in model.blocks:  # scales away from 1, so the norms are really in play
+            block.q_norm.weight.uniform_(0.5, 2.0)
+            block.k_norm.weight.uniform_(0.5, 2.0)
+    hw = tubelet_frames(config)
+    x1 = patchify(to_signed(ref_clips(2)), config.patching)
+    actions = real_actions(2, frames=config.frames)
+    per_frame = _with_null_first(config, actions)
+    k, t = 3, 0.4
+    noisy = x1.clone()
+    noisy[:, k * hw :] = (1 - t) * torch.randn_like(noisy[:, k * hw :]) + t * x1[:, k * hw :]
+    times = torch.tensor([[1.0] * k + [t] * (config.grid[0] - k)] * 2)
+    with torch.no_grad():
+        full = model(noisy, times, actions)[:, k * hw : (k + 1) * hw]
+    past = None
+    for j in range(k):
+        position = -REFERENCE_GAP if j == 0 else j - 1
+        _, kv = model.forward_block(x1[:, j * hw : (j + 1) * hw], torch.ones(2),
+                                    per_frame[:, 2 * j : 2 * j + 2], past, position)
+        past = _append(past, kv)
+    cached, _ = model.forward_block(noisy[:, k * hw : (k + 1) * hw], torch.full((2,), t),
+                                    per_frame[:, 2 * k : 2 * k + 2], past, k - 1)
+    assert torch.allclose(cached, full, atol=1e-5)

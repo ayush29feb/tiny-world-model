@@ -116,6 +116,14 @@ class DiTConfig:
     # it: 34 = the reference (2 frames) + a 32-frame clip.
     reference: bool = False
 
+    # QK-norm: an RMSNorm (with a learned scale per dimension) on every head's query
+    # and key, before RoPE. A normalised vector has a fixed length, so a query-key
+    # score can't grow without bound -- the attention-logit growth behind loss spikes
+    # at high learning rates (Dehghani et al. 2023, ViT-22B; Wortsman et al. 2023;
+    # SD3 and Flux use it). Off by default, so every earlier checkpoint loads and
+    # computes exactly as before; a new run turns it on with model.qk_norm=true.
+    qk_norm: bool = False
+
     @property
     def grid(self) -> tuple[int, int, int]:
         return self.patching.grid(self.frames, self.height, self.width)
@@ -287,6 +295,42 @@ class TimeEmbedding(nn.Module):
         return self.mlp(torch.cat([angles.cos(), angles.sin()], dim=-1))
 
 
+class HeadRMSNorm(nn.Module):
+    """RMSNorm over a head's dimensions with a learned scale: x / rms(x) * weight, in
+    float32 (a fp16 sum of squares can overflow), back in x's dtype. For QK-norm."""
+
+    def __init__(self, head_dim: int, eps: float = 1e-6) -> None:
+        super().__init__()
+        self.eps = eps
+        self.weight = nn.Parameter(torch.ones(head_dim))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        xf = x.float()
+        xf = xf * torch.rsqrt(xf.square().mean(-1, keepdim=True) + self.eps)
+        return (xf * self.weight.float()).to(x.dtype)
+
+
+def split_heads(
+    h: torch.Tensor,
+    qkv: nn.Linear,
+    heads: int,
+    rope: tuple[torch.Tensor, torch.Tensor] | None,
+    qk_norm: tuple[nn.Module, nn.Module] | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """q, k, v (B, heads, N, head_dim) from h (B, N, dim): projected, QK-normed if
+    given (before RoPE, as in SD3 and Flux), then rotated."""
+    b, n, d = h.shape
+    parts = qkv(h).reshape(b, n, 3, heads, d // heads).permute(2, 0, 3, 1, 4)
+    if qk_norm is not None:
+        parts = torch.stack([qk_norm[0](parts[0]), qk_norm[1](parts[1]), parts[2]])
+    if rope is None:
+        return parts[0], parts[1], parts[2]
+    # One rotation over q and k stacked, not one each: apply_rope broadcasts over any
+    # leading dimensions, so this halves the kernels and temporaries.
+    qk = apply_rope(parts[:2], *rope)
+    return qk[0], qk[1], parts[2]
+
+
 def attend(
     h: torch.Tensor,
     qkv: nn.Linear,
@@ -295,6 +339,7 @@ def attend(
     rope: tuple[torch.Tensor, torch.Tensor] | None,
     mask: torch.Tensor | None = None,
     is_causal: bool = False,
+    qk_norm: tuple[nn.Module, nn.Module] | None = None,
 ) -> torch.Tensor:
     """Multi-head self-attention over h (B, N, dim), through the given projections.
 
@@ -304,26 +349,22 @@ def attend(
     factorized attention needs. The two are mutually exclusive; SDPA raises on both.
     """
     b, n, d = h.shape
-    parts = qkv(h).reshape(b, n, 3, heads, d // heads).permute(2, 0, 3, 1, 4)
-    if rope is None:
-        q, k, v = parts
-    else:
-        # One rotation over q and k stacked, not one each: apply_rope broadcasts over
-        # any leading dimensions, so this halves the kernels and temporaries.
-        qk = apply_rope(parts[:2], *rope)
-        q, k, v = qk[0], qk[1], parts[2]
+    q, k, v = split_heads(h, qkv, heads, rope, qk_norm)
     out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=is_causal)
     return proj(out.transpose(1, 2).reshape(b, n, d))
 
 
 class Block(nn.Module):
-    def __init__(self, dim: int, heads: int, mlp_ratio: int) -> None:
+    def __init__(self, dim: int, heads: int, mlp_ratio: int, qk_norm: bool = False) -> None:
         super().__init__()
         if dim % heads:
             raise ValueError(f"dim={dim} must be divisible by heads={heads}")
         self.heads = heads
         self.norm1 = nn.LayerNorm(dim, elementwise_affine=False, eps=1e-6)
         self.qkv = nn.Linear(dim, 3 * dim)
+        if qk_norm:  # only when on, so earlier checkpoints have exactly these tensors
+            self.q_norm = HeadRMSNorm(dim // heads)
+            self.k_norm = HeadRMSNorm(dim // heads)
         self.proj = nn.Linear(dim, dim)
         self.norm2 = nn.LayerNorm(dim, elementwise_affine=False, eps=1e-6)
         self.mlp = nn.Sequential(
@@ -344,10 +385,14 @@ class Block(nn.Module):
         shift1, scale1, gate1, shift2, scale2, gate2 = self.modulation(c).chunk(6, dim=-1)
 
         h = modulate(self.norm1(x), shift1, scale1)
-        x = x + gate(gate1, attend(h, self.qkv, self.proj, self.heads, rope, mask))
+        x = x + gate(gate1, attend(h, self.qkv, self.proj, self.heads, rope, mask,
+                                   qk_norm=self.qk_norms()))
 
         h = modulate(self.norm2(x), shift2, scale2)
         return x + gate(gate2, self.mlp(h))
+
+    def qk_norms(self) -> tuple[nn.Module, nn.Module] | None:
+        return (self.q_norm, self.k_norm) if hasattr(self, "q_norm") else None
 
     def forward_cached(
         self,
@@ -364,12 +409,7 @@ class Block(nn.Module):
         shift1, scale1, gate1, shift2, scale2, gate2 = self.modulation(c).chunk(6, dim=-1)
         h = modulate(self.norm1(x), shift1, scale1)
         b, n, d = h.shape
-        parts = self.qkv(h).reshape(b, n, 3, self.heads, d // self.heads).permute(2, 0, 3, 1, 4)
-        if rope is None:
-            q, k, v = parts
-        else:
-            qk = apply_rope(parts[:2], *rope)
-            q, k, v = qk[0], qk[1], parts[2]
+        q, k, v = split_heads(h, self.qkv, self.heads, rope, self.qk_norms())
         keys, values = (k, v) if past is None else (
             torch.cat([past[0], k], dim=2), torch.cat([past[1], v], dim=2)
         )
@@ -524,6 +564,8 @@ class DiT(nn.Module):
         if c.attention not in ("full", "factorized"):
             raise ValueError(f"attention must be 'full' or 'factorized', got {c.attention!r}")
         self.factorized = c.attention == "factorized"
+        if c.qk_norm and self.factorized:
+            raise ValueError("qk_norm is only built for full attention")
         self.causal = c.causal
         self.use_rope = c.positions in ("rope", "both")
         self.use_learned = c.positions in ("learned", "both")
@@ -572,7 +614,7 @@ class DiT(nn.Module):
         self.blocks = nn.ModuleList(
             FactorizedBlock(c.dim, c.heads, c.mlp_ratio, c.grid, c.causal)
             if self.factorized
-            else Block(c.dim, c.heads, c.mlp_ratio)
+            else Block(c.dim, c.heads, c.mlp_ratio, c.qk_norm)
             for _ in range(c.depth)
         )
 

@@ -174,3 +174,31 @@ def test_the_browser_loop_matches_stream_with_split_weights(exported_gunner):
         want = reference.step(torch.tensor([keys])).numpy()[0]
         got = browser.step(keys, noise=torch.randn(1, 96, 512, generator=noise).numpy())
         assert np.array_equal(got, want), f"tubelet-frame {b} differs"
+
+
+def test_a_qk_norm_model_exports_and_plays_like_stream(tmp_path):
+    """QK-norm adds two RMSNorms per block; the ONNX graph must carry them exactly."""
+    from dataclasses import replace
+
+    torch.manual_seed(0)
+    model = DiT(replace(CONFIG, qk_norm=True))
+    torch.nn.init.normal_(model.out.weight, std=0.1)
+    for block in model.blocks:
+        torch.nn.init.normal_(block.modulation[-1].weight, std=0.1)
+        torch.nn.init.uniform_(block.q_norm.weight, 0.5, 2.0)
+        torch.nn.init.uniform_(block.k_norm.weight, 0.5, 2.0)
+    model.load_state_dict({k: v.half().float() for k, v in model.state_dict().items()})
+    model = model.eval()
+    out = export(model, tmp_path)
+    meta = json.loads((out / "meta.json").read_text())
+    frames, actions = prompt(out, 0)
+    frames = frames[:4]
+    reference = Stream(model, torch.from_numpy(frames)[None], torch.from_numpy(actions[:3])[None],
+                       steps=3, generator=torch.Generator().manual_seed(0))
+    browser = OnnxStream(out / "model.onnx", out / "roll.onnx", meta, frames, actions[:3], steps=3)
+    noise = torch.Generator().manual_seed(0)
+    for b in range(5):
+        want = reference.step(torch.tensor([[Action.NOOP] * 2])).numpy()[0]
+        drawn = torch.randn(1, 96, 128, generator=noise).numpy()
+        got = browser.step([Action.NOOP] * 2, noise=drawn)
+        assert np.array_equal(got, want), f"tubelet-frame {b} differs"

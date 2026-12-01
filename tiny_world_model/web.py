@@ -91,6 +91,8 @@ class BlockGraph(nn.Module):
             shift1, scale1, gate1, shift2, scale2, gate2 = blk.modulation(cond).chunk(6, dim=-1)
             hh = modulate(blk.norm1(h), shift1, scale1)
             q, k, v = blk.qkv(hh).reshape(1, n, 3, heads, head_dim).permute(2, 0, 3, 1, 4)
+            if blk.qk_norms() is not None:  # QK-norm, before RoPE, as in dit.split_heads
+                q, k = blk.q_norm(q), blk.k_norm(k)
             q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
             keys = torch.cat([past_k[i], k], dim=2)
             values = torch.cat([past_v[i], v], dim=2)

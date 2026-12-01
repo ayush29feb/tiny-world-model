@@ -897,6 +897,18 @@ which handicaps the causal one; a from-scratch causal run has not been measured.
 - Not built yet: noise on the context (GameNGen's fix for drift over long rollouts),
   and showing `context_prob` runs' rollout loss in the training monitor.
 
+### QK-norm (`DiTConfig.qk_norm`, off by default)
+
+`model.qk_norm=true` puts an RMSNorm with a learned per-dimension scale
+(`dit.HeadRMSNorm`) on every head's query and key, before RoPE (`dit.split_heads`, as
+SD3 and Flux do), so a query-key score is at most |scale|^2 * sqrt(head_dim) however
+large the projections grow. Off, a model has exactly the tensors and outputs it had
+before, so every earlier checkpoint loads and computes unchanged. Full attention only;
+`grow.widen` refuses it (its scales would need halving). The cached path, `Stream` and
+the ONNX export (`web.py` applies it in its own attention loop) all carry it, tested.
+Not yet trained: the measured spikes (F45-F46) were not clearly attention-logit growth,
+so whether it steadies the 1e-3 key-free stage is the experiment to run.
+
 ### A reference frame (`DiTConfig.reference`)
 
 - **What it is:** the clip's first tubelet-frame is one frame of the same game at
