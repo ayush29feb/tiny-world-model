@@ -589,3 +589,25 @@ the same SNR: a heavily noised past -- with fresh noise at every denoising step,
   the caption -- richer than any label -- so a style id should help from-noise samples
   but not rollouts. Ablation: a style-id embedding with dropout, scored both ways; and a
   cast-only vs scenery-only styles split, to show the hero failure is copying, not modes.
+- (2026-12-01) Teacher, diffusion and self forcing: what the past looks like in training.
+  Ours is teacher forcing (clean real past, the `context_prob` prefix) mixed 50/50 with
+  whole-clip diffusion; Diffusion Forcing noises each frame independently (DDPM levels,
+  uniform per frame, no SD3 shift); CausVid distils a bidirectional teacher into a
+  4-step block-causal student (DMD) trained on noised real context; Self Forcing trains
+  on the model's own rollouts through the KV cache -- the fix for exposure bias, which
+  is what our long-rollout drift looks like. Correction to the CLAUDE.md note: the
+  "0.05% of draws above t = 0.9" argument is about our shifted schedule, not Diffusion
+  Forcing (uniform gives 10% a frame); uniform per-frame levels are untested here.
+  Why we skip CausVid's distillation: thresholding to exact pixels already makes 4
+  Euler steps match 20.
+- (2026-12-01) Phase 1 (key-free, reference, from noise) per style: one 50-step clip per
+  style from `gunner-ref-uncond-dit512x12` 10k, the first frame of a level as the
+  reference. Common styles hold their world; cave, volcano (the rarest, weights 1.0 and
+  0.7 of 17.2) and held-out city lose structure. Not the pixels: isolated pixels match
+  the references (cave 2.5% vs 1.9%), off-palette pixels 0.04-3%. Guesses, in order:
+  too few steps for the number of worlds (val still steep at 10k), 1e-3 spiking twice,
+  a very multimodal target (no keys, half random play), position-only lookup of the
+  reference (F48), black skies pulled toward GAME OVER (F47, F49). Test: per-style
+  colour-histogram distance and GAME OVER rate at 4k/6k/8k/10k; then 768 x 12 against
+  512 x 12, both at a 5e-4 peak with equal style weights (F36: bigger is far more
+  step-efficient but spikes at 1e-3). Script: `ref_styles.py` (session scratchpad).
