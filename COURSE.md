@@ -652,3 +652,16 @@ the same SNR: a heavily noised past -- with fresh noise at every denoising step,
   exactly ViT-B's shape (768 x 12, 12 heads, MLP 4x), so B-sized pixel-space blocks
   (JiT-B, if its weights are out; it uses SwiGLU and RMSNorm, so it is a port, not a
   load) could seed the middle of the network.
+- (2026-12-01) Loss against compute (E6.1, E6.5): every surviving training curve on
+  log-log FLOPs axes, priced at our measured ~$6 per 1e18 (Modal H100, ~200 TFLOPS,
+  20% of peak). The project so far is ~1e19 FLOPs (~$60); Genie's smallest model was
+  2e20. Straight lines everywhere, no floor yet (dino's validation alone bends). By
+  look, world task with keys, 512 x 12: jungle 0.0102 (flat rate) < classic 0.020 <
+  styles + reference 0.028 < styles 0.037 < random looks 0.108 -- the more worlds, the
+  higher the loss; the jungle model's first loss on styles clips was 1.95. Fitting the
+  styles runs' flat-rate stretches (L = Linf + a C^-alpha on lineage compute) puts the
+  jungle's loss at ~1e19 FLOPs (~$60, 0.6 H100-days, ~270k steps) on the best curve
+  (reference + QK-norm plan, alpha 0.49), $100-200 with an assumed floor of 0.004-0.007,
+  and ~3x more without the reference. Falsifiable checkpoint: that fit says ~0.019 at
+  3e18. Episode: "how much compute does variety cost?" -- and the honest caveat that a
+  world seen once may have a higher floor than one seen a million times.
