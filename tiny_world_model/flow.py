@@ -405,10 +405,11 @@ class Stream:
     would need a second cache, built without actions. Run the model in float32.
 
     A model with a reference (DiTConfig.reference) takes it as the prompt's first
-    patch_t frames, as its clips have it. It never leaves the cache: the window
-    holds it and the last `window - 1` tubelet-frames of the game, and as those slide
-    on, its keys are moved along in time (`DiT.move_in_time`) so it always sits
-    REFERENCE_GAP before the oldest, where it sat in training.
+    patch_t frames, as its clips have it; the prompt may be the reference alone. It
+    never leaves the cache: the window holds it and the last `window - 1`
+    tubelet-frames of the game, and as those slide on, its keys are moved along in
+    time (`DiT.move_in_time`) so it always sits REFERENCE_GAP before the oldest,
+    where it sat in training.
     """
 
     def __init__(
@@ -440,9 +441,9 @@ class Stream:
         self.reference = c.reference
         self.ref_kv: list[tuple[torch.Tensor, torch.Tensor]] | None = None
         self.ref_position = start - REFERENCE_GAP
-        if self.reference and f < 2 * pt:
-            raise ValueError("a model with a reference needs it and at least one tubelet "
-                             "of real frames in the prompt")
+        # A model with a reference may start from the reference alone (f == patch_t):
+        # the first tubelet-frame is then made with nothing before it but the picture,
+        # as in the training clips that have no clean prefix.
 
         tokens = encode(prompt_frames.to(self.device), c.patching, c.channels)
         per_frame = None

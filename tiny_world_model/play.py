@@ -545,19 +545,25 @@ def new_stream(
     return start_stream(model, frames, actions, steps, seed), frames
 
 
-def start_stream(model: DiT, frames: np.ndarray, actions: np.ndarray, steps: int, seed: int,
-                 reference: np.ndarray | None = None) -> Stream:
+def start_stream(model: DiT, frames: np.ndarray | None, actions: np.ndarray | None, steps: int,
+                 seed: int, reference: np.ndarray | None = None) -> Stream:
     """A Stream from prompt frames (F, H, W) and the keys between them (F - 1). A model
     with a reference (DiTConfig.reference) gets `reference` (H, W) as its picture of
-    the world, or the prompt's first frame if none is given."""
+    the world, or the prompt's first frame if none is given; with a reference, frames
+    None starts from the picture alone, nothing else given."""
     gen = torch.Generator(device=next(model.parameters()).device).manual_seed(seed)
-    shown, keys = torch.from_numpy(frames)[None], torch.from_numpy(actions)[None]
     if model.config.reference and reference is not None:
         pt = model.config.patching.patch_t
         ref = torch.from_numpy(np.ascontiguousarray(reference))[None, None].expand(1, pt, -1, -1)
-        null = torch.full((1, pt), model.config.actions, dtype=keys.dtype)
-        shown, keys = torch.cat([ref, shown], dim=1), torch.cat([null, keys], dim=1)
+        null = model.config.actions
+        if frames is None:  # the picture alone: its frames, the null key between them
+            return Stream(model, ref, torch.full((1, pt - 1), null, dtype=torch.long),
+                          steps=steps, generator=gen)
+        shown, keys = torch.from_numpy(frames)[None], torch.from_numpy(actions)[None]
+        nulls = torch.full((1, pt), null, dtype=keys.dtype)
+        shown, keys = torch.cat([ref, shown], dim=1), torch.cat([nulls, keys], dim=1)
     else:
+        shown, keys = torch.from_numpy(frames)[None], torch.from_numpy(actions)[None]
         shown, keys = with_reference(model, shown, keys)  # the prompt's first frame
     return Stream(model, shown, keys, steps=steps, generator=gen)
 
@@ -862,7 +868,7 @@ CLEAR_RUNWAY = 64  # px in front of the dino a window prompt starts empty: ~1 s 
 
 
 def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int,
-                spec: GameSpec | None = None) -> None:
+                spec: GameSpec | None = None, prompt_frames: int = PROMPT_FRAMES) -> None:
     """The window, in one thread.
 
     Each block is started just after the previous block's first frame goes up, with
@@ -902,13 +908,19 @@ def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int,
     # A model with a reference is shown a picture of its world. It starts as a real
     # frame of the level and can be painted over in the editor (E) before playing.
     has_reference = model.config.reference
+    pt = model.config.patching.patch_t
+    if not (pt <= prompt_frames <= PROMPT_FRAMES and prompt_frames % pt == 0):
+        raise SystemExit(f"--prompt-frames must be a multiple of {pt} up to {PROMPT_FRAMES}")
     real = prompts.next(spec.clear)  # (frames, keys) of a real start
     painting: Painting | None = None
 
     def build() -> tuple[Stream, np.ndarray]:
         if not has_reference:
             return start_stream(model, *real, steps, seed + runs), real[0]
-        f, a = still_prompt(painting.image) if painting.from_picture else real
+        if painting.from_picture:  # the painted picture alone: nothing else given
+            return (start_stream(model, None, None, steps, seed + runs, painting.image),
+                    painting.image[None])
+        f, a = real[0][:prompt_frames], real[1][:prompt_frames - 1]
         return start_stream(model, f, a, steps, seed + runs, painting.image), f
 
     def edit() -> bool:
@@ -941,7 +953,8 @@ def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int,
     def play_prompt():
         for i, f in enumerate(prompt):
             tape.append((0, i == 0))
-            show(picture(f, tape, "real prompt", scale, spec))
+            show(picture(f, tape, "real prompt" if len(prompt) > 1 else "your picture", scale,
+                         spec))
             clock.tick(fps)
 
     frame_time = 1 / fps
@@ -1039,6 +1052,9 @@ def main() -> None:
     parser.add_argument("--theme", default=None,
                         help="classic, random, or one run-and-gun biome (jungle); default: "
                              "the look the model trained on, else classic")
+    parser.add_argument("--prompt-frames", type=int, default=PROMPT_FRAMES,
+                        help="real frames a game starts from (2-8, even); a model with a "
+                             "reference started from its painted picture uses that alone")
     parser.add_argument("--prompts", choices=("explore", "gunner"),
                         help="start from another game's real frames (keys translated): "
                              "e.g. an explorer model on the run-and-gun")
@@ -1060,7 +1076,7 @@ def main() -> None:
                 raise SystemExit(f"can't prompt a {spec.name} model with {source.name} frames")
             spec = dataclasses.replace(spec, prompts=borrowed_prompts(source, spec),
                                        name=f"{spec.name} model on {source.name} frames")
-        interactive(model, args.steps, args.scale, args.fps, args.seed, spec)
+        interactive(model, args.steps, args.scale, args.fps, args.seed, spec, args.prompt_frames)
 
 
 if __name__ == "__main__":

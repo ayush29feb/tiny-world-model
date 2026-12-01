@@ -989,13 +989,16 @@ def test_a_reference_is_clean_whatever_time_the_clip_is_given():
     assert torch.equal(one, per)
 
 
-def test_a_cached_frame_with_a_reference_matches_the_full_model():
+@pytest.mark.parametrize("k", [1, 3])
+def test_a_cached_frame_with_a_reference_matches_the_full_model(k):
+    """k = 1: the first frame made with only the reference before it -- a game started
+    from a single picture."""
     model = woken(REF)
     hw = tubelet_frames(REF)
     x1 = patchify(to_signed(ref_clips(2)), REF.patching)
     actions = real_actions(2, frames=REF.frames)
     per_frame = _with_null_first(REF, actions)
-    k, t = 3, 0.4
+    t = 0.4
     noisy = x1.clone()
     noisy[:, k * hw :] = (1 - t) * torch.randn_like(noisy[:, k * hw :]) + t * x1[:, k * hw :]
     times = torch.tensor([[1.0] * k + [t] * (REF.grid[0] - k)] * 2)
@@ -1107,3 +1110,19 @@ def test_a_cached_frame_with_qk_norm_matches_the_full_model():
     cached, _ = model.forward_block(noisy[:, k * hw : (k + 1) * hw], torch.full((2,), t),
                                     per_frame[:, 2 * k : 2 * k + 2], past, k - 1)
     assert torch.allclose(cached, full, atol=1e-5)
+
+
+def test_a_stream_can_start_from_the_reference_alone():
+    from tiny_world_model.dit import REFERENCE_GAP as gap
+
+    model = woken(REF)
+    hw = tubelet_frames(REF)
+    picture = ref_clips(1)[:, :2]  # the reference only: one picture, twice
+    stream = Stream(model, picture, torch.full((1, 1), REF.actions), steps=2,
+                    generator=torch.Generator().manual_seed(0))
+    assert stream.position == 0 and stream.ref_position == -gap and stream.cache is None
+    for _ in range(7):
+        frames = stream.step(torch.zeros(1, 2, dtype=torch.long))
+        assert frames.shape == (1, 2, 48, 128)
+    cached = stream.cache[0][0].shape[2] // hw
+    assert cached == 3 and stream.ref_position == stream.position - cached - gap

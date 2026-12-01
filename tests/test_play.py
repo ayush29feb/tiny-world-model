@@ -119,6 +119,8 @@ def test_a_stream_can_start_from_a_painted_reference():
                      generator=torch.Generator().manual_seed(3))
     step = torch.zeros(1, 2, dtype=torch.long)
     assert torch.equal(got.step(step), by_hand.step(step))
+    alone = start_stream(model, None, None, steps=2, seed=3, reference=painted)
+    assert alone.position == 0 and alone.step(step).shape == (1, 2, 64, 96)
     # Without a reference model, the reference is ignored and the prompt is as before.
     plain = DiT(replace(config, reference=False, frames=8)).eval()
     assert start_stream(plain, frames, keys, steps=2, seed=3, reference=painted).position == 2
