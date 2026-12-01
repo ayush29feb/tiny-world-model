@@ -233,8 +233,19 @@ figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background:
 </style>
 <style>
 /* Charts here are matplotlib PNGs on white: keep their frame light in both themes. */
-.screen.chartframe { background: #ffffff; border-color: var(--rule); padding: 8px; }
-.screen.chartframe img { image-rendering: auto; }
+/* Chart colours beyond the page's two series: the site palette's slots 3-5, and a
+   one-hue ramp for model width (light to dark; reversed on dark so bigger is brighter). */
+:root { --series-3: #1baf7a; --series-4: #eda100; --series-5: #e87ba4;
+  --seq-1: #86b6ef; --seq-2: #3987e5; --seq-3: #1c5cab; --seq-4: #0d366b; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --series-3: #199e70; --series-4: #c98500; --series-5: #d55181;
+    --seq-1: #1c5cab; --seq-2: #2a78d6; --seq-3: #5598e7; --seq-4: #9ec5f4; }
+}
+:root[data-theme="dark"] { --series-3: #199e70; --series-4: #c98500; --series-5: #d55181;
+  --seq-1: #1c5cab; --seq-2: #2a78d6; --seq-3: #5598e7; --seq-4: #9ec5f4; }
+.charts { display: flex; flex-direction: column; gap: 1rem; }
+.chart .tip b { font-family: var(--font-mono); font-weight: 500; }
+.grid-2 .chart svg { min-width: 0; }
 </style>
 <body>
 <div class="page">
@@ -269,10 +280,8 @@ figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background:
         </div>
       </div>
       <figure>
-        <div class="screen chartframe">
-          <a href="img/styles_to_jungle.png" title="Open full size"><img src="img/styles_to_jungle.png" alt="Left: training loss of the many-styles run-and-gun runs against cumulative FLOPs on log-log axes, with straight-line fits extended until they reach the jungle model's loss of 0.0102. Right: bars of the compute each fit needs, from about 1e19 to 3e20 FLOPs." width="2280" height="900" loading="lazy"></a>
-        </div>
-        <figcaption>Where the styles runs' power laws reach the jungle model's loss (left), and the compute each fit needs under three assumptions about a floor (right). Chapter 5 explains how to read it, and why "never" is also possible.</figcaption>
+        <div class="chart" id="chart-hero"></div>
+        <figcaption>Training loss of the many-styles run-and-gun models against the compute behind them, cooldowns included. Dotted lines carry each curve's power law down to the jungle model's loss; the dots are where they get there, and what that compute costs. Chapter 5 says how much to trust it, and why "never" is also possible.</figcaption>
       </figure>
     </section>
 
@@ -342,12 +351,16 @@ figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background:
       <p>Plotting loss against compute on log axes, each run falls in a nearly straight line, a power law L = a · C<sup>−α</sup>. Only runs scored the same way are drawn together: the run-and-gun size sweep (four widths on the same data, 4,000 steps each), the key-free styles stage at 512 × 12, and the two long runs of dino and the explorer. Fits use each run's flat-rate stretch only: after the first 1,000 steps, before the learning rate cools, with spikes dropped.</p>
       <div class="toggle-fig">
         <div class="row"><div class="toggle" role="group" aria-label="Which loss">
-          <button type="button" aria-pressed="true" data-src="img/train_loss.png" data-cap="Training loss, running mean over 250 steps. Dotted lines are power-law fits; the dashed black line is the size sweep's frontier, the lowest loss reached at each compute.">Training loss</button>
-          <button type="button" aria-pressed="false" data-src="img/val_loss.png" data-cap="EMA validation loss on fixed clips at 8 evenly spaced noise levels. Steeper slopes than training loss, and dino's curve bends near the end.">Validation loss</button>
+          <button type="button" aria-pressed="true" data-k="train">Training loss</button>
+          <button type="button" aria-pressed="false" data-k="val">Validation loss</button>
         </div></div>
         <figure>
-          <div class="screen chartframe"><a href="img/train_loss.png" id="laws-link" title="Open full size"><img id="laws-img" src="img/train_loss.png" alt="Three log-log panels of loss against training FLOPs with a cost axis on top: the run-and-gun size sweep with its frontier, the key-free styles runs, and the long dino and explorer runs, each with dotted power-law fits." width="2340" height="728" loading="lazy"></a></div>
-          <figcaption id="laws-cap">Training loss, running mean over 250 steps. Dotted lines are power-law fits; the dashed black line is the size sweep's frontier, the lowest loss reached at each compute.</figcaption>
+          <div class="charts">
+            <div class="chart" id="chart-sweep"></div>
+            <div class="chart" id="chart-keyfree"></div>
+            <div class="chart" id="chart-long"></div>
+          </div>
+          <figcaption id="laws-cap">Training loss, a running mean over 250 steps. Dotted lines are the power-law fits, with α beside each name.</figcaption>
         </figure>
       </div>
       <div class="table-wrap"><table>
@@ -373,8 +386,16 @@ figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background:
       <h2>Every surviving curve, by game and task</h2>
       <p>26 runs, one panel per game and task. A loss can only be compared with others from the same panel: a causal model sees half the clip a bidirectional one sees, and each game's loss is its own. Warm-started runs sit at their lineage's total compute, so a curriculum reads as one chain. Four runs have no surviving curve: the two-game mix, the 256-wide run-and-gun past 4,000 steps, the first styles continuation and the Colab dino runs. Their logs existed only on Modal's console, which keeps the last hundred lines.</p>
       <figure>
-        <div class="screen chartframe"><a href="img/all_runs.png" title="Open full size"><img src="img/all_runs.png" alt="Five log-log panels of training loss against cumulative FLOPs: dino video, dino world, explorer, run-and-gun video and run-and-gun world. In the last, the jungle-only run sits far below every many-styles run." width="2400" height="1440" loading="lazy"></a></div>
-        <figcaption>Run-and-gun colours: green the jungle, brown the four classic biomes, grey random looks, blue many art styles, red many art styles with a reference frame. The jump in "dino world" is where the run switches to new data (random keys); it isn't instability.</figcaption>
+        <div class="charts">
+          <div class="chart" id="chart-gw"></div>
+          <div class="grid-2">
+            <div class="chart" id="chart-gv"></div>
+            <div class="chart" id="chart-ex"></div>
+            <div class="chart" id="chart-dv"></div>
+            <div class="chart" id="chart-dw"></div>
+          </div>
+        </div>
+        <figcaption>Training loss, a running mean over 250 steps, at each run's whole-lineage compute. Hover for the runs under the pointer. The jump in dino's world chart is where the run switches to new data (random keys), not instability.</figcaption>
       </figure>
       <p>Comparing the run-and-gun world runs (512 × 12, keys, the same noise schedule) by look, the loss falls in the same order as the number of different worlds in the data:</p>
       <div class="table-wrap"><table>
@@ -397,6 +418,10 @@ figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background:
       <h2>What would it cost a many-styles model to match the jungle?</h2>
       <p><b>The target</b> is the jungle model's training loss when it stopped, 0.0102, at a flat learning rate (3 × 10<sup>−4</sup>, never cooled). The many-styles runs are fitted only where their rate was flat too, so a cooldown's drop doesn't steepen their slopes. A final cooldown would then lower both by a similar 10–12%.</p>
       <p><b>The fit</b> is L = L<sub>∞</sub> + a · C<sup>−α</sup> on each run's whole-lineage compute. None of the curves has bent yet, the jungle's included, so the data can't tell us the floor L<sub>∞</sub>. We try three values instead.</p>
+      <figure>
+        <div class="chart" id="chart-jungle"></div>
+        <figcaption>The chart from the top of the page: each fit is drawn over its flat-rate stretch and carried down to the jungle's loss.</figcaption>
+      </figure>
       <div class="table-wrap"><table>
         <thead><tr><th>Many-styles curve</th><th class="v">Now</th><th class="v">Floor 0</th><th class="v">Floor 0.004</th><th class="v">Floor 0.007</th></tr></thead>
         <tbody>
@@ -455,13 +480,10 @@ figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background:
     <section id="appendix">
       <span class="eyebrow">A · Scripts &amp; data</span>
       <h2>Making the charts</h2>
-      <p>The scripts are in <code>docs/scaling-notes/scripts/</code>. They read training curves that live outside the repo, so fetch those first:</p>
+      <p><code>scripts/export.py</code> writes every curve and fit to <code>data.js</code>, and <code>charts.js</code> draws them in the page. The script reads training curves that live outside the repo, so fetch those first:</p>
       <div class="table-wrap"><table><tbody>
         <tr><td class="mono">for r in $(modal volume ls tiny-world-model runs | sed 's#runs/##'); do modal volume get --force tiny-world-model runs/$r/history.json artifacts/hist/$r.json; done</td></tr>
-        <tr><td class="mono">python docs/scaling-notes/scripts/power_law.py docs/scaling-notes/img/train_loss.png train</td></tr>
-        <tr><td class="mono">python docs/scaling-notes/scripts/power_law.py docs/scaling-notes/img/val_loss.png val</td></tr>
-        <tr><td class="mono">python docs/scaling-notes/scripts/all_runs.py docs/scaling-notes/img/all_runs.png</td></tr>
-        <tr><td class="mono">python docs/scaling-notes/scripts/to_jungle.py docs/scaling-notes/img/styles_to_jungle.png</td></tr>
+        <tr><td class="mono">python docs/scaling-notes/scripts/export.py</td></tr>
       </tbody></table></div>
       <p>Older run-and-gun stages read <code>artifacts/runs/&lt;run&gt;/train.log</code>, the trainer's printed lines saved when the runs were fetched. The size sweep reads <code>artifacts/bench-curves/sweep-4k-losses.json</code>, and dino and the explorer read <code>docs/assets/losses.js</code>. The measurements, with every number, are in <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">FINDINGS.md</a>, entry 53.</p>
     </section>
@@ -470,14 +492,117 @@ figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background:
   </main>
 </div>
 
+<script src="data.js"></script>
+<script src="charts.js"></script>
 <script>
 (() => {
-  const img = document.getElementById("laws-img"), link = document.getElementById("laws-link"), cap = document.getElementById("laws-cap");
-  const buttons = [...document.querySelectorAll("#laws .toggle button")];
-  buttons.forEach((b) => b.addEventListener("click", () => {
-    buttons.forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
-    img.src = b.dataset.src; link.href = b.dataset.src; cap.textContent = b.dataset.cap;
+  const S = window.SCALING, usd = S.usdPerFlop;
+  const $ = (id) => document.getElementById(id);
+  const withAlpha = (s) => (s.fit ? { ...s, name: `${s.name} · α ${s.fit.alpha.toFixed(2)}` } : s);
+  const usdLabel = (f) => { const d = f * usd; return "$" + (d >= 100 ? Math.round(d / 10) * 10 : Math.round(d)); };
+  // Axis bounds from the data: whole decades of compute, a little air around the losses.
+  function bounds(series) {
+    const pts = series.flatMap((s) => s.points);
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    const lo = Math.min(...xs), hi = Math.max(...xs), narrow = hi / lo < 8;
+    return { xMin: narrow ? lo / 1.15 : 10 ** Math.floor(Math.log10(lo)), xMax: hi * (narrow ? 1.15 : 1.6),
+             yMin: Math.min(...ys) * 0.8, yMax: Math.max(...ys) * 1.2 };
+  }
+
+  /* The headline: many styles against the jungle */
+  function jungleChart(box) {
+    const J = S.jungle, short = ["styles", "styles + ref", "one plan"];
+    const series = [{ ...J.jungle, label: "jungle" },
+      ...J.series.map((s, i) => ({ ...withAlpha(s), label: short[i] }))];
+    scaleChart(box, {
+      title: "How much compute until the many-styles models match the jungle?",
+      sub: "Run-and-gun 512 × 12, world task with keys. Training loss against the compute behind each model, warm starts included; the top axis is what that compute costs at our rate.",
+      series, usd, height: 360, xMin: 1e17, xMax: 1e20, yMin: 0.008, yMax: 0.1,
+      refs: [{ y: J.target, group: "jungle", label: `the jungle's loss, ${J.target.toFixed(4)}` }],
+      dots: J.series.map((s, i) => ({ x: s.reach, y: J.target, group: s.group, label: usdLabel(s.reach), below: i === 1 })),
+      legend: [{ name: "Jungle only", group: "jungle" }, { name: "Many styles", group: "styles" },
+        { name: "Many styles + reference", group: "ref" }, { name: "… as one plan, QK-norm", group: "ref", dash: true },
+        { name: "power-law fit", color: "--ink-2", line: true }],
+      label: "Log-log chart: the jungle model reaches a training loss of 0.0102; power-law fits of the many-styles models reach it at about 1e19 to 5e19 FLOPs, $65 to $300.",
+    });
+  }
+  jungleChart($("chart-hero"));
+  jungleChart($("chart-jungle"));
+
+  /* Power laws, training or validation loss */
+  const lawSubs = {
+    train: "Training loss, a running mean over 250 steps.",
+    val: "Validation loss of the EMA weights, on fixed clips at 8 noise levels.",
+  };
+  function laws(k) {
+    const D = S.laws[k];
+    const sweep = D.sweep.map(withAlpha);
+    scaleChart($("chart-sweep"), {
+      title: "Size sweep: four widths, the same data, 4,000 steps each",
+      sub: `Run-and-gun, causal with keys, random looks. ${lawSubs[k]} The dashed line is the frontier: the lowest loss any width reached by each compute.`,
+      series: sweep, usd, ...bounds(sweep), height: 300,
+      extra: [{ points: D.frontier.points, color: "--ink", dash: "6 4" }],
+      legend: [...sweep.map((s) => ({ name: s.name, group: s.group })),
+        { name: `frontier · α ${D.frontier.alpha.toFixed(2)}`, color: "--ink", dash: true }],
+      label: `Size sweep, ${k} loss against FLOPs: every width falls in a straight line, and each larger width ends lowest.`,
+    });
+    const kf = D.keyfree.map(withAlpha);
+    scaleChart($("chart-keyfree"), {
+      title: "The key-free styles stage, 512 × 12",
+      sub: `${lawSubs[k]} Fits stop where the learning rate starts to cool (8,000 steps).`,
+      series: kf, usd, ...bounds(kf), height: 280,
+      legend: kf.map((s) => ({ name: s.name, group: s.group, dash: !!s.dash })),
+      label: `Key-free styles stage, ${k} loss: four variants on nearly the same straight line, with spikes.`,
+    });
+    const lg = D.long.map(withAlpha);
+    scaleChart($("chart-long"), {
+      title: "The two long runs: dino (47,500 steps) and the explorer (30,000)",
+      sub: `${lawSubs[k]} Fits stop at 24,000 steps, where both runs start to cool.`,
+      series: lg, usd, ...bounds(lg), height: 280,
+      legend: lg.map((s) => ({ name: s.name, group: s.group })),
+      label: `Dino and explorer, ${k} loss against FLOPs.`,
+    });
+    $("laws-cap").textContent = k === "train"
+      ? "Training loss: mostly the noisy levels, where the model decides what the world looks like. Dotted lines are the fits, with α beside each name."
+      : "Validation loss: mostly the nearly clean level. Steeper slopes, and dino's curve bends toward a floor near the end.";
+  }
+  laws("train");
+  const tb = [...document.querySelectorAll("#laws .toggle button")];
+  tb.forEach((b) => b.addEventListener("click", () => {
+    tb.forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+    laws(b.dataset.k);
   }));
+
+  /* Every run, by game and task */
+  const R = S.runs;
+  const named = { "Jungle only, keys": "jungle", "Classic, keys": "classic", "Styles, keys (curriculum)": "styles",
+    "Styles + reference, keys": "styles + ref", "Random looks, 768 × 12 (size sweep)": "random looks" };
+  const gw = R.gunnerWorld.map((s) => ({ ...s, label: named[s.name] }));
+  scaleChart($("chart-gw"), {
+    title: "Run-and-gun: world task, causal with keys",
+    sub: "Every run at 512 × 12 unless named, plus the size sweep. Lighter lines are side branches: other rates, a second warm-up, 1024 wide, no keys.",
+    series: gw, usd, ...bounds(gw), height: 400, right: 92,
+    legend: [{ name: "Jungle only", group: "jungle" }, { name: "Classic, 4 biomes", group: "classic" },
+      { name: "Many styles", group: "styles" }, { name: "Many styles + reference", group: "ref" },
+      { name: "Random looks", group: "random" }],
+    label: "Run-and-gun world runs: the jungle-only run ends near 0.010, far below every many-styles run (0.028 to 0.07) and the random-looks sweep (0.11 and up).",
+  });
+  const small = (id, series, title, sub, legend, label) => scaleChart($(id), {
+    title, sub, series, usd, ...bounds(series), width: 420, height: 270, legend, label,
+  });
+  small("chart-gv", R.gunnerVideo, "Run-and-gun: video (key-free, from noise)", "512 × 12, bidirectional.",
+    [{ name: "Classic", group: "classic" }, { name: "Styles", group: "styles" }, { name: "Styles + reference", group: "ref" },
+      { name: "Sprite sheet", group: "sheet" }, { name: "One plan, QK-norm", group: "ref", dash: true }],
+    "Key-free run-and-gun runs: the classic look falls fastest; the styles variants overlap.");
+  small("chart-ex", R.explorer, "Explorer: world task", "256 × 12, the same run twice.",
+    [{ name: "Predict velocity", group: "velocity" }, { name: "Predict the clean frame", group: "explorer" }],
+    "Explorer: the velocity run stays flat near 0.56, the clean-frame run falls to 0.03.");
+  small("chart-dv", R.dinoVideo, "Dino: video (bidirectional, from noise)", "256 × 12, 47,500 steps.", [],
+    "Dino video run: training loss falls from 0.1 to 0.0175.");
+  small("chart-dw", R.dinoWorld, "Dino: world task (causal, clean prefix)", "Continuing from the video run.", [],
+    "Dino world runs: training loss near 0.02, with a jump where random keys begin.");
+
+  /* Chapter rail: highlight the chapter in view */
   const links = [...document.querySelectorAll('#rail a[href^="#"]')];
   const sections = links.map((a) => document.querySelector(a.getAttribute("href")));
   function spy() {

@@ -1545,10 +1545,11 @@ and GRASS_DARK (8) differ in every plane, so "almost the right green" is as wron
 ### 53. Loss against compute: power laws, a price per FLOP, and what variety costs (2026-12-01)
 
 No new training: every surviving loss curve re-read against FLOPs instead of steps.
-Notes page `docs/scaling-notes/`, scripts `docs/scaling-notes/scripts/` (power_law.py,
-all_runs.py, to_jungle.py), inputs fetched to `artifacts/hist/` (each run's
-`history.json` from the volume) plus saved `train.log`s, the sweep's
-`sweep-4k-losses.json` and `docs/assets/losses.js`.
+Notes page `docs/scaling-notes/`: `scripts/export.py` writes every curve and fit to
+`data.js`, and `charts.js` draws them as log-log SVG in the page's colours and fonts
+(light and dark). Inputs fetched to `artifacts/hist/` (each run's `history.json` from
+the volume) plus saved `train.log`s, the sweep's `sweep-4k-losses.json` and
+`docs/assets/losses.js`.
 
 - **Counting.** FLOPs per clip = 3 L (24 n d^2 + 4 n^2 d) (`DiT.flops_per_clip`; adaLN is
   a third of the parameters and ~0 of the FLOPs): 0.175 TFLOP dino 256 x 12, 0.527
