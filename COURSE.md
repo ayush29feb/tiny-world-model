@@ -626,3 +626,22 @@ the same SNR: a heavily noised past -- with fresh noise at every denoising step,
   (d) Delta_t PSNR (inferred vs random actions) is their key-sensitivity metric, a
   cousin of our action_sensitivity gap; (e) latent actions are how to learn from game
   video without keys -- we have the keys, so we skip it.
+- (2026-12-01) Why not start from a pretrained DiT? What is out there: DiT-XL/2 (675M,
+  SD-VAE latents, class labels, DDPM, CC-BY-NC weights; only XL was released), SiT-XL/2
+  (the same network trained with flow), JiT (pixel-space, x-prediction: the closest
+  in spirit), video DiTs (Wan 2.1 1.3B, LTX-Video, CogVideoX; VAE latents, text), and
+  Open-Oasis 500M (action-conditioned, Minecraft latents). Against using them: (a) size --
+  the smallest is ~10x our 58M gunner model, which already plays at only ~10 fps in the
+  browser; (b) inputs -- they read latents or RGB, we read palette-index bit planes, so
+  the patch embedding and head start fresh and only the middle blocks carry over;
+  (c) positions -- absolute 2D sin-cos in the residual stream vs our 3D RoPE inside
+  attention, plus a causal mask they never saw; (d) cold starts are cheap here (clean
+  frames by step 2,000, $1-4 a run) and what fails is one-pixel mechanics, key
+  following and copying a hero -- none of which an ImageNet prior knows. GameNGen
+  (fine-tuned SD 1.4) is the counterexample worth citing; DIAMOND, Oasis and Genie
+  trained from scratch. The experiment worth one episode: the in-domain version --
+  pretrain on all eight games, fine-tune on gunner, against gunner from scratch at
+  equal steps, scored on the benchmark. Optional outside-prior arm: dit768x12 is
+  exactly ViT-B's shape (768 x 12, 12 heads, MLP 4x), so B-sized pixel-space blocks
+  (JiT-B, if its weights are out; it uses SwiGLU and RMSNorm, so it is a port, not a
+  load) could seed the middle of the network.
