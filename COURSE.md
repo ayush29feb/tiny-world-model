@@ -611,3 +611,18 @@ the same SNR: a heavily noised past -- with fresh noise at every denoising step,
   colour-histogram distance and GAME OVER rate at 4k/6k/8k/10k; then 768 x 12 against
   512 x 12, both at a 5e-4 peak with equal style weights (F36: bigger is far more
   step-efficient but spikes at 1e-3). Script: `ref_styles.py` (session scratchpad).
+- (2026-12-01) Related work, multi-game: Gato (Reed et al. 2022) is one policy over 604
+  tasks, not a world model -- image tokens are never predicted; prompted with a
+  demonstration instead of a task id (our reference frame's idea); Atari generalist
+  human-level on 23 games against 44 for the same 1.18B model on Atari alone, the
+  sharing cost our mixed model shows (67 vs 111). Genie (Bruce et al. 2024) is the
+  multi-game world model: VQ tokenizer (160 x 90, patch 4, 1,024 codes), a latent
+  action model inferring 8 actions from pixels (no labels), an 11B MaskGIT dynamics
+  model over factorized space / causal-time attention, 16 frames of memory, ~1 fps.
+  Points for episodes: (a) budget -- its *smallest* dynamics model (41M) trained 200k
+  steps at batch 256 (~51M clips), about 80x our phase-1 run (10k x 64); (b) actions as
+  additive embeddings "improved controllability" -- what we do; (c) curation: 30k of
+  244k hours kept by a learned classifier gave a better FVD at ~10% of the data;
+  (d) Delta_t PSNR (inferred vs random actions) is their key-sensitivity metric, a
+  cousin of our action_sensitivity gap; (e) latent actions are how to learn from game
+  video without keys -- we have the keys, so we skip it.
