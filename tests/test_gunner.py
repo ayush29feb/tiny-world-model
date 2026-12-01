@@ -297,7 +297,7 @@ def test_replaying_a_clips_keys_gives_its_frames():
 
     def record(game, *args, **kw):
         twin = game.clone()
-        twin.jump_held = twin.shoot_held = False  # recording clears them too
+        twin.release_buttons()  # recording clears them too
         clip = original(game, *args, **kw)
         replay = np.stack([twin.render()] + [twin.step(int(a)) for a in clip.actions])
         checks.append((clip.random, np.array_equal(replay, clip.frames)))

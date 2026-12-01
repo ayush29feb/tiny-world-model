@@ -227,6 +227,11 @@ map in ten, and `theme="classic"`, is the first look.
   ignoring the screen); the other half the Explorer plays, holding its key through
   each step like a person. Nothing in this game punishes random play, so unlike
   dino's branches these play on the clip's own game.
+- **Keys change once per 2-frame tubelet** (`clip_stream(key_frames=2)`, as the
+  run-and-gun's: actions[0] alone, then pairs equal), so a key that starts a step lands
+  on a tubelet's first frame. The Explorer lets go on a step's last frame, or a key
+  held into the tubelet's second frame starts a step it never planned (and, steps
+  being an even number of frames, keeps doing so every step; F54). Costs it 3%.
 - **159 clips/s per core** (201 with `clips_per_map=4`, which walks on between clips
   of one map). An A100 trains a dino-sized model at ~360 clips/s, so use 3-4
   DataLoader workers, not dino's 2.
@@ -403,6 +408,14 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
   in opposite top corners, a 16-frame blast on a lost life, 45 frames blinking after,
   GAME OVER banner and frozen frame at 0 lives (`shows_game_over`). `random_hud` for
   coverage. Theme dataclasses expose their plain numbers as the launcher's knobs.
+- **Buttons act on the press in every game** (F37's rule, carried over in F54):
+  `ArcadeGame.pressed(key, test)` is true on the frame `test(dpad, a, b)` becomes true
+  against `last_key` (set every step, dying too). Shots, flaps, jumps and Cavern's turns
+  happen on the press; no hidden cooldowns -- firing is limited by shots on screen
+  (Sky Raid 6, Dungeon 3, Cavern 3). Steering acts while held (d-pad, thrust, dive,
+  strafe). `release_buttons()` (also on `GunnerGame`) forgets what was held; recording
+  calls it. Bots tap with `controller.Trigger` (at most every 6 game frames). Tested:
+  in each game holding A or B 30 frames gives exactly one press's frames.
 - **`games/registry.py`:** `GAMES[name]` = make(seed, look), looks, `to_game`, bot,
   `bot_key`, params/set_param, warmup (how a clip enters the game), in_mix. `MIX` =
   the 64 x 96 colour games. Dino is in the launcher but not the mix.
@@ -414,10 +427,10 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
 - **Sky Raid:** the ground (sea/shore/land/props, turrets) is a pure function of (seed,
   tile column, map row), cached per row; air waves come when a map row appears
   (drifters weave, divers home in, gunners shoot); turrets aim, stay wrecked. B fires,
-  A fires a spread (3x cooldown). Bot: lines up and fires, dodges; survives ~200-1,000
+  A fires a spread, each on the press, up to 6 shots out. Bot: lines up and fires, dodges; survives ~200-1,000
   frames.
 - **Glide:** pillars a pure function of (seed, index), gaps wandering (mean of 4 hashes);
-  A or up flaps (5-frame wait), down dives. A flap's climb is capped at 55% of the gap
+  A or up flaps on the press, down dives. A flap's climb is capped at 55% of the gap
   so every gap can be flown (the first version overshot). Bot never dies in 2,000
   frames; random-key clips carry the crashes.
 - **Crossing:** lanes (safe/road/river) a pure function of (seed, lane); every car and
@@ -428,14 +441,17 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
 - **Ascent:** one-way platforms; the view only rises, so falling off its bottom costs a
   life. Row k is a function of (seed, k), its main platform drifting by noise from the
   row below within a jump's reach; moving platforms and pacing creatures are functions
-  of the row and frame. A or up jumps. Bot: median ~1,200 frames to GAME OVER.
-- **Cavern:** left/right turn the ship (8 headings), A or up thrusts, B fires; gravity
+  of the row and frame. A or up jumps on the press (held, it doesn't hop on landing).
+  Bot: median ~1,200 frames to GAME OVER.
+- **Cavern:** left/right turn the ship one heading a press (8), A or up thrusts while
+  held, B fires on the press (3 out); gravity
   and momentum. Tunnel centre and height are noise in x (`centre`, cached 256 columns
   at a time -- per column it was most of a frame), outcrops noise per tile near the
   walls only. Crystals and wall turrets every `item_every` px. Clips start at a random
   x (`_cavern_warp`): bot warm-up made it 11 clips/s. Bot dies in ~360 frames.
 - **Dungeon:** rooms of 12 x 8 tiles; a doorway's slide-in takes 12 frames across, 8
-  vertically, keys ignored. B shoots the facing way, A held keeps the facing. Doorways
+  vertically, keys ignored. B shoots the facing way on the press (3 out), A held
+  keeps the facing. Doorways
   belong to the wall between two rooms; row y = 0 always open east-west. Monsters wake
   30 frames after you enter; kills and gems stay gone (`killed`, `taken`). Floors use
   half the usual texture detail (full detail was 25% busy). Bot survives 3,000 frames.
@@ -591,8 +607,15 @@ or WASD, A = Z/Space, B = X/J. What a key does is the game's business:
 - **Mixed clips** (`mixed_stream`, `MixedClips`, `DataConfig(game="explore+gunner")`):
   each clip from one game at random (equal by default), made like that game's own
   clips, then 32 frames by its bot (keys read as the controller) or by random
-  controller keys -- all 20, buttons included, in both games, so "B does nothing
-  here" is seen and learned. ~101 clips/s per core. Validation (`interleaved`)
+  controller keys -- every d-pad direction and both buttons, in every game, so "B
+  does nothing here" is seen and learned. ~101 clips/s per core.
+- **The keys follow F37's rules in every game (F54):** random keys hold the d-pad and
+  tap A (every ~16 frames) and B (~8), 1-2 tubelets down (`controller.random_keys`,
+  `taps`; `mixed.A_GAP`, `B_GAP`); keys change once per tubelet (`controller.decides`,
+  `record(key_frames=2)`); recording lets go of the lead-in's buttons. Measured: a B
+  press fires 89% (run-and-gun), 84% (Sky Raid), 92% (Cavern), 66% (Dungeon: 3 slow
+  shots out), against 26 / 20 / 34 / 12% of held B frames before. Mixed validation
+  losses before 2026-12-01 are not comparable with later ones. Validation (`interleaved`)
   alternates the games. A model needs `actions=20`, 64 x 96, 4 planes.
 - **Playing:** `python -m tiny_world_model.play CKPT --game gunner` (or explore) starts
   a 20-key model on that game's real frames; the keyboard is the controller either way.

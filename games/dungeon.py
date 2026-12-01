@@ -3,11 +3,12 @@
 Seen from above. Each room fills the screen: 12 x 8 tiles of 8 px, walls round the
 edge with a 2-tile doorway in some of them. Walk through a doorway and the next room
 slides in (12 frames across, 8 up or down; keys are ignored meanwhile). The d-pad
-walks and turns you; B shoots the way you face; A held keeps your facing while you
-walk (strafing). Monsters wake 30 frames after you enter: wanderers roam, chasers
-come for you, shooters fire along rows and columns. Touch one or its shot and you
-lose a life, coming back in the middle of the room. A kill or a gem is a pixel on
-the tally; killed monsters and taken gems stay gone when you come back.
+walks and turns you; B shoots the way you face (on the press, up to 3 shots out); A
+held keeps your facing while you walk (strafing). Monsters wake 30 frames after you
+enter: wanderers roam, chasers come for you, shooters fire along rows and columns.
+Touch one or its shot and you lose a life, coming back in the middle of the room. A
+kill or a gem is a pixel on the tally; killed monsters and taken gems stay gone when
+you come back.
 
 Rooms are a pure function of (seed, room x, room y): which doorways are open (both
 rooms agree, since a doorway belongs to the wall between them, and the row y = 0 is
@@ -58,7 +59,6 @@ class World:
     speed: float
     monster_speed: float
     shot_speed: float
-    cooldown: int
     fire_every: int
     most_monsters: int
     door_chance: float
@@ -115,7 +115,7 @@ class Dungeon(ArcadeGame):
             door=K.near(rng, floor_c, 20, 70), hero=hero, monsters=monsters, gem=gem, shot=shot,
             enemy_shot=K.pick(rng, scene + [shot], 80, among=K.SHOTS + [12], avoid=[shot]),
             speed=float(rng.uniform(1.0, 1.6)), monster_speed=float(rng.uniform(0.35, 0.7)),
-            shot_speed=float(rng.uniform(2.5, 4.0)), cooldown=int(rng.integers(8, 15)),
+            shot_speed=float(rng.uniform(2.5, 4.0)),
             fire_every=int(rng.integers(45, 90)), most_monsters=int(rng.integers(2, 6)),
             door_chance=float(rng.uniform(0.55, 0.85)), blocks=float(rng.uniform(0.1, 0.35)),
             gem_chance=float(rng.uniform(0.3, 0.6)), hud=Hud(rng, {**r, "sky": wall_c}))
@@ -136,7 +136,7 @@ class Dungeon(ArcadeGame):
         return World(
             wall=K.tile(rng, "bricks", 11, 0), floor=K.tile(rng, "plain", 6, 5, density=0.5),
             block=block, door=5, hero=hero, monsters=monsters, gem=gem, shot=15, enemy_shot=13,
-            speed=1.3, monster_speed=0.5, shot_speed=3.0, cooldown=10, fire_every=60,
+            speed=1.3, monster_speed=0.5, shot_speed=3.0, fire_every=60,
             most_monsters=4, door_chance=0.7, blocks=0.22, gem_chance=0.45, hud=Hud.classic())
 
     # --- the rooms ------------------------------------------------------------------
@@ -264,7 +264,6 @@ class Dungeon(ArcadeGame):
         self.rx = self.ry = 0
         self.x, self.y = float(CENTRE[0]), float(CENTRE[1])
         self.facing = C.DOWN
-        self.cooldown = 0
         self.killed: set[tuple[int, int, int]] = set()
         self.taken: set[tuple[int, int]] = set()
         self.slide = 0  # frames of the room change left
@@ -304,12 +303,10 @@ class Dungeon(ArcadeGame):
                     self.y += np.clip(round(self.y / T) * T - self.y, -1, 1)
                 elif dy and not self.blocked(round(self.x / T) * T, ny):
                     self.x += np.clip(round(self.x / T) * T - self.x, -1, 1)
-        self.cooldown = max(0, self.cooldown - 1)
-        if b and self.cooldown == 0 and len(self.shots) < 3:
+        if self.pressed(key, lambda d, a, b: b) and len(self.shots) < 3:
             dx, dy = STEP[self.facing]
             self.shots.append([self.x + 4 + 4 * dx, self.y + 4 + 4 * dy,
                                dx * w.shot_speed, dy * w.shot_speed])
-            self.cooldown = w.cooldown
         spec = self.room(self.rx, self.ry)
         gem = spec["gem"]
         if gem and (self.rx, self.ry) not in self.taken and \
@@ -459,8 +456,13 @@ class DungeonBot:
     def __init__(self, rng: np.random.Generator) -> None:
         self.rng = rng
         self.room, self.since, self.exit = None, 0, None
+        self.trigger = C.Trigger()
 
     def act(self, g: Dungeon) -> int:
+        d, a, b = C.parts(self._act(g))
+        return C.key(d, a, self.trigger(b, g.tick))
+
+    def _act(self, g: Dungeon) -> int:
         if g.done or g.dying or g.slide:
             return C.key()
         if self.room != (g.rx, g.ry):

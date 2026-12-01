@@ -263,6 +263,11 @@ class GunnerGame:
         self._frame = None
         return self.render()
 
+    def release_buttons(self) -> None:
+        """Forget the buttons held, so the next one held counts as a press. Recording a
+        clip does this: the model never saw the keys of the unrecorded lead-in."""
+        self.jump_held = self.shoot_held = False
+
     def clone(self) -> GunnerGame:
         """An independent copy of the game; the theme (read-only) is shared."""
         return copy.deepcopy(self, {id(self.theme): self.theme, id(self._art): self._art})

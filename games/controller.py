@@ -72,13 +72,60 @@ def from_gunner(g: int) -> int:
     return key(LEFT if move == G_LEFT else RIGHT if move == G_RIGHT else NONE, jump, shoot)
 
 
-def random_keys(rng: np.random.Generator, n: int, mean_hold: float) -> np.ndarray:
-    """`n` keys from a player who never looks at the screen: one of the 20 controller
-    keys, held for a geometric number of frames."""
-    keys = np.empty(n, dtype=np.int64)
+def decides(t: int, key_frames: int) -> bool:
+    """Whether a recorded clip's key may change at action t: 0, then the first action
+    of each tubelet (t = 1, 3, 5, ... for key_frames 2). A model adds a tubelet's two
+    actions, so "fire, nothing" and "nothing, fire" reach it as the same input; keys
+    held for whole tubelets put every press on a tubelet's first frame (FINDINGS 37)."""
+    return t == 0 or (t - 1) % key_frames == 0 or key_frames == 1
+
+
+class Trigger:
+    """A bot's trigger finger: buttons act on the press, so a bot that held fire down
+    would fire once. It taps instead, at most every `every` game frames (counted in the
+    game's ticks, so it means the same whether the bot is asked every frame or once a
+    tubelet; the gunner bot's rule)."""
+
+    def __init__(self, every: int = 6) -> None:
+        self.every, self.last = every, -10**9
+
+    def __call__(self, want: bool, tick: int) -> bool:
+        if want and tick - self.last >= self.every:
+            self.last = tick
+            return True
+        return False
+
+
+def held(rng: np.random.Generator, n: int, mean_hold: float, choices: int) -> np.ndarray:
+    """`n` values in 0..`choices` - 1, each held for a geometric number of steps."""
+    out = np.empty(n, dtype=np.int64)
     i = 0
     while i < n:
         hold = int(rng.geometric(1 / mean_hold))
-        keys[i : i + hold] = rng.integers(NUM_KEYS)
+        out[i : i + hold] = rng.integers(choices)
         i += hold
-    return keys
+    return out
+
+
+def taps(rng: np.random.Generator, n: int, mean_gap: float) -> np.ndarray:
+    """A button tapped: 0/1 over `n` steps, down for 1-2 steps after each geometric
+    gap (mean `mean_gap`)."""
+    on = np.zeros(n, dtype=np.int64)
+    i = int(rng.geometric(1 / mean_gap)) - 1
+    while i < n:
+        length = int(rng.integers(1, 3))
+        on[i : i + length] = 1
+        i += length + int(rng.geometric(1 / mean_gap))
+    return on
+
+
+def random_keys(rng: np.random.Generator, n: int, mean_hold: float, a_gap: float = 16.0,
+                b_gap: float = 8.0) -> np.ndarray:
+    """`n` keys from a player who never looks at the screen: the d-pad (nothing or one
+    of four directions) held for a geometric number of steps (mean `mean_hold`), A and
+    B tapped -- each down for 1-2 steps after a geometric gap (mean `a_gap`, `b_gap`),
+    independently. Buttons act on the press in every game, so held ones would record
+    mostly presses that do nothing; taps make most of them count (the run-and-gun's
+    rule, FINDINGS 37). A d-pad direction that acts as a button (up flaps in Glide,
+    jumps in Ascent and the run-and-gun) is held like the d-pad: one press a hold."""
+    return held(rng, n, mean_hold, 5) * 4 + taps(rng, n, a_gap) * 2 + taps(rng, n, b_gap)

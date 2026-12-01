@@ -19,6 +19,12 @@ the game's bot, its choices as controller keys, or by random controller keys -- 
 20, buttons included, in every game, so that "B does nothing here" is learned rather
 than never seen. A clip that starts on GAME OVER is kept one time in ten.
 
+The keys follow the run-and-gun's rules (FINDINGS 37), in every game: buttons act on
+the press, so random keys hold the d-pad but tap A and B (`controller.random_keys`)
+and bots tap too (`controller.Trigger`); keys change once per 2-frame tubelet
+(`key_frames`), so a press always lands on a tubelet's first frame; and recording
+lets go of whatever the lead-in held.
+
 Pure numpy; the PyTorch dataset is `games.mixed_dataset.MixedClips`.
 """
 
@@ -35,6 +41,7 @@ from games.registry import MIX
 
 DEFAULT = ("explore", "gunner")  # what "explore+gunner" means
 NUM_ACTIONS = controller.NUM_KEYS
+A_GAP, B_GAP = 16.0, 8.0  # mean frames between random taps of A and of B
 
 
 def parse(game: str) -> tuple[str, ...]:
@@ -56,14 +63,22 @@ class Clip:
 
 def record(game, act: Callable[[], int], to_game: Callable[[int], int],
            rng: np.random.Generator, clip_len: int, random_share: float, mean_hold: float,
-           name: str) -> Clip:
+           name: str, key_frames: int = 2) -> Clip:
     """The next `clip_len` frames of `game`, the keys as controller keys: random ones,
-    or the bot's (`act` gives a controller key)."""
+    or the bot's (`act` gives a controller key), each held for whole tubelets of
+    `key_frames` frames (`controller.decides`). The buttons the game holds from the
+    unrecorded lead-in are let go first, so a first press is never silently a held one."""
     random = bool(rng.random() < random_share)
-    keys = controller.random_keys(rng, clip_len, mean_hold) if random else None
-    frames, actions = [game.render()], []
+    n = sum(controller.decides(t, key_frames) for t in range(clip_len))
+    keys = (controller.random_keys(rng, n, mean_hold / key_frames, A_GAP / key_frames,
+                                   B_GAP / key_frames) if random else None)
+    if hasattr(game, "release_buttons"):  # every game with buttons; not the explorer
+        game.release_buttons()
+    frames, actions, d, k = [game.render()], [], 0, 0
     for t in range(clip_len):
-        k = int(keys[t]) if random else act()
+        if controller.decides(t, key_frames):
+            k = int(keys[d]) if random else act()
+            d += 1
         frames.append(game.step(to_game(k)))
         actions.append(k)
     return Clip(np.stack(frames), np.array(actions, np.int64), name, random)

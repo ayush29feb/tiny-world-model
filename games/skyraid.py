@@ -2,8 +2,9 @@
 
 The ground scrolls down under you as you fly up (1 or 2 px a frame, by world). The
 d-pad flies your ship anywhere on screen, B fires straight up, A fires a spread of
-three. Air enemies come in from the top in waves set by the map row they appear at:
-drifters weave down, divers home in on your column, gunners hang back and shoot.
+three, each on the press (up to 6 shots out; holding fires nothing more). Air
+enemies come in from the top in waves set by the map row they appear at: drifters
+weave down, divers home in on your column, gunners hang back and shoot.
 Turrets sit on the land, aim at you and stay wrecked once shot. One hit costs a
 life; the tally counts kills.
 
@@ -47,7 +48,6 @@ class World:
     cloud: int  # cloud colour, or -1
     ship_speed: int
     shot_speed: int
-    cooldown: int
     wave_chance: float  # of map rows bringing a wave
     turret_chance: float
     enemy_shot_speed: float
@@ -105,7 +105,7 @@ class SkyRaid(ArcadeGame):
             turret=bunker["whole"], wreck=bunker["rubble"], shot=shot, enemy_shot=enemy_shot,
             cloud=K.pick(rng, backdrop, 60, among=[15, 4, 12]) if clouds else -1,
             ship_speed=int(rng.integers(2, 4)), shot_speed=int(rng.integers(4, 7)),
-            cooldown=int(rng.integers(4, 9)), wave_chance=float(rng.uniform(0.15, 0.4)),
+            wave_chance=float(rng.uniform(0.15, 0.4)),
             turret_chance=float(rng.uniform(0.01, 0.05)),
             enemy_shot_speed=float(rng.uniform(1.0, 2.0)), hud=Hud(rng, r))
 
@@ -134,7 +134,7 @@ class SkyRaid(ArcadeGame):
             turret=bunker["whole"], wreck=bunker["rubble"],
             shot=np.array([[14], [14], [15]], np.uint8),
             enemy_shot=np.full((2, 2), 13, np.uint8), cloud=-1, ship_speed=2, shot_speed=5,
-            cooldown=6, wave_chance=0.25, turret_chance=0.03, enemy_shot_speed=1.5,
+            wave_chance=0.25, turret_chance=0.03, enemy_shot_speed=1.5,
             hud=Hud.classic())
 
     # --- the map --------------------------------------------------------------------
@@ -173,7 +173,6 @@ class SkyRaid(ArcadeGame):
         self._turret_key, self._turret_list = None, []
         self.travel = 0  # px of map flown over
         self.x, self.y = 44, 48
-        self.cooldown = 0
         self.shots: list[list[int]] = []  # [x, y, dx]
         self.enemy_shots: list[list[float]] = []  # [x, y, vx, vy]
         self.planes: list[Plane] = []
@@ -191,12 +190,10 @@ class SkyRaid(ArcadeGame):
         dy = {C.UP: -1, C.DOWN: 1}.get(d, 0)
         self.x = int(np.clip(self.x + dx * w.ship_speed, 0, W - 8))
         self.y = int(np.clip(self.y + dy * w.ship_speed, 8, H - 8))
-        self.cooldown = max(0, self.cooldown - 1)
-        if self.cooldown == 0 and (a or b) and len(self.shots) < 6:
-            spread = (-1, 0, 1) if a else (0,)
-            for sx in spread:
+        spread = self.pressed(key, lambda d, a, b: a)
+        if (spread or self.pressed(key, lambda d, a, b: b)) and len(self.shots) < 6:
+            for sx in (-1, 0, 1) if spread else (0,):
                 self.shots.append([self.x + 3, self.y - 3, sx])
-            self.cooldown = w.cooldown * (3 if a else 1)
         me = w.ship != TRANSPARENT
         for p in self.planes:
             if overlaps(me, self.x, self.y, w.enemies[p.kind] != TRANSPARENT, int(p.x), int(p.y)):
@@ -332,6 +329,7 @@ class SkyBot:
 
     def __init__(self, rng: np.random.Generator) -> None:
         self.rng = rng
+        self.trigger = C.Trigger()
 
     def act(self, g: SkyRaid) -> int:
         if g.done or g.dying:
@@ -352,5 +350,5 @@ class SkyBot:
                 dpad = C.LEFT
         if dpad == C.NONE:
             dpad = C.DOWN if g.y < 40 else C.UP if g.y > 52 else C.NONE
-        fire = bool(targets) or self.rng.random() < 0.2
+        fire = self.trigger(bool(targets) or self.rng.random() < 0.2, g.tick)
         return C.key(dpad, a=fire and self.rng.random() < 0.1, b=fire)

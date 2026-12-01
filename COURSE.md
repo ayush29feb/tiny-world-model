@@ -256,19 +256,23 @@ still match keys) separate keys from state: NOOP into a rock crashed 0/12 -> 10/
 **E4.2 Keys that do nothing.** If a key's effect depends on something the frame
 doesn't show, the label is noise. Run-and-gun B fired on 20% of the frames it was
 down (65% inside a hidden cooldown); held jump hopped again on landing. Fix: buttons
-act on the press, no hidden timers -> a fire press fires 80%.
-- Have: F36, F37 `[measured]`.
+act on the press, no hidden timers -> a fire press fires 80%. Then the same fix in
+every other game, two days later, because it had only gone into one game's code: in
+the mix a held B fired on 12-34% of frames, a tapped press now 66-92% (F54).
+- Have: F36, F37, F54 `[measured]`.
 
 **E4.3 Held vs tapped: what random keys should look like.** Holding buttons makes most
 recorded presses no-ops; tapping jump too often keeps the hero airborne 59% of the
 time. Tap rates matched to how long an action lasts.
-- Have: F37.
+- Have: F37, F54 (the controller's random keys, every game).
 
 **E4.4 Action chunking: one action per tubelet.** The model sums a tubelet's two
 actions, so "fire, nothing" and "nothing, fire" are the same input though the shot
 lands a frame apart -- the best guess is half a shot in each frame. Keys now change
-once per tubelet; the effect has one time it can happen.
-- Have: F37. Break it: per-frame keys vs per-tubelet keys, same run `[open]`.
+once per tubelet; the effect has one time it can happen. A bot asked once a tubelet
+can trip on it: the explorer bot held its key into a step's second frame and walked
+straight past its plan, every step (F54).
+- Have: F37, F54. Break it: per-frame keys vs per-tubelet keys, same run `[open]`.
 
 **E4.5 Combinations vs buttons.** (see E2.8) Additive button vectors generalise to
 combinations never seen.
@@ -458,7 +462,7 @@ that shows the effect (4k steps, 512 x 12 or smaller, ~$1 each on an A100).
 | B4 | EMA warmup | noise samples for 1,000s of steps | measured (F3) |
 | B5 | clean-prefix training (`context_prob`) | can't roll forward | open |
 | B6 | random HUD | invents the tally past 22 kills | partial (F24) |
-| B7 | press-to-act (hidden cooldown back) | fire unlearnable | partial (F36, F37) |
+| B7 | press-to-act (hidden cooldown back) | fire unlearnable | partial (F36, F37, F54) |
 | B8 | per-tubelet keys | shots blurred across two frames | open |
 | B9 | button vectors (per-combination) | jump learned six times, slower | open |
 | B10 | one look (random looks) | hero in flight dissolves | partial (F36) |
@@ -665,3 +669,9 @@ the same SNR: a heavily noised past -- with fresh noise at every denoising step,
   and ~3x more without the reference. Falsifiable checkpoint: that fit says ~0.019 at
   3e18. Episode: "how much compute does variety cost?" -- and the honest caveat that a
   world seen once may have a higher floor than one seen a million times.
+- (2026-12-01) A fix is a rule for every game, or it's a bug in the others: F37's key
+  fixes lived in the run-and-gun's recorder, and the mixed stream recorded the old data
+  for every other game (and the run-and-gun inside the mix) for two days. Put the rule
+  where every game inherits it (base class, shared controller, one recorder) and test
+  it per game: "holding a button for 30 frames gives exactly one press's frames" (F54).
+  Episode material for E4.2 or a short on auditing a data pipeline.

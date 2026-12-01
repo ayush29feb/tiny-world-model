@@ -56,6 +56,12 @@ class Explorer:
 
     def act(self, game: ExploreGame) -> Action:
         if game.moving is not None:
+            if game.progress == game.config.step_frames - 1:
+                # The step ends this frame. Let go: recorded keys hold for a whole
+                # tubelet, and one held into the next frame would start a step the
+                # plan never asked for (and, steps being an even number of frames,
+                # keep doing it every step). A pause of one frame realigns it.
+                return Action.NOOP
             return self.key  # ignored mid-step; holding it through is what a person does
         self.key = self._next(game)
         return self.key

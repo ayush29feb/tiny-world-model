@@ -67,3 +67,40 @@ def test_training_and_the_player_know_the_mixed_game():
     assert len(spec.keys) == C.NUM_KEYS and "gunner" in spec.name
     frames, keys = spec.prompts(np.random.default_rng(0)).next()
     assert frames.shape == (8, 64, 96) and keys.max() < C.NUM_KEYS
+
+
+def test_random_controller_keys_hold_the_dpad_and_tap_the_buttons():
+    keys = C.random_keys(np.random.default_rng(0), 20000, mean_hold=6.0)
+    d, a, b = (np.array(x) for x in zip(*(C.parts(k) for k in keys), strict=True))
+    assert np.bincount(d, minlength=5).min() > 0.15 * len(keys)  # every direction
+    assert np.diff(np.flatnonzero(np.diff(d))).mean() > 4  # held
+    for button, gap in ((a, 16.0), (b, 8.0)):
+        runs = np.diff(np.flatnonzero(np.diff(np.r_[0, button, 0])))[::2]
+        assert runs.max() <= 2  # down for 1-2 steps: taps
+        assert abs(len(keys) / len(runs) - (gap + 1.5)) < 1.5  # one about every gap
+
+
+@pytest.mark.parametrize("name", ["explore", "gunner", "skyraid", "glide", "crossing",
+                                  "ascent", "cavern", "dungeon"])
+def test_mixed_clips_hold_keys_for_whole_tubelets_and_replay_exactly(name):
+    """Every game's clips: actions[0] alone, then pairs the same, so a press lands on a
+    tubelet's first frame; and replaying the keys on a copy of the game -- buttons let
+    go, as recording does -- gives the clip's frames exactly, bot and random alike."""
+    from games.mixed import record
+    from games.registry import GAMES as REG
+
+    e, rng = REG[name], np.random.default_rng(11)
+    for random_share in (0.0, 1.0):
+        game = e.make(int(rng.integers(2**31)), "random")
+        bot = e.bot(np.random.default_rng(1))
+        e.warmup(game, bot, rng)
+        start = game.clone() if hasattr(game, "clone") else None
+        clip = record(game, lambda g=game, b=bot: e.bot_key(b, g), e.to_game, rng, 31,
+                      random_share, 6.0, name)
+        assert clip.random == bool(random_share)
+        assert np.array_equal(clip.actions[1:-1:2], clip.actions[2::2])
+        if start is not None:
+            if hasattr(start, "release_buttons"):
+                start.release_buttons()
+            replay = [start.render()] + [start.step(e.to_game(int(k))) for k in clip.actions]
+            assert np.array_equal(np.stack(replay), clip.frames), (name, random_share)

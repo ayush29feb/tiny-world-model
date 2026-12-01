@@ -1595,3 +1595,67 @@ the volume) plus saved `train.log`s, the sweep's `sweep-4k-losses.json` and
 - **Lesson:** count FLOPs, price them from real bills, plot log-log against compute,
   fit only flat-rate stretches, and name a nearer checkpoint that can prove the
   extrapolation wrong. Commit: this one.
+
+### 54. The run-and-gun's key fixes, carried to every game (2026-12-01)
+
+- **What was found.** F37's key fixes went into the run-and-gun's own clip stream
+  (`games/gunner/rollout.py`) and nowhere else. The mixed stream (`games/mixed.py`),
+  which makes every other game's clips, still held all 20 controller keys, buttons too,
+  for ~6 frames; changed them on any frame; and never let go of the buttons held in the
+  unrecorded lead-in. The six arcade games still had the old rule: a held button acted
+  again after a timer the frame doesn't show -- Sky Raid fired every 4-9 frames (A every
+  12-27), Glide flapped every 5, Cavern fired every 8 and turned every 3-6, Dungeon
+  fired every 8-15, and Ascent jumped again on landing. Even the run-and-gun *inside
+  the mix* got held random keys, so 74% of its B frames there did nothing. No model was
+  hurt: every run since F37 was run-and-gun only; the last mixed model is F25's.
+- **What changed, in every game.**
+  - *Buttons act on the press* (`ArcadeGame.pressed`, against `last_key`): a shot, a
+    flap, a jump, a turn happen on the frame the button goes down. No cooldowns: Sky
+    Raid keeps its 6-shot limit, Dungeon its 3, Cavern now has 3 (it had none, only the
+    timer); all are on screen. Held controls that steer -- the d-pad walking or flying,
+    Cavern's thrust, Glide's dive, Dungeon's strafe -- still act every frame. The theme
+    fields `cooldown` (Sky Raid, Dungeon) and `turn_wait` (Cavern) are gone; their draws
+    went with them, so random Sky Raid, Cavern and Dungeon worlds look different for
+    the same seed (classic looks are unchanged).
+  - *Random keys tap the buttons* (`controller.random_keys`): the d-pad held, A tapped
+    every ~16 frames, B every ~8, each down 1-2 tubelets (`controller.taps`, the
+    run-and-gun's own code moved; its stream is byte-identical, checked by hash).
+  - *Bots tap* (`controller.Trigger`: at most every 6 game frames, the gunner bot's
+    rule); Cavern's bot taps its turns. Glide's and Ascent's let go on their own (after
+    a flap or jump they stop asking).
+  - *Keys once per tubelet* (`controller.decides`, `key_frames=2`) in the mixed stream
+    and the explorer's own (`games/explore/rollout.py`), and recording lets go of the
+    lead-in's buttons (`release_buttons`, on `ArcadeGame` and now `GunnerGame` too).
+- **A trap in the explorer bot.** Asked once a tubelet, it held its key through a step
+  and on into the tubelet's second frame. A step is an even number of frames, so once a
+  step ended on a second frame they all did, and every held key started a step the plan
+  never asked for -- the bot walked straight until something stopped it. It now lets go
+  on a step's last frame: one pause realigns it. Bot-only clips, 600 over 150 maps:
+  26.3 -> 25.4 tiles explored and 1.01 -> 0.98 treasure a clip, same speed (313 clips/s).
+- **Measured** (`python -m games.coverage --clips 1000`, old code against new; "before"
+  is shots per frame B was held, "after" per press, as F36-F37 measured it):
+
+  | game (in the mix) | B fires, before | after | clips with a dud B, before | after | shots a clip |
+  |---|---|---|---|---|---|
+  | run-and-gun | 26% | **89%** | 51% | 18% | 1.21 -> 1.63 |
+  | Sky Raid | 20% | **84%** | 86% | 37% | 2.45 -> 3.19 |
+  | Cavern | 34% | **92%** | 69% | 14% | 1.39 -> 1.61 |
+  | Dungeon | 12% | **66%** | 76% | 40% | 1.13 -> 1.36 |
+
+  Glide flaps 1.45 -> 1.94 a clip; deaths, kills, lanes, pillars and rooms within a
+  few points of before. Dungeon's remaining duds are three shots already out (its shots
+  are slow, 2.5-4 px a frame) or a room sliding in -- both on screen. Mixed clips of all
+  eight games: 91 -> 94 clips/s per core.
+- **Tests:** in every arcade game, holding A or B for 30 frames gives exactly the frames
+  of one press then nothing (and, where the button does anything, different frames from
+  no press); tapping fires again; `release_buttons` makes the next key a press; bots
+  never hold fire into the next frame; every game's mixed clips hold keys for whole
+  tubelets and replay exactly on a copy of the game, bot and random keys alike.
+- **What it breaks:** mixed and explorer validation losses before and after are not
+  comparable (different clips). The run-and-gun's own stream and benchmarks, dino and
+  every frozen benchmark are untouched (benchmarks exist only for the run-and-gun and
+  the explorer, and the explorer's walks don't depend on the clip stream).
+- **Lesson:** a fix found in one game is a rule for all of them. Write it where every
+  game inherits it (the base class, the shared controller, the one recorder), then
+  check each game against it -- the mix had been quietly recording the old data for
+  two days. Commit: this one.

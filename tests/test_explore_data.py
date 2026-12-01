@@ -103,3 +103,22 @@ def test_each_worker_explores_its_own_maps():
                         num_workers=2)
     a, b = take(iter(loader), 2)  # batches alternate between the two workers
     assert not set(a["map_seed"].tolist()) & set(b["map_seed"].tolist())
+
+
+def test_keys_change_once_per_tubelet():
+    for share in (0.0, 1.0):
+        clip = next(clip_stream(seed=3, max_walk=100, random_keys=share))
+        assert np.array_equal(clip.actions[1:-1:2], clip.actions[2::2])
+
+
+def test_the_explorer_follows_its_plan_with_keys_per_tubelet():
+    """Its keys hold for two frames now; it lets go on a step's last frame, so a held key
+    never starts a step it didn't plan. It explores as far as it does choosing every frame."""
+    def explored(key_frames):
+        game, rng = ExploreGame(seed=8), np.random.default_rng(8)
+        player = Explorer(np.random.default_rng(8))
+        before = game.explored_count
+        for _ in range(8):
+            record(game, player, rng, 32, 0.0, 8.0, key_frames)
+        return game.explored_count - before
+    assert explored(2) >= 0.8 * explored(1)

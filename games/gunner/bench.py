@@ -432,7 +432,7 @@ def _prompt(game: GunnerGame, bot: Gunner) -> tuple[np.ndarray, list[int]] | Non
     """8 frames of the bot, its keys changing once per tubelet as in the training clips
     (rollout.decides), so the plan's first key starts a tubelet."""
     frames, ks, a = [game.render()], [], 0
-    game.jump_held = game.shoot_held = False
+    game.release_buttons()
     for t in range(PROMPT - 1):
         if decides(t, 2):
             a = int(bot.act(game))

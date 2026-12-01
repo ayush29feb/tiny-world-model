@@ -235,7 +235,7 @@ class GunnerPrompts:
 
             # Keys change once per tubelet and held buttons are cleared, as in the
             # training clips (games/gunner/rollout.py).
-            game.jump_held = game.shoot_held = False
+            game.release_buttons()
             frames, keys, key = [game.render()], [], 0
             for t in range(PROMPT_FRAMES - 1):
                 if decides(t, 2):

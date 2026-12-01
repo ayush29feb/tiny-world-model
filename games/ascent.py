@@ -1,6 +1,7 @@
 """Ascent: jump from platform to platform up an endless climb.
 
-Side view. Left/right run, A or up jumps (from a platform); B does nothing. Platforms
+Side view. Left/right run, A or up jumps (from a platform, on the press: holding it doesn't
+jump again on landing); B does nothing. Platforms
 are one-way (you land on them from above, jump up through them). The view rises
 with you and never comes back down, so falling off its bottom edge costs a life;
 you come back on a low platform, blinking. Some platforms slide back and forth and
@@ -199,7 +200,7 @@ class Ascent(ArcadeGame):
                 self.x = float(np.clip(self.x + now["dx"], 0, W - 8))
                 if not (now["x"] - 6 < self.x < now["x"] + now["w"] - 2):
                     self.on = None  # walked off the end
-            if self.on is not None and (a or d == C.UP):
+            if self.on is not None and self.pressed(key, lambda d, a, b: a or d == C.UP):
                 self.vy, self.on = -w.jump, None
         if self.on is None:
             self.vy = min(self.vy + w.gravity, 4.0)

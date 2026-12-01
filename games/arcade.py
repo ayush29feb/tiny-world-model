@@ -11,11 +11,20 @@ freezes. Subclasses supply `_update(key)` (the rules) and `_draw(frame)` (the sc
 Rules every game here keeps (as dino's and the explorer's do): headless, pure numpy,
 deterministic from the seed, everything that matters drawn in the frame, and
 `step(key, render=False)` to skip frames cheaply.
+
+**Buttons act on the press** (as the run-and-gun's do, FINDINGS 37): a shot, a jump, a
+flap or a turn happens on the frame its button goes down (`pressed`, against
+`last_key`), and holding it does nothing more. There are no hidden cooldowns: what
+limits firing is what's on screen (how many shots are out). So whether a key does
+anything follows from the frame and the key before it, both of which a model sees.
+Held buttons that steer continuously -- the d-pad walking, thrust, a dive, strafing --
+still act every frame they are held.
 """
 
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 
 import numpy as np
 
@@ -104,12 +113,23 @@ class ArcadeGame:
         self.invulnerable = 0
         self.blasts: list[list[int]] = []  # [x, y, frames left], screen coordinates
         self._frame = None
+        self.last_key = C.key()  # what was held last frame: a press is a change from it
         self._start()
         return self.render()
 
     def clone(self) -> ArcadeGame:
         """An independent copy; the theme (read-only) is shared."""
         return copy.deepcopy(self, {id(self.theme): self.theme})
+
+    def pressed(self, key: int, held: Callable[[int, bool, bool], bool]) -> bool:
+        """True on the frame `held(dpad, a, b)` becomes true: a button (or a d-pad
+        direction acting as one) going down. Holding it is not a new press."""
+        return held(*C.parts(key)) and not held(*C.parts(self.last_key))
+
+    def release_buttons(self) -> None:
+        """Forget what was held, so the next key held counts as a press. Recording a
+        clip does this: the model never saw the keys of the unrecorded lead-in."""
+        self.last_key = C.key()
 
     def die(self, x: int, y: int) -> None:
         if self.dying or self.invulnerable:
@@ -136,6 +156,7 @@ class ArcadeGame:
                     self.invulnerable = self.invulnerable_frames
         else:
             self._update(int(key))
+        self.last_key = int(key)  # also while dying: a button held through it is no press
         self._world_tick()
         self.invulnerable = max(0, self.invulnerable - 1)
         self.blasts = [[x, y, n - 1] for x, y, n in self.blasts if n > 1]

@@ -49,12 +49,12 @@ NAMES = {
     "col~": "hop sideways", "jump": "jump (leaves ground going up)",
     "fall": "falls off an edge", "flap": "flap", "moved": "takes a step",
     "facing~": "turns", "B": "B pressed", "A": "A pressed",
-    "B no shot": "B pressed, nothing fired",
+    "B no shot": "B pressed, nothing fired",  # a press: the frame it goes down
 }
 SHOT_LISTS = ("bullets", "shots")  # the player's own shots, where a game has them
 SKIP = {"tick", "seed", "x", "y", "vx", "vy", "fx", "cam", "travel", "progress",
         "cooldown", "hop_t", "turn_wait", "awake_in", "slide", "slide_dir",
-        "flap_wait", "heading", "base", "on_ground", "running", "invulnerable",
+        "flapped", "last_key", "heading", "base", "on_ground", "running", "invulnerable",
         "dying", "done", "facing", "rx", "ry", "row", "col", "found", "lives",
         "tally", "kills", "passed", "best", "safe", "safe_spot", "slide_from", "collected"}
 
@@ -79,8 +79,10 @@ def snapshot(g) -> dict:
     return s
 
 
-def _events(a: dict, b: dict, key: int) -> set[str]:
-    """What happened in one step, from the state before (a) and after (b)."""
+def _events(a: dict, b: dict, key: int, last: int = 0) -> set[str]:
+    """What happened in one step, from the state before (a) and after (b), with
+    controller key `key` held after `last`. Buttons act on the press, so "A" and "B"
+    are presses: the frame the button goes down."""
     ev = set()
     for k, v in b.items():
         if k in SKIP or k not in a:
@@ -114,14 +116,15 @@ def _events(a: dict, b: dict, key: int) -> set[str]:
             ev.add("col~")
     if a.get("on_ground") and not b.get("on_ground", 1):
         ev.add("jump" if b.get("vy", 0) < 0 else "fall")
-    if a.get("flap_wait", 0) == 0 and b.get("flap_wait", 0) > 0:
+    if b.get("flapped"):
         ev.add("flap")
     if "progress" in a and (changed("x") or changed("y")):
         ev.add("moved")
     _, btn_a, btn_b = C.parts(key)
-    if btn_a:
+    _, was_a, was_b = C.parts(last)
+    if btn_a and not was_a:
         ev.add("A")
-    if btn_b:
+    if btn_b and not was_b:
         ev.add("B")
         shots = [k for k in SHOT_LISTS if k in a]
         if shots and not any(up(k) for k in shots) and not a.get("dying", 0) \
@@ -139,6 +142,7 @@ class _Watch:
 
     def install(self, game) -> None:
         self.game, self.log = game, []
+        self.key = self.last = C.key()  # recording lets go of the lead-in's buttons
         cls_step = type(game).step
         watch = self
 
@@ -147,7 +151,7 @@ class _Watch:
                 return cls_step(self, action, *args, **kwargs)
             before = snapshot(self)
             out = cls_step(self, action, *args, **kwargs)
-            watch.log.append(_events(before, snapshot(self), watch.key))
+            watch.log.append(_events(before, snapshot(self), watch.key, watch.last))
             return out
 
         game.step = step.__get__(game)
@@ -165,7 +169,7 @@ def game_events(name: str, seed: int = 0, clips: int = 600, clip_len: int = 32,
         watch.install(game)
 
     def to_game(k):
-        watch.key = k
+        watch.last, watch.key = watch.key, k
         return entry.to_game(k)
 
     patched = dataclasses.replace(entry, warmup=warmup, to_game=to_game)

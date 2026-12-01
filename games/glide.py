@@ -2,7 +2,7 @@
 
 The world slides left at the world's pace (1 or 2 px a frame) under a fixed camera
 that keeps you a quarter of the way in. Gravity pulls you down; A or up flaps (a
-fixed kick, then a short wait before the next), down dives. Pillars stand at even
+fixed kick, on the press: holding it flaps once), down dives. Pillars stand at even
 spacing with a gap in each, the gaps wandering up and down; touching a pillar or the
 ground costs a life and brings you back in the next gap, blinking. Every gap passed
 adds a pixel to the tally.
@@ -135,7 +135,7 @@ class Glide(ArcadeGame):
         self._pillars: dict[int, tuple[int, int, int]] = {}
         self.travel = 0  # px the world has slid by
         self.y, self.vy = 28.0, 0.0
-        self.flap_wait = 0
+        self.flapped = False  # a flap began this frame (read by games.coverage)
         self.passed = 0  # pillars flown past
 
     def _respawn(self) -> None:
@@ -147,10 +147,9 @@ class Glide(ArcadeGame):
     def _update(self, key: int) -> None:
         w = self.theme
         d, a, _ = C.parts(key)
-        self.flap_wait = max(0, self.flap_wait - 1)
-        if (a or d == C.UP) and self.flap_wait == 0:
+        self.flapped = self.pressed(key, lambda d, a, b: a or d == C.UP)
+        if self.flapped:
             self.vy = -w.flap
-            self.flap_wait = 5
         self.vy = min(self.vy + w.gravity + (w.dive if d == C.DOWN else 0.0), 4.0)
         self.y = max(0.0, self.y + self.vy)
         me = w.flyer[0] != TRANSPARENT

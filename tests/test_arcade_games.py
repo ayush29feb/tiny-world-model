@@ -237,3 +237,77 @@ def test_detail_is_a_natural_shade():
     for c in range(16):
         for _ in range(20):
             assert K.near(rng, c, 20, 100) in K.SHADES[c]
+
+
+# --- buttons act on the press (FINDINGS 37, carried to every game: FINDINGS 54) ------
+
+ACTS = {("skyraid", "a"), ("skyraid", "b"), ("glide", "a"), ("ascent", "a"),
+        ("cavern", "b"), ("dungeon", "b")}
+
+
+def _play(name: str, keys: list[int], seed: int = 3) -> np.ndarray:
+    g = GAMES[name].make(seed, "classic")
+    return np.stack([g.step(k) for k in keys])
+
+
+@pytest.mark.parametrize("name", ARCADE)
+@pytest.mark.parametrize("button", ["a", "b"])
+def test_holding_a_button_does_what_one_press_does(name, button):
+    """A shot, flap, jump or turn happens on the frame the button goes down; holding
+    it on does nothing more -- no hidden cooldown that lets it fire again later.
+    (Cavern's A is thrust, which acts while held, like the d-pad.)"""
+    if name == "cavern" and button == "a":
+        pytest.skip("thrust acts while held")
+    press = C.key(**{button: True})
+    for start in (1, 7):  # a moment in: Ascent lands on its first platform in frame 0
+        lead = [C.key()] * start
+        held = _play(name, lead + [press] * 30)
+        once = _play(name, lead + [press] + [C.key()] * 29)
+        assert np.array_equal(held, once), (name, button, start)
+        if (name, button) in ACTS:  # and the press itself did something
+            assert not np.array_equal(once, _play(name, lead + [C.key()] * 30)), (name, button)
+
+
+def test_each_new_press_acts_again():
+    """Shots are limited only by what is on screen; tapping fires again."""
+    for name, attr in (("skyraid", "shots"), ("dungeon", "shots"), ("cavern", "shots")):
+        g = GAMES[name].make(3, "classic")
+        g.step(C.key(b=True))
+        g.step(C.key())
+        g.step(C.key(b=True))
+        assert len(getattr(g, attr)) == 2, name
+    g = GAMES["cavern"].make(3, "classic")
+    heading = g.heading
+    for k in [C.key(C.RIGHT)] * 8:  # held: one step of the eight headings
+        g.step(k)
+    assert g.heading == (heading + 1) % 8
+    g.step(C.key())
+    g.step(C.key(C.RIGHT))
+    assert g.heading == (heading + 2) % 8
+
+
+@pytest.mark.parametrize("name", ARCADE)
+def test_letting_go_makes_the_next_key_a_press(name):
+    """What recording does at a clip's start: the lead-in's buttons are forgotten."""
+    g = GAMES[name].make(3, "classic")
+    g.step(C.key(b=True))
+    assert not g.pressed(C.key(b=True), lambda d, a, b: b)
+    g.release_buttons()
+    assert g.pressed(C.key(b=True), lambda d, a, b: b)
+
+
+def test_bots_tap_their_buttons():
+    """A bot that held fire would fire once; they tap, at most every 6 frames."""
+    for name in ("skyraid", "cavern", "dungeon"):
+        e = GAMES[name]
+        g, bot = e.make(5, "random"), e.bot(np.random.default_rng(5))
+        keys = []
+        for _ in range(600):
+            if g.done:
+                break
+            keys.append(e.bot_key(bot, g))
+            g.step(keys[-1], render=False)
+        b = np.array([C.parts(k)[2] for k in keys])
+        assert b.sum() > 3, name
+        presses = np.flatnonzero(b)
+        assert np.diff(presses).min() >= 6, name  # never held into the next frame

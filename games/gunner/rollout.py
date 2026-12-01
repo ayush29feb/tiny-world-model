@@ -50,6 +50,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from games.controller import decides, held, taps
 from games.gunner.bots import Gunner
 from games.gunner.game import ACTION_NAMES, GunnerGame
 from games.gunner.sheet import sprite_sheet
@@ -66,23 +67,7 @@ def random_keys(rng: np.random.Generator, n: int, mean_hold: float,
     about that often: every 8 frames had the hero in the air 59% of the time and
     a third of its presses landing mid-air. Buttons act on the press (`buttons_on_press`), so a
     held one would mostly record presses that do nothing; taps make most of them count."""
-    move = np.empty(n, dtype=np.int64)
-    i = 0
-    while i < n:
-        hold = int(rng.geometric(1 / mean_hold))
-        move[i : i + hold] = rng.integers(3)
-        i += hold
-
-    def taps(mean_gap: float) -> np.ndarray:
-        on = np.zeros(n, dtype=np.int64)
-        i = int(rng.geometric(1 / mean_gap)) - 1
-        while i < n:
-            length = int(rng.integers(1, 3))
-            on[i : i + length] = 1
-            i += length + int(rng.geometric(1 / mean_gap))
-        return on
-
-    return move * 4 + taps(jump_gap) * 2 + taps(fire_gap)
+    return held(rng, n, mean_hold, 3) * 4 + taps(rng, n, jump_gap) * 2 + taps(rng, n, fire_gap)
 
 
 def random_hud(game: GunnerGame, rng: np.random.Generator, share: float = 0.5) -> None:
@@ -138,12 +123,6 @@ class Clip:
     map_seed: int
 
 
-def decides(t: int, key_frames: int) -> bool:
-    """Whether the key may change at action t: 0, then the first action of each
-    tubelet (t = 1, 3, 5, ... for key_frames 2)."""
-    return t == 0 or (t - 1) % key_frames == 0 or key_frames == 1
-
-
 def record(game: GunnerGame, player: Gunner, rng: np.random.Generator, clip_len: int,
            random_share: float, mean_hold: float, key_frames: int = 2) -> Clip:
     """The next `clip_len` frames of `game`, with random keys or `player`'s, each key
@@ -153,7 +132,7 @@ def record(game: GunnerGame, player: Gunner, rng: np.random.Generator, clip_len:
     n = sum(decides(t, key_frames) for t in range(clip_len))
     keys = (random_keys(rng, n, mean_hold / key_frames, 8.0 / key_frames, 24.0 / key_frames)
             if random else None)
-    game.jump_held = game.shoot_held = False
+    game.release_buttons()
     frames, actions, d, key = [game.render()], [], 0, 0
     for t in range(clip_len):
         if decides(t, key_frames):

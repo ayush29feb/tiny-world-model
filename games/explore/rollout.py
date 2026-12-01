@@ -22,6 +22,10 @@ How a clip is made:
      to predict the bot from the frame instead of reading the keys -- in dino that
      taught it the bot never crashes.
 
+**Keys change once per tubelet** (`key_frames`, 2 = the model's patch_t), as in the
+run-and-gun (FINDINGS 37): actions[0] alone, then pairs (actions[2k - 1], actions[2k])
+the same, so a key that starts a step always lands on a tubelet's first frame.
+
 `clips_per_map` > 1 records several clips from each map, walking on a random amount
 more between them: cheaper per clip, at the cost of clips that aren't independent.
 """
@@ -33,6 +37,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from games.controller import decides
 from games.explore.bots import DIRECTIONS, Explorer
 from games.explore.game import Action, ExploreGame
 
@@ -72,14 +77,18 @@ class Clip:
 
 
 def record(game: ExploreGame, player: Explorer, rng: np.random.Generator, clip_len: int,
-           random_share: float, mean_hold: float) -> Clip:
-    """The next `clip_len` frames of `game`, with random keys or `player`'s."""
+           random_share: float, mean_hold: float, key_frames: int = 2) -> Clip:
+    """The next `clip_len` frames of `game`, with random keys or `player`'s, each key
+    held for whole tubelets of `key_frames` frames."""
     start = (game.tick, game.explored_count)
     random = bool(rng.random() < random_share)
-    keys = random_keys(rng, clip_len, mean_hold) if random else None
-    frames, actions = [game.render()], []
+    n = sum(decides(t, key_frames) for t in range(clip_len))
+    keys = random_keys(rng, n, mean_hold / key_frames) if random else None
+    frames, actions, d, key = [game.render()], [], 0, 0
     for t in range(clip_len):
-        key = int(keys[t]) if random else int(player.act(game))
+        if decides(t, key_frames):
+            key = int(keys[d]) if random else int(player.act(game))
+            d += 1
         frames.append(game.step(key))
         actions.append(key)
     return Clip(np.stack(frames), np.array(actions, np.int64), *start, random=random,
@@ -93,6 +102,7 @@ def clip_stream(
     random_keys: float = 0.5,
     mean_hold: float = 8.0,
     clips_per_map: int = 1,
+    key_frames: int = 2,
 ) -> Iterator[Clip]:
     """Clips forever, deterministic from `seed`. See the module docstring."""
     rng = np.random.default_rng(seed)
@@ -102,4 +112,4 @@ def clip_stream(
         for _ in range(clips_per_map):
             walk(game, rng, int(rng.integers(max_walk + 1)))
             player.path = []  # whatever it planned is stale after the walk
-            yield record(game, player, rng, clip_len, random_keys, mean_hold)
+            yield record(game, player, rng, clip_len, random_keys, mean_hold, key_frames)

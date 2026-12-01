@@ -1,7 +1,8 @@
 """Cavern: fly a thrust ship through an endless winding cave.
 
 Side view; the camera follows the ship on both axes. Left/right turn the ship (eight
-headings, 45 degrees apart), A or up thrusts the way it points, B fires that way.
+headings, 45 degrees apart) one step a press, A or up thrusts the way it points while
+held, B fires that way on the press (up to 3 shots out).
 Gravity pulls down and the ship keeps its momentum, so flying is steering against
 it. Touching rock costs a life; you come back in the middle of the tunnel, still.
 Crystals float along the way (a pixel on the tally each); turrets on the floor and
@@ -48,7 +49,6 @@ class World:
     gravity: float
     thrust: float
     drag: float
-    turn_wait: int
     width: float  # mean tunnel half-height, px
     twist: float  # how far the centre line wanders, px
     scale: float  # px between the centre line's lattice points
@@ -87,7 +87,7 @@ class Cavern(ArcadeGame):
             shot=K.pick(rng, [r["sky"], r["ground"]], 100, among=K.SHOTS),
             enemy_shot=K.pick(rng, [r["sky"], r["ground"]], 80, among=K.SHOTS + [12]),
             gravity=float(rng.uniform(0.03, 0.07)), thrust=float(rng.uniform(0.14, 0.24)),
-            drag=float(rng.uniform(0.96, 0.99)), turn_wait=int(rng.integers(3, 6)),
+            drag=float(rng.uniform(0.96, 0.99)),
             width=float(rng.uniform(14, 22)), twist=float(rng.uniform(8, 22)),
             scale=float(rng.uniform(40, 80)), item_every=int(rng.integers(40, 80)),
             turret_share=float(rng.uniform(0.2, 0.5)), hud=Hud(rng, r))
@@ -106,7 +106,7 @@ class Cavern(ArcadeGame):
         return World(
             air=1, glint=2, rock=K.tile(rng, "plain", 10, 6), edge=6, ships=ships,
             turret=K.bunker(rng, 11, 13, 14)["whole"], crystal=crystal, shot=14, enemy_shot=13,
-            gravity=0.05, thrust=0.18, drag=0.975, turn_wait=4, width=18.0, twist=14.0,
+            gravity=0.05, thrust=0.18, drag=0.975, width=18.0, twist=14.0,
             scale=60.0, item_every=60, turret_share=0.3, hud=Hud.classic())
 
     # --- the cave -------------------------------------------------------------------
@@ -218,8 +218,6 @@ class Cavern(ArcadeGame):
         self.y = float(c[0] - 4)
         self.vx, self.vy = 0.6, 0.0
         self.heading = 2  # pointing right
-        self.turn_wait = 0
-        self.cooldown = 0
         self.shots: list[list[float]] = []  # [x, y, vx, vy]
         self.enemy_shots: list[list[float]] = []
         self.gone: set[int] = set()  # items taken or destroyed
@@ -232,10 +230,8 @@ class Cavern(ArcadeGame):
     def _update(self, key: int) -> None:
         w = self.theme
         d, a, b = C.parts(key)
-        self.turn_wait = max(0, self.turn_wait - 1)
-        if d in (C.LEFT, C.RIGHT) and self.turn_wait == 0:
+        if d in (C.LEFT, C.RIGHT) and self.pressed(key, lambda dd, a, b: dd == d):
             self.heading = (self.heading + (1 if d == C.RIGHT else -1)) % 8
-            self.turn_wait = w.turn_wait
         hx, hy = HEADINGS[self.heading]
         n = np.hypot(hx, hy)
         if a or d == C.UP:
@@ -248,10 +244,8 @@ class Cavern(ArcadeGame):
             self.vx, self.vy = self.vx * 2.5 / speed, self.vy * 2.5 / speed
         self.x += self.vx
         self.y += self.vy
-        self.cooldown = max(0, self.cooldown - 1)
-        if b and self.cooldown == 0:
+        if self.pressed(key, lambda d, a, b: b) and len(self.shots) < 3:
             self.shots.append([self.x + 3, self.y + 3, 3 * hx / n + self.vx, 3 * hy / n + self.vy])
-            self.cooldown = 8
         ship = w.ships[self.heading] != TRANSPARENT
         ys, xs = np.nonzero(ship)
         if self.solid(np.round(self.x).astype(int) + xs, np.round(self.y).astype(int) + ys).any():
@@ -329,9 +323,12 @@ class CavernBot:
 
     def __init__(self, rng: np.random.Generator) -> None:
         self.rng = rng
+        self.trigger = C.Trigger()
+        self.turned = C.NONE  # a turn is one step a press: let go between steps
 
     def act(self, g: Cavern) -> int:
         if g.done or g.dying:
+            self.turned = C.NONE
             return C.key()
         ahead = g.x + 24
         c, _ = g.centre(np.array([ahead]))
@@ -341,6 +338,8 @@ class CavernBot:
                                  for hx, hy in HEADINGS]]))
         diff = (target - g.heading) % 8
         d = C.NONE if diff == 0 else C.RIGHT if diff <= 4 else C.LEFT
+        d = self.turned = C.NONE if d == self.turned else d
         thrust = diff in (0, 1, 7) and (g.vy > -0.4 or g.y > c[0])
         turret_ahead = any(t and 0 < x - g.x < 50 for _, x, _, t in g.items_near())
-        return C.key(d, a=bool(thrust), b=turret_ahead and self.rng.random() < 0.5)
+        fire = self.trigger(turret_ahead and self.rng.random() < 0.5, g.tick)
+        return C.key(d, a=bool(thrust), b=fire)
