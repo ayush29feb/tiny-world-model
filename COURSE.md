@@ -554,12 +554,31 @@ New ideas land here first, then get a home above.
   noising" of the context. Ours differs in exact thresholded pixels, a block-causal
   exact KV cache, a clean prefix instead of Diffusion Forcing, engines in the loop with
   random keys, and benchmarks scored against the engine. Possible related-work episode.
+  Oasis 500M from its inference code (open-oasis; the etched-ai repo is gone, a fork
+  remains): 360 x 640 -> ViT-VAE, patch 20 -> 18 x 32 x 16 latents (75x smaller); DiT
+  patch 2 -> 144 tokens a frame, width 1024, 16 blocks, 16 heads, each block spatial
+  attention then causal temporal attention (factorized: 32 frames x 144 = 4,608 tokens),
+  axial RoPE in space, RoPE in time. Causal per frame, not per 2-frame block. Keys: a
+  25-dim vector (23 buttons 0/1, camera x/y in [-1, 1]) through one Linear, added to the
+  timestep embedding per frame -- our `ButtonEmbedding` plus continuous axes. DDPM
+  v-prediction, sigmoid betas, 1,000 levels; tokens are 64 values into width 1024, so
+  velocity is fine there (as our `predict="data"` finding predicts). Sampling: 1 prompt frame,
+  100 DDIM steps a frame, a 32-frame sliding window recomputed every step, no cache.
 - (2026-11-30) DIAMOND chose EDM over DDPM because DDPM drifted at few steps, and EDM
   predicts the clean image when noise dominates: the same argument as `predict="data"`
   (explorer model). Cite it beside JiT.
 - (2026-11-30) Noise on the context (Oasis's dynamic noising, GameNGen's augmentation)
   against our clean prefix plus thresholding, for long-rollout drift. A 1 / 2 / 4 / 8-step
   sweep scored on the benchmarks, like DIAMOND's 1-vs-3-step ablation (HNS 1.96 vs 3.05).
+  What Oasis's code does: every past frame is re-noised to level min(current, 30% of the
+  steps) -- ~290 of 1,000 -- with fresh noise at every denoising step, so the model never
+  sees a clean past at inference. That answers our objection to Diffusion Forcing (the
+  shifted schedule rarely draws a clean past): don't use one. The cost is the cache:
+  fresh context noise each step means recomputing the window. Our version that keeps the
+  cache: train the prefix at a random low level `t_ctx` (we already take `t` per
+  tubelet-frame), and at play noise each finished block once, at a fixed `t_ctx`, before
+  caching it. Ablation: t_ctx = 1 (today) / 0.9 / 0.8 / 0.7, on 300-frame explorer
+  rollouts (drift per 2-s window) and the benchmarks.
 - (2026-11-30) Gradient norm as the early warning: now logged (F41). Does it rise before
   the validation loss on a spike? Look at the next run that spikes, and at 768 x 12 at 1e-3.
 - (2026-11-30) Do we need captions? Unconditional image diffusion works (CIFAR, FFHQ) but
