@@ -1424,3 +1424,68 @@ the call with `.remote()`; now it `.spawn()`s), resumed from step 20,000.
   cost the sharp copy attention that exact stillness needs; the cheaper cure for the
   spikes is a lower peak in the key-free phase (5e-4). The plan config earns its keep
   either way: a curriculum is now one command, resumable. Commit: this one.
+
+### 51. A sprite sheet for a reference: ahead before the spike, level after it, sprites untested (2026-12-01)
+
+The reference frame (F45) is one moment of the level, so it shows whatever was on
+screen: often no soldier, no bunker, no shot, the hero in one pose. And the model reads
+it by position (F48). The idea tested: make the reference a **sprite sheet**, every
+sprite of the world in one fixed, patch-aligned layout (`games/gunner/sheet.py`):
+
+- rows 0-15: the HUD as the game draws it (full lives, 6 kills, the world's corner)
+  over 12 cells of 8 x 16 -- hero right and left (stand, run0, run1, jump), soldiers
+  both ways (two strides);
+- rows 16-23: 8 x 8 cells -- bunker whole and hit both ways, rubble, two blasts, both
+  shots, the enemy shot;
+- rows 24-63: each zone look's scenery -- sky and band, stars, sun, far layers, ground
+  two tiles high, a pit, a ledge two tiles up, its props.
+
+**Only the reference changed.** `clip_stream(reference="sheet")` draws exactly the
+random numbers `reference_frame` would (`skip_reference`), so training and validation
+clips are byte-identical to the frame run's (tested). Run
+`gunner-sheet-uncond-dit512x12`: F45's stage 1 config to the letter (styles, key-free,
+bidirectional, 512 x 12, data prediction, lr 1e-3 wsd over `steps=10000`, H100, ~310
+clips/s) with `stop_at=5000`, so the rate matched the old run's at every step. ~20 min,
+~$1.5.
+
+- **Curves** (EMA validation, sheet / frame; same clips, same noise): 2.44 / 2.10 (500),
+  1.35 / 1.67, 0.95 / 1.10, 0.80 / 0.95 (2k), **0.60 / 0.69 (2.5k)**; train loss at
+  2.5k 0.094 / 0.11. Then both spiked within 50 steps of each other (~2,850) -- the
+  sheet run far harder: train 0.094 -> **1.29** (frame: 0.11 -> 0.69), EMA val **6.08**
+  (frame: 1.82). 4.91 / 0.75 (3.5k), 2.82 / 0.56 (4k), 1.00 / 0.46, **0.57 / 0.40
+  (5k)**. Plot: `artifacts/sheet/losses.png` (not committed).
+- **Per level, own scorer** (16 clips, same noise, EMA; t = 0.06 ... 0.94):
+
+  | checkpoint | 0.06 | 0.19 | 0.31 | 0.44 | 0.56 | 0.69 | 0.81 | 0.94 | mean |
+  |---|---|---|---|---|---|---|---|---|---|
+  | frame 2k | 0.122 | 0.091 | 0.098 | 0.121 | 0.172 | 0.291 | 0.718 | 7.05 | 1.083 |
+  | **sheet 2k** | 0.122 | **0.087** | **0.092** | **0.114** | **0.162** | **0.278** | **0.676** | **5.77** | **0.912** |
+  | frame 4k | 0.111 | 0.069 | 0.068 | 0.082 | 0.113 | 0.191 | 0.465 | 4.03 | 0.641 |
+  | sheet 5k | 0.117 | 0.072 | 0.069 | 0.082 | 0.112 | 0.193 | 0.476 | 4.03 | 0.644 |
+  | frame 6k | 0.092 | 0.048 | 0.046 | 0.054 | 0.072 | 0.117 | 0.273 | 2.28 | 0.372 |
+
+  Before the spike the sheet is better at 7 of 8 levels, 4-6% where the picture is
+  decided and 18% at the cleanest. After it, the sheet model at 5k is the frame model
+  at 4k to within 2% at every level: the spike cost it about 1,000 steps.
+- **Which world** (F47's colour-histogram L1 of 12 samples from noise, 50 steps; 0 =
+  the same colours): both follow the reference. Own reference, to the clip's world:
+  frame 0.23 / 0.28 / 0.25 (2k / 4k / 6k), sheet 0.24 / 0.28 / **0.21** (2k / 4k / 5k).
+  Another world's reference, to that world: frame 0.26 / 0.26 / 0.29, sheet 0.22 /
+  0.26 / 0.22 (to the clip's own world: 1.73-1.78 for all). The sheet carries
+  colours the moment didn't show: a red lava pit appears in a world whose reference
+  frame had no pit.
+- **The sprites -- the actual question -- can't be read yet.** Template-matching each
+  world's hero (8 poses), soldiers and bunkers on palette indices in every generated
+  frame: no checkpoint of either run draws one exactly (real clips: the hero in 79% of
+  frames); the hero at 75%+ of its pixels in 0-2% of frames for every checkpoint
+  (best: frame 6k, 2%). A best match of ~0.3 is what any world's hero scores against
+  any frame (swapped worlds score the same), so this is chance. By eye the frame
+  model draws a hero-like figure in more samples (copied from the same spot in its
+  reference, F48); the sheet model at 5k mostly draws none. Stage 1 at 5k is too
+  early for sprite fidelity from noise in either run.
+- **Lesson:** a same-everything A/B at 1e-3 is at the mercy of one spike -- both runs
+  spiked at the same moment (same batches), and the size of it, not the reference,
+  decided the 5k comparison. Compare before the spike (the sheet leads at every
+  reading 1k-2.5k, by 13-19%, with the readings' ±30% noise at this rate), or carry
+  the run to 10k where F45/F47 measured the frame run. Scripts: `sheet_compare.py`,
+  `plot_losses.py` (session scratchpad). Commit: a2b4f2b (the sheet) and this one.

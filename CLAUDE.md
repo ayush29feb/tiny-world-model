@@ -955,7 +955,11 @@ so whether it steadies the 1e-3 key-free stage is the experiment to run.
   a random HUD, the bot playing 0-900 frames undrawn) puts it in front with the null
   action (12) for both frames; 47 clips/s per core against 68. `configs/game/gunner.yaml`
   passes `model.reference` to the dataset, so `model.reference=true model.frames=34`
-  is the whole switch (34 = 2 + a 32-frame clip).
+  is the whole switch (34 = 2 + a 32-frame clip). `reference="sheet"`
+  (`data.dataset.reference=sheet data.stream.reference=sheet`) shows the world's sprite
+  sheet instead (`games/gunner/sheet.py`: every sprite in a fixed patch-aligned layout,
+  HUD on top, scenery below) before the very same clips -- `skip_reference` draws the
+  random numbers a reference frame would, so validation sets match. First run F51.
 - **Nothing learned marks it, only RoPE:** it sits `REFERENCE_GAP` = 32 time steps
   before frame 0 (frames at 0..15), an offset no two frames of a window have. It is
   tokenized like any frame. Always clean (t = 1, also when `t` is one time for the

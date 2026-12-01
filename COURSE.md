@@ -524,8 +524,11 @@ New ideas land here first, then get a home above.
   clean, marked only by its RoPE position (32 steps before the window), kept in the
   KV cache forever by turning its keys in time as the window slides (F45). Episode:
   "telling the model which world it is in". Ablations: no reference; a sprite-sheet
-  card instead (rejected as too perfect an input); a frame from the clip itself (it
-  would copy that moment); a learned tag instead of a RoPE gap.
+  card instead (run, F51: ahead 13-19% on validation until a shared spike at ~2.85k hit
+  it twice as hard; level with the frame run 1k steps behind at 5k; sprites from noise
+  too early to judge in either); a frame from the clip itself (it would copy that
+  moment); a learned tag instead of a RoPE gap. Side lesson for the episode: an A/B on
+  identical batches spikes on the same step, and the spike's size can decide it.
 - (2026-11-30) Curriculum as data: one plan of phases and a rate drawn point by point,
   instead of three jobs that each warm-start the last (configs/plan). Episode: "a
   training run is a schedule" -- the same curriculum, one command.
