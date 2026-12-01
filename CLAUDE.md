@@ -456,6 +456,10 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
   belong to the wall between two rooms; row y = 0 always open east-west. Monsters wake
   30 frames after you enter; kills and gems stay gone (`killed`, `taken`). Floors use
   half the usual texture detail (full detail was 25% busy). Bot survives 3,000 frames.
+  **A model:** `dungeon-classic-dit512x12` (`experiment=dungeon_classic`: classic look
+  only, 512 x 12, 17k steps, lr 5e-4 after 1e-3 diverged; val 0.0238, rollout 0.0218;
+  F60). Clean frames, walks with the keys, invents unseen rooms. No dungeon benchmark
+  yet, and not in the browser.
 
 ## The run-and-gun (`games/gunner/`)
 

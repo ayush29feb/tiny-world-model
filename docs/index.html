@@ -224,7 +224,14 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       <li>
         <time datetime="2026-12-01">1 Dec 2026</time>
         <div>
-          <h3><span class="tag">RUN-AND-GUN</span>Bigger tokens are faster, and worse<span class="latest">LATEST</span></h3>
+          <h3><span class="tag">DUNGEON</span>A dungeon model, in one look<span class="latest">LATEST</span></h3>
+          <p>The first world model of the dungeon: rooms that slide in, monsters, shots and gems, all in the dungeon's classic look, as the run-and-gun first learned one jungle. Same network and recipe as the best jungle model, 17,000 steps from scratch on one GPU, about $7.50 with a false start: at the jungle's learning rate it blew up at step 5,550, so it went on from step 2,000 at half the rate and never spiked again. Its frames stay clean, the hero walks where you steer, and rooms it hasn't seen are invented. Loss against compute is still a straight line on log-log axes. There's no dungeon benchmark yet, so it isn't scored or in the browser. <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Finding 60</a></p>
+        </div>
+      </li>
+      <li>
+        <time datetime="2026-12-01">1 Dec 2026</time>
+        <div>
+          <h3><span class="tag">RUN-AND-GUN</span>Bigger tokens are faster, and worse</h3>
           <p>Training was waiting on data more than half the time, and the attention kernel was computing the masked half of every frame's attention and then discarding it. With both fixed, we asked whether fewer, bigger tokens would buy more model for the money. Three jungle models trained from scratch for 30 GPU-minutes each: today's 8 × 8 patches at 512 wide, 8 × 16 at 768, and 16 × 16 at 1024. The bigger patches trained up to 1.5× more clips a second, but at every matched minute they were behind (0.22 against 0.09 after ten minutes), and both blew up. Today's shape didn't, and became the best jungle model yet: 90 of 160 benchmark scenarios against the shipped model's 81, with rapid fire, deaths and GAME OVER starting to show. It is the model in the browser now, same size and speed as the one it replaces. <a href="gunner/">Play it</a> · <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Findings 55–59</a></p>
         </div>
       </li>

@@ -1895,3 +1895,50 @@ puts you back where you last stood. Not measured how often.
 **Lesson.** A same-shape model swaps into the browser with one command and one check
 (`OnnxStream` vs `Stream`); the check is what makes a new graph op (QK-norm here) safe
 to ship. Commit: this one.
+
+### 60. A dungeon model in one look; 1e-3 diverges, 5e-4 doesn't (2026-12-01)
+
+**What we did.** The first world model of a controller game other than the explorer and
+the run-and-gun: the dungeon in its classic look only (stone walls, sand floor, the
+classic cast; rooms and monsters from the seed), as the jungle was one biome. The
+controller games' clips were always drawn in random looks, so `game_clips`,
+`mixed_stream`, `interleaved` and `MixedClips` now take `look` (default "random": the
+stream is unchanged) and `configs/game/mix.yaml` passes `data.look` to both. The recipe
+is F58's best jungle run: 512 x 12, 2x8x8, QK-norm, flex, compiled, batch 64, from
+scratch, 17,000 steps, an H100 with 40 CPUs and 38 data workers (dungeon clips ~110/s a
+core; data wait 0%, 564 clips/s, ~297 TFLOPS), 20 controller keys. The run is saved
+as `configs/experiment/dungeon_classic.yaml` (a new group: whole runs by name).
+
+**What we measured.**
+- **At lr 1e-3 it diverged.** Validation fell to 0.151 (EMA 0.139) by step 2,000, then
+  training loss jumped 0.02 -> 0.24 at ~2,250, recovered partly, spiked again near
+  3,750 and went NaN at 5,550 (`Diverged` stopped it; ~$3 with start-up). The jungle
+  run at the same rate also spiked twice (EMA val 2.4 and 0.67) and happened to recover.
+- **Rewound to its step-2,000 checkpoint and on at 5e-4, it never spiked again**:
+  EMA val 0.100 at 3,000, 0.039 at 12,000, and at 17,000 **val 0.0238 (EMA 0.0245),
+  rollout 0.0218**. Its first 2,000 steps are at 1e-3; the experiment file gives 5e-4
+  from the start. Cost of the kept run ~$4.5.
+- **Loss against compute** (0.527 TFLOP a clip, as the jungle's): a straight line on
+  log-log axes over the flat stretch, alpha 0.74 on EMA validation (the jungle 0.89,
+  spikes left out) and 0.44 on training loss (0.49). Neither has bent. Each game's loss
+  is its own, so only the slopes compare.
+- **The cooldown bought less:** the final EMA val sits 22% under the flat-rate fit
+  carried to the end (0.0245 vs 0.0314); the jungle's sat 38% under (0.0202 vs 0.0325).
+  A cooldown from 5e-4 has less high-rate noise to settle than one from 1e-3 -- the
+  "one cooldown is all there is" lesson (dino, CLAUDE.md) from the other side.
+- **Rollouts (the monitor's 8 real prompts, 4 Euler steps, real beside model):** every
+  frame clean and in the classic look, lives and tally drawn, the hero walking with the
+  keys. Rooms the prompt never showed are invented (plausible walls and blocks, not the
+  real ones). In 2 of 8 the model goes through a doorway the real game didn't, or loses
+  the hero where the real one was hit. Not scored: the dungeon has no mechanics
+  benchmark yet, so this is by eye.
+
+**Surprise.** That 512 x 12 at 1e-3 is on a knife edge: the same network and rate that
+made the best jungle model diverged on a simpler-looking game. Two runs, two sets of
+spikes at 1e-3; one run, none at 5e-4.
+
+**Lesson.** For 512 x 12, use 5e-4 (or measure the rate per game): a run that survives
+its spikes still pays for them in steps, and one that doesn't costs its whole start-up.
+Keep the numbered checkpoints -- the step-2,000 copy saved ~4 minutes and the run.
+Next: a dungeon benchmark (walk, doorway, shoot, kill, gem, hit), and the
+equal-FLOP size sweep before any longer run. Commit: this one.
