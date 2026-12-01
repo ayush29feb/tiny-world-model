@@ -1460,7 +1460,12 @@ modal volume get tiny-world-model runs/dino-dit128-rope artifacts/
   A run only resumes a checkpoint from the same model, so a new architecture needs a
   new `--run`.
 - **`--detach` or it dies with the terminal.** Without it, Ctrl-C (or a dropped
-  connection) stops the container.
+  connection) stops the container. **And the job is spawned, not awaited:** a call made
+  with `.remote()` belonged to the local `modal run` process, and when that went quiet
+  (the laptop lid closed, the Mac asleep) Modal cancelled the run even with `--detach`
+  -- twice, the second time at step 21,450 of 31,000. The entrypoint now `.spawn()`s the
+  training call and returns at once; follow it with `modal app logs <app id> -f`.
+  `--wait` keeps the old blocking behaviour.
 - **Settings are Hydra overrides** (`--overrides "game=gunner task=world
   loss.schedule.shift=1.0 eval.val_every=1000"`), composed from `configs/` on your
   machine and sent to the container as a finished config, so a typo fails before a GPU

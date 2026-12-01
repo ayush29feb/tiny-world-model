@@ -137,15 +137,26 @@ def main(
     # Hydra overrides of configs/train.yaml, e.g. "game=gunner task=world
     # model=dit512x12 optim.lr=3e-4 steps=60000". Empty: the default dino run.
     overrides: str = "",
+    # Wait here for the run to finish (and stream its log). Off by default: a call
+    # made with .remote() belongs to this process, and when it went quiet -- the
+    # laptop lid closed, the Mac asleep -- Modal cancelled the run (twice, at step
+    # 21,450 of 31,000 the second time), --detach or not. A spawned call belongs to
+    # the app, which --detach keeps alive without us.
+    wait: bool = False,
 ) -> None:
-    """Submit one training run and follow its log until it finishes."""
+    """Submit one training run. Follow it with `modal app logs <app id> -f`."""
     import json
 
     settings = compose(run, overrides)
     print(f"submitting {run!r} on {gpu}: {overrides or '(defaults)'}\n{json.dumps(settings)}")
-    result = run_training.with_options(
-        gpu=gpu, cpu=cpu, timeout=round(timeout_hours * HOUR)
-    ).remote(run, settings)
+    fn = run_training.with_options(gpu=gpu, cpu=cpu, timeout=round(timeout_hours * HOUR))
+    if not wait:
+        call = fn.spawn(run, settings)
+        print(f"started {run!r} as call {call.object_id}; it runs on without this terminal "
+              f"(with --detach). Follow it: modal app logs <the app id above> -f\n"
+              f"fetch its files with: modal volume get {VOLUME_NAME} runs/{run} artifacts/")
+        return
+    result = fn.remote(run, settings)
     print(
         f"finished {result['steps']} steps; {len(result['files'])} files in "
         f"{result['run_dir']}\n"
