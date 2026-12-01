@@ -26,7 +26,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from tiny_world_model.tokenizer import Patching
+from tiny_world_model.tokenizer import COLORS, Patching
 
 
 @dataclass
@@ -76,6 +76,12 @@ class DiTConfig:
     # 16-colour games (frames are palette indices, split into 4 bits). A token holds
     # `channels * patching.patch_dim` values; only the input and output layers grow.
     channels: int = 1
+    # How a colour pixel becomes those planes. "bits" (every colour model so far): its
+    # palette index as 4 binary planes, +-1. "rgb": the palette colour's red, green
+    # and blue scaled to -1..1, 3 planes, decoded to the nearest palette colour -- so
+    # colours that look alike are near each other, where bits puts indices 7 and 8
+    # (two greens) in opposite corners. Needs channels=3 (configs/colors/rgb.yaml).
+    colors: str = "bits"
 
     # How many distinct game actions the model is conditioned on. 0 is unconditional,
     # which is what every checkpoint before this one was. The embedding table gets one
@@ -561,6 +567,10 @@ class DiT(nn.Module):
             raise ValueError(f"predict must be 'velocity' or 'data', got {c.predict!r}")
         if c.positions not in ("rope", "learned", "both"):
             raise ValueError(f"positions must be 'rope', 'learned' or 'both', got {c.positions!r}")
+        if c.colors not in COLORS:
+            raise ValueError(f"colors must be one of {COLORS}, got {c.colors!r}")
+        if c.colors == "rgb" and c.channels != 3:
+            raise ValueError(f"colors='rgb' needs channels=3, got {c.channels}")
         if c.attention not in ("full", "factorized"):
             raise ValueError(f"attention must be 'full' or 'factorized', got {c.attention!r}")
         self.factorized = c.attention == "factorized"

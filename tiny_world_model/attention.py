@@ -36,7 +36,7 @@ import torch
 
 from tiny_world_model.dit import DiT, apply_rope, gate, modulate, rope_tables, to_velocity
 from tiny_world_model.flow import sampling_times
-from tiny_world_model.tokenizer import decode, encode
+from tiny_world_model.tokenizer import decode, encode, snap
 
 KV = list[tuple[torch.Tensor, torch.Tensor]]  # per layer: (B, heads, tokens, head_dim) x 2
 
@@ -142,7 +142,8 @@ def record_rollout(
         _, kv = model.forward_block(x, ones, fa, rec.past(block), block)
         rec.kv.append(kv)
 
-    tokens = encode(torch.from_numpy(prompt_frames)[None].to(device), c.patching, c.channels)
+    tokens = encode(torch.from_numpy(prompt_frames)[None].to(device), c.patching, c.channels,
+                    c.colors)
     for j in range(rec.prompt_blocks):
         x = tokens[:, j * hw : (j + 1) * hw]
         rec.passes.append([(1.0, x.cpu(), None)])
@@ -157,10 +158,11 @@ def record_rollout(
             v, _ = model.forward_block(x, t.expand(1), fa, past, block)
             passes.append((float(t), x.cpu(), v.cpu()))
             x = x + (t_next - t) * v
-        x = torch.where(x > 0, 1.0, -1.0)
+        x = snap(x, c.colors)
         passes.append((1.0, x.cpu(), None))
         rec.passes.append(passes)
-        made.append(decode(x, pt, c.height, c.width, c.patching, c.channels).cpu().numpy()[0])
+        made.append(decode(x, pt, c.height, c.width, c.patching, c.channels,
+                           c.colors).cpu().numpy()[0])
         commit(x, block)
     rec.frames = np.concatenate(made)
     return rec

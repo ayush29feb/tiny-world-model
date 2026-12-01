@@ -9,6 +9,7 @@
 defaults:
   - train_schema
   - game: dino
+  - colors: bits  # or rgb: pixels as palette RGB, not 4 bit planes (configs/colors)
   - task: video
   - model: dit128x8
   - plan: null  # or a curriculum in one run: plan=styles_ref (configs/plan)

@@ -1,0 +1,5 @@
+# @package _global_
+# Colour pixels as the palette colour's red, green and blue, scaled to -1..1: 3 planes,
+# 384-value tokens, decoded to the nearest palette colour. Colour games only.
+#   python -m tiny_world_model.train game=explore task=world colors=rgb
+model: {channels: 3, colors: rgb}

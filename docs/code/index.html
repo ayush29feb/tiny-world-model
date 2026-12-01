@@ -325,7 +325,7 @@ table.files td:first-child { font-family: var(--font-mono); font-size: 0.85rem; 
         </div>
         <figcaption>Everything left of the dashed line runs without torch, so the games can run anywhere, and the engine doubles as ground truth when scoring a model. Everything right of it is one model, used three ways.</figcaption>
       </figure>
-      <p>The rest of this page follows a frame through that picture: from the engine, through the tokenizer and the transformer, into a loss, and back out as a frame you see in a window or a browser. Code excerpts are the real source (comments kept, docstrings dropped), taken at commit <code>39af40d</code>.</p>
+      <p>The rest of this page follows a frame through that picture: from the engine, through the tokenizer and the transformer, into a loss, and back out as a frame you see in a window or a browser. Code excerpts are the real source (comments kept, docstrings dropped), taken at commit <code>4e0f3e9</code>.</p>
     </section>
 
     <!-- 01 Games -->
@@ -477,9 +477,16 @@ table.files td:first-child { font-family: var(--font-mono); font-size: 0.85rem; 
       <pre class="code">if channels == 1:
     return patchify(to_signed(frames), patching)
 b, t, h, w = frames.shape
-bits = torch.arange(channels, device=frames.device)
-planes = (frames.long()[:, None] &gt;&gt; bits[None, :, None, None, None]) &amp; 1  <span class="c"># (B, C, T, H, W)</span>
-tokens = patchify(to_signed(planes.bool()).reshape(b * channels, t, h, w), patching)
+if colors == "rgb":
+    if channels != 3:
+        raise ValueError(f"colors='rgb' needs channels=3, got {channels}")
+    planes = palette_values(frames.device)[frames.long()].permute(0, 4, 1, 2, 3)
+elif colors == "bits":
+    bits = torch.arange(channels, device=frames.device)
+    planes = to_signed(((frames.long()[:, None] &gt;&gt; bits[None, :, None, None, None]) &amp; 1).bool())
+else:
+    raise ValueError(f"colors must be one of {COLORS}, got {colors!r}")
+tokens = patchify(planes.reshape(b * channels, t, h, w), patching)
 n, d = tokens.shape[1], tokens.shape[2]
 return tokens.reshape(b, channels, n, d).permute(0, 2, 1, 3).reshape(b, n, channels * d)</pre>
     </section>
@@ -572,7 +579,8 @@ return out</pre>
     shift1, scale1, gate1, shift2, scale2, gate2 = self.modulation(c).chunk(6, dim=-1)
 
     h = modulate(self.norm1(x), shift1, scale1)
-    x = x + gate(gate1, attend(h, self.qkv, self.proj, self.heads, rope, mask))
+    x = x + gate(gate1, attend(h, self.qkv, self.proj, self.heads, rope, mask,
+                               qk_norm=self.qk_norms()))
 
     h = modulate(self.norm2(x), shift2, scale2)
     return x + gate(gate2, self.mlp(h))</pre>
@@ -699,29 +707,37 @@ return out</pre>
       <pre class="code">x = torch.randn(
     self.batch, self.hw, c.token_dim, generator=self.generator, device=self.device
 )
+past = self._past()  <span class="c"># joined once per tubelet-frame, not once per step</span>
 for t, t_next in zip(self.times[:-1], self.times[1:], strict=True):
     v, _ = self.model.forward_block(
-        x, t.expand(self.batch), frame_actions, self.cache, self.position
+        x, t.expand(self.batch), frame_actions, past, self.position
     )
     x = x + (t_next - t) * v
     yield
-x = torch.where(x &gt; 0, 1.0, -1.0)
-frames = decode(x, self.pt, c.height, c.width, c.patching, c.channels)
+x = snap(x, c.colors)
+frames = decode(x, self.pt, c.height, c.width, c.patching, c.channels, c.colors)
 yield frames
 self._commit(x, frame_actions)
 return frames</pre>
       <div class="codefile"><span>tiny_world_model/flow.py · Stream._commit</span></div>
       <pre class="code">def _commit(self, tokens: torch.Tensor, frame_actions: torch.Tensor | None) -&gt; None:
     ones = torch.ones(self.batch, device=self.device)
-    _, kv = self.model.forward_block(tokens, ones, frame_actions, self.cache, self.position)
+    _, kv = self.model.forward_block(tokens, ones, frame_actions, self._past(), self.position)
     if self.cache is not None:
         kv = [
             (torch.cat([k0, k1], dim=2), torch.cat([v0, v1], dim=2))
             for (k0, v0), (k1, v1) in zip(self.cache, kv, strict=True)
         ]
-    keep = (self.window - 1) * self.hw
+    keep = (self.window - 1 - int(self.reference)) * self.hw
     self.cache = [(k[:, :, -keep:], v[:, :, -keep:]) for k, v in kv] if keep else None
-    self.position += 1</pre>
+    self.position += 1
+    if self.ref_kv is not None:
+        <span class="c"># REFERENCE_GAP before the oldest tubelet-frame still cached, as in training.</span>
+        oldest = self.position - (self.cache[0][0].shape[2] // self.hw if self.cache else 0)
+        want = oldest - REFERENCE_GAP
+        if want != self.ref_position:
+            self.ref_kv = self.model.move_in_time(self.ref_kv, want - self.ref_position)
+            self.ref_position = want</pre>
       <p><code>work</code> is a generator: it yields after each model pass, so a caller can draw frames in between, and it hands the finished frames out <i>before</i> the caching pass, so they reach the screen ~9 ms sooner. Four Euler steps turned out to behave exactly like 20 here, because the threshold hides the coarser sampling.</p>
     </section>
 
@@ -736,9 +752,13 @@ return frames</pre>
     print(f"device={self.device}  amp={self.amp}  params={self.model.num_params():,}  "
           f"tokens/clip={cfg.model.num_tokens}  batch={cfg.batch_size}  "
           f"compile={cfg.compile}", flush=True)
+    if cfg.phases:
+        self.enter_phase(self.start)
     print(f"task {self.task.name}: samples {self.task.describe()}", flush=True)
     self.model.train()
     for step in range(self.start, cfg.end):
+        if cfg.phases:
+            self.enter_phase(step)
         loss, grad_norm = self.train_step(step)
         self.window.add(loss, cfg.batch_size, grad_norm)
         done = step + 1
@@ -758,13 +778,14 @@ def train_step(self, step: int) -&gt; tuple[torch.Tensor, torch.Tensor]:
     <span class="c"># unpinned batch hung the next .cpu() (a checkpoint save) for good.</span>
     to_device = lambda x: x.to(dev, non_blocking=dev == "cuda")  <span class="c"># noqa: E731</span>
     frames = to_device(batch["frames"])
-    actions = to_device(batch["actions"]) if cfg.model.actions else None
+    actions = to_device(batch["actions"]) if self.keys else None  <span class="c"># None: the null key</span>
     for group in self.opt.param_groups:
-        group["lr"] = lr_at(step, cfg) * group.get("lr_mult", 1.0)
+        group["lr"] = lr_at(step, cfg, self.start_lr) * group.get("lr_mult", 1.0)
     self.opt.zero_grad(set_to_none=True)
     with torch.autocast("cuda", dtype=torch.float16, enabled=self.amp):
-        loss = flow_matching_loss(self.step_model, frames, actions, cfg.loss.schedule,
-                                  cfg.loss.action_dropout, cfg.loss.context_prob)
+        lc = self.pcfg.loss  <span class="c"># the phase's, or the run's without a plan</span>
+        loss = flow_matching_loss(self.step_model, frames, actions, lc.schedule,
+                                  lc.action_dropout, lc.context_prob)
     self.scaler.scale(loss).backward()
     self.scaler.unscale_(self.opt)
     grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), cfg.optim.grad_clip)
@@ -860,6 +881,8 @@ for i, blk in enumerate(m.blocks):
     shift1, scale1, gate1, shift2, scale2, gate2 = blk.modulation(cond).chunk(6, dim=-1)
     hh = modulate(blk.norm1(h), shift1, scale1)
     q, k, v = blk.qkv(hh).reshape(1, n, 3, heads, head_dim).permute(2, 0, 3, 1, 4)
+    if blk.qk_norms() is not None:  <span class="c"># QK-norm, before RoPE, as in dit.split_heads</span>
+        q, k = blk.q_norm(q), blk.k_norm(k)
     q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
     keys = torch.cat([past_k[i], k], dim=2)
     values = torch.cat([past_v[i], v], dim=2)
@@ -926,7 +949,7 @@ for i, blk in enumerate(m.blocks):
       <p>A good reading order: <code>games/dino/game.py</code>, then <code>tokenizer.py</code>, then <code>DiT.forward</code>, then <code>flow_matching_loss</code> and <code>Stream</code>. <code>CLAUDE.md</code> in the repo is the detailed manual: every shape, measured number and gotcha.</p>
     </section>
 
-    <footer>Code excerpts are taken from the source at commit <code>39af40d</code>. <a href="../">Home</a> · <a href="../session-notes/">Dino notes</a> · <a href="../explore-notes/">Explorer notes</a> · <a href="https://github.com/ayush29feb/tiny-world-model">GitHub</a></footer>
+    <footer>Code excerpts are taken from the source at commit <code>4e0f3e9</code>. <a href="../">Home</a> · <a href="../session-notes/">Dino notes</a> · <a href="../explore-notes/">Explorer notes</a> · <a href="https://github.com/ayush29feb/tiny-world-model">GitHub</a></footer>
   </main>
 </div>
 

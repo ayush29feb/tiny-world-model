@@ -1,0 +1,3 @@
+# @package _global_
+# Colour pixels as their palette index's 4 bits, +-1 each (the default; the game's
+# own channels stand). Black-and-white games ignore this.

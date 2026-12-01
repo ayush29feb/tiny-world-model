@@ -258,6 +258,10 @@ def game_over_pixels(height: int, width: int) -> list[int]:
 
 
 def export(model: DiT, out_dir: str | Path) -> Path:
+    if model.config.colors != "bits":
+        # The graph's x_sign thresholds at 0 and the pages decode bit planes.
+        raise ValueError(f"the browser export only knows bit planes, not colors="
+                         f"{model.config.colors!r}")
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     model = model.float().eval()
@@ -304,7 +308,7 @@ def game_of(model: DiT) -> str:
     """'dino' for a black-and-white model; for a 16-colour one, 'gunner' with the
     run-and-gun's 12 actions, 'explore' with the explorer's 5."""
     c = model.config
-    if c.channels != 4:
+    if c.channels == 1:
         return "dino"
     from games.gunner.game import NUM_ACTIONS
 

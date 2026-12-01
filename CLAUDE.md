@@ -106,7 +106,7 @@ docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-worl
   gunner/          the jungle run-and-gun model in the browser; weights split in two files
   games/           every game and its benchmarks; images made by make.py
 configs/           Hydra: train.yaml, and groups game/ (dino explore gunner mix), task/
-                   (video world), model/ (dit64x2 ... dit768x12)
+                   (video world), model/ (dit64x2 ... dit768x12), colors/ (bits rgb)
 modal_app.py       submit a training run to a GPU on Modal (the other way to train)
 modal_board.py     watch Modal runs in TensorBoard on this machine, live
 COURSE.md          the tutorial plan: modules, episodes, "break it" ablations, video list
@@ -238,6 +238,21 @@ map in ten, and `theme="classic"`, is the first look.
 +-1 channel (`DiTConfig.channels = 4`), so a 2 x 8 x 8 tubelet is **512 values** and a
 64 x 96 frame is still 8 x 12 = 96 tokens a tubelet-frame. Thresholding each plane at
 0 gives back an exact index, as dino's one plane does.
+
+**Or as RGB (`DiTConfig.colors = "rgb"`, the override `colors=rgb`; not the default).**
+Each pixel is its palette colour's red, green and blue scaled to -1..1
+(`tokenizer.palette_values`), 3 planes, so a token is **384 values** and colours that
+look alike are near each other -- with bits, GRASS (7) and GRASS_DARK (8) differ in
+every plane. Decoding takes each pixel to the nearest palette colour
+(`nearest_colour`, a (..., 16) matmul) and rollouts snap a generated block to the
+exact tokens of what it decodes to (`tokenizer.snap`; `+-1` for bits). Lossless both
+ways (tested). The closest two colours (GRASS_DARK, FOREST) are 0.36 apart, so a pixel
+is decoded right within 0.18 of its colour. The palette is fixed (`games/palette.py`):
+themes choose which index plays which part, never an index's RGB. Values: std
+0.63 / 0.51 / 0.57 per channel over the 16 colours, against 1 for bit planes, so at a
+given t an RGB clip is relatively noisier -- **velocity losses are not comparable
+across the two**; compare rollouts. Checkpoints without the key count as "bits"; the
+browser export refuses RGB (its graph thresholds bit planes).
 
 **A token wider than the model needs data prediction (`DiTConfig.predict = "data"`).**
 The first run (`explore-dit256x12-causal`, velocity, 30k steps) drew salt-and-pepper
@@ -1153,6 +1168,9 @@ python -m tiny_world_model.train -m model=dit256x12,dit512x12 ...   # a sweep, i
 - **`task/`** (video, world): `eval.task`, a `_target_` (`tasks.VideoTask`,
   `tasks.WorldTask`); world also sets causal, context_prob 0.5 and random_keys 0.5.
 - **`model/`**: sizes (dit64x2, dit128x8, dit256x12, dit512x12, dit768x12).
+- **`colors/`** (bits, rgb): how a colour game's pixels become planes. `bits` (default)
+  leaves the game's 4 planes; `rgb` sets `model.channels=3 model.colors=rgb`. It comes
+  after `game` in the defaults, so it wins. Black-and-white dino ignores bits.
 - **`instantiate` builds what comes in kinds** -- the dataset, the fixed-clip stream,
   the task -- so a new game or task is a YAML file, not a branch in the trainer.
 - `compose(overrides)` gives the same TrainConfig in Python (tests, Modal). `TrainConfig()`

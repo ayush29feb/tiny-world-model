@@ -28,7 +28,7 @@ import torch
 import torch.nn.functional as F
 
 from tiny_world_model.dit import REFERENCE_GAP, DiT
-from tiny_world_model.tokenizer import decode, encode, unpatchify
+from tiny_world_model.tokenizer import decode, encode, snap, unpatchify
 
 
 def shift_t(t: torch.Tensor, shift: float) -> torch.Tensor:
@@ -152,7 +152,8 @@ def flow_matching_loss(
     losses under different schedules can't be compared. Use `validation_loss` for that.
     """
     _check_clip_shape(model, frames)
-    x1 = encode(frames, model.config.patching, model.config.channels)
+    x1 = encode(frames, model.config.patching, model.config.channels,
+                model.config.colors)
     x0 = torch.randn_like(x1)
     t = schedule.sample(x1.shape[0], x1.device)
     if actions is not None and action_dropout:
@@ -195,7 +196,8 @@ def validation_loss(
     (DiTConfig.reference) is clean on top of `context`, and never scored.
     """
     _check_clip_shape(model, frames)
-    x1 = encode(frames, model.config.patching, model.config.channels)
+    x1 = encode(frames, model.config.patching, model.config.channels,
+                model.config.colors)
     b = x1.shape[0]
     context += int(model.config.reference)
     prefix = torch.full((b,), context, device=x1.device) if context else None
@@ -282,7 +284,7 @@ def sample(
     if c.reference:
         if reference is None:
             raise ValueError("this model needs a reference: the first frames of its clips")
-        ref = encode(reference.to(device), c.patching, c.channels)
+        ref = encode(reference.to(device), c.patching, c.channels, c.colors)
         hw = ref.shape[1]
         x[:, :hw] = ref
     times = sampling_times(steps, shift, device)
@@ -294,7 +296,7 @@ def sample(
             v = uncond + guidance * (v - uncond)
         x[:, hw:] = x[:, hw:] + (t_next - t) * v[:, hw:]
     if threshold:
-        return decode(x, c.frames, c.height, c.width, c.patching, c.channels)
+        return decode(x, c.frames, c.height, c.width, c.patching, c.channels, c.colors)
     if c.channels != 1:
         raise ValueError("threshold=False is only for black-and-white models")
     return unpatchify(x, c.frames, c.height, c.width, c.patching)
@@ -339,7 +341,7 @@ def rollout(
     b = prompt.shape[0]
     if actions is not None and actions.shape[0] != b:
         raise ValueError(f"got {actions.shape[0]} action sequences for {b} prompts")
-    x = encode(prompt.to(device), c.patching, c.channels)
+    x = encode(prompt.to(device), c.patching, c.channels, c.colors)
     times = sampling_times(steps, shift, device)
     block = torch.arange(gt, device=device)
     for k in range(context, gt):
@@ -354,8 +356,8 @@ def rollout(
                 uncond = model(x, tb, None)
                 v = uncond + guidance * (v - uncond)
             x[:, start:] += (t_next - t) * v[:, start:]
-        x[:, start : start + hw] = torch.where(x[:, start : start + hw] > 0, 1.0, -1.0)
-    return decode(x, c.frames, c.height, c.width, c.patching, c.channels)
+        x[:, start : start + hw] = snap(x[:, start : start + hw], c.colors)
+    return decode(x, c.frames, c.height, c.width, c.patching, c.channels, c.colors)
 
 
 def with_reference(model: DiT, frames: torch.Tensor,
@@ -445,7 +447,7 @@ class Stream:
         # the first tubelet-frame is then made with nothing before it but the picture,
         # as in the training clips that have no clean prefix.
 
-        tokens = encode(prompt_frames.to(self.device), c.patching, c.channels)
+        tokens = encode(prompt_frames.to(self.device), c.patching, c.channels, c.colors)
         per_frame = None
         if c.actions:
             null = torch.full((b, 1), c.actions, device=self.device, dtype=torch.long)
@@ -536,8 +538,8 @@ class Stream:
             )
             x = x + (t_next - t) * v
             yield
-        x = torch.where(x > 0, 1.0, -1.0)
-        frames = decode(x, self.pt, c.height, c.width, c.patching, c.channels)
+        x = snap(x, c.colors)
+        frames = decode(x, self.pt, c.height, c.width, c.patching, c.channels, c.colors)
         yield frames
         self._commit(x, frame_actions)
         return frames

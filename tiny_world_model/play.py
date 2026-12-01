@@ -428,11 +428,11 @@ def game_for(model: DiT, choice: str | None = None, theme: str = "classic") -> G
     from games.controller import NUM_KEYS
 
     c = model.config
-    if c.channels == 4 and c.actions == NUM_KEYS:
+    if c.channels > 1 and c.actions == NUM_KEYS:
         return controller_spec(choice or "explore", theme)
     if choice is not None:
         raise SystemExit("--game is for a model trained on several games")
-    if c.channels == 4:
+    if c.channels > 1:  # 16 colours, as bit planes or RGB
         spec = GUNNER if c.actions == len(GUNNER.keys) else EXPLORE
         if theme != "classic":
             prompts = spec.prompts

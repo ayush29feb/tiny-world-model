@@ -273,6 +273,7 @@ _LEGACY_MODEL_SETTINGS = {
     "buttons": "",
     "reference": False,
     "qk_norm": False,
+    "colors": "bits",
 }
 
 

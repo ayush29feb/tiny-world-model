@@ -81,35 +81,88 @@ def to_bool(x: torch.Tensor) -> torch.Tensor:
     return x > 0
 
 
+COLORS = ("bits", "rgb")
+
+
+def palette_values(device: torch.device | str = "cpu") -> torch.Tensor:
+    """(16, 3): each palette colour's RGB scaled to -1..1, the values `colors="rgb"` uses."""
+    from games.palette import PALETTE
+
+    return torch.from_numpy(PALETTE).to(device=device, dtype=torch.float32) / 127.5 - 1
+
+
+def nearest_colour(values: torch.Tensor) -> torch.Tensor:
+    """(..., 3) RGB values in -1..1 -> (...) the index of the nearest palette colour.
+
+    |v - p|^2 = |v|^2 - 2 v.p + |p|^2, and |v|^2 is the same for every p, so the argmin
+    needs only a (..., 16) matmul, never the (..., 16, 3) differences.
+    """
+    table = palette_values(values.device).to(values.dtype)
+    return ((table * table).sum(-1) - 2 * values @ table.T).argmin(-1)
+
+
 def encode(
-    frames: torch.Tensor, patching: Patching = PATCHING, channels: int = 1
+    frames: torch.Tensor, patching: Patching = PATCHING, channels: int = 1,
+    colors: str = "bits",
 ) -> torch.Tensor:
-    """Clips -> tokens of +-1 values, for any game.
+    """Clips -> tokens of values in -1..1, for any game.
 
     channels=1: (B, T, H, W) bool, as patchify(to_signed(frames)) always did.
-    channels=C > 1: (B, T, H, W) uint8 palette indices below 2**C. Each index becomes C
-    binary planes (bit c of the index), so flow matching still works on +-1 values and
-    thresholding always gives a valid colour. A token holds its tubelet's C planes one
-    after another: (B, N, C * patch_dim). Lossless: decode(encode(x)) == x.
+    channels=C > 1: (B, T, H, W) uint8 palette indices, each pixel as C planes:
+      colors="bits" (C = 4): bit c of the index, +-1, so flow matching works on binary
+        values and thresholding always gives a valid colour. Indices 7 and 8 differ in
+        every plane however alike the colours are.
+      colors="rgb" (C = 3): the palette colour's red, green and blue, scaled to -1..1,
+        so colours that look alike are near each other. Decoded to the nearest colour.
+    A token holds its tubelet's C planes one after another: (B, N, C * patch_dim).
+    Lossless: decode(encode(x)) == x.
     """
     if channels == 1:
         return patchify(to_signed(frames), patching)
     b, t, h, w = frames.shape
-    bits = torch.arange(channels, device=frames.device)
-    planes = (frames.long()[:, None] >> bits[None, :, None, None, None]) & 1  # (B, C, T, H, W)
-    tokens = patchify(to_signed(planes.bool()).reshape(b * channels, t, h, w), patching)
+    if colors == "rgb":
+        if channels != 3:
+            raise ValueError(f"colors='rgb' needs channels=3, got {channels}")
+        planes = palette_values(frames.device)[frames.long()].permute(0, 4, 1, 2, 3)
+    elif colors == "bits":
+        bits = torch.arange(channels, device=frames.device)
+        planes = to_signed(((frames.long()[:, None] >> bits[None, :, None, None, None]) & 1).bool())
+    else:
+        raise ValueError(f"colors must be one of {COLORS}, got {colors!r}")
+    tokens = patchify(planes.reshape(b * channels, t, h, w), patching)
     n, d = tokens.shape[1], tokens.shape[2]
     return tokens.reshape(b, channels, n, d).permute(0, 2, 1, 3).reshape(b, n, channels * d)
 
 
+def _rgb_pixels(tokens: torch.Tensor) -> torch.Tensor:
+    """(B, N, 3 * D) -> (B, N, D, 3): each pixel of each token as its RGB values."""
+    b, n, _ = tokens.shape
+    return tokens.reshape(b, n, 3, -1).transpose(2, 3)
+
+
+def snap(tokens: torch.Tensor, colors: str = "bits") -> torch.Tensor:
+    """Generated tokens -> the exact tokens of the frames they decode to, so a rollout
+    conditions its next step on a valid frame, not a blurry estimate of one: +-1 for
+    binary planes, the nearest palette colour's values for RGB."""
+    if colors != "rgb":
+        return torch.where(tokens > 0, 1.0, -1.0)
+    b, n, _ = tokens.shape
+    table = palette_values(tokens.device).to(tokens.dtype)
+    return table[nearest_colour(_rgb_pixels(tokens))].transpose(2, 3).reshape(b, n, -1)
+
+
 def decode(
     tokens: torch.Tensor, frames: int, height: int, width: int,
-    patching: Patching = PATCHING, channels: int = 1,
+    patching: Patching = PATCHING, channels: int = 1, colors: str = "bits",
 ) -> torch.Tensor:
     """Tokens -> clips: bool for channels=1, uint8 palette indices otherwise. Each value
-    is thresholded at 0, so noisy or generated tokens decode to valid frames."""
+    is thresholded at 0 (each RGB pixel goes to its nearest palette colour), so noisy
+    or generated tokens decode to valid frames."""
     if channels == 1:
         return to_bool(unpatchify(tokens, frames, height, width, patching))
+    if colors == "rgb":
+        indices = nearest_colour(_rgb_pixels(tokens))  # (B, N, D)
+        return unpatchify(indices, frames, height, width, patching).to(torch.uint8)
     b, n, _ = tokens.shape
     planes = tokens.reshape(b, n, channels, -1).permute(0, 2, 1, 3).reshape(b * channels, n, -1)
     bits = to_bool(unpatchify(planes, frames, height, width, patching))
