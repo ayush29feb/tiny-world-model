@@ -1383,3 +1383,44 @@ instance, not the code); ~$10 for the three stages.
   in one column. Next: let it look things up by content (F48's random shifts, or the
   `reference_rope` options), and a plan config to run the whole curriculum as one job
   (`configs/plan/styles_ref.yaml`, built this session). Commit: this one.
+
+### 50. The whole curriculum as one plan, with QK-norm: smoother early, worse at walls (2026-12-01)
+
+`gunner-plan-ref-qk-dit512x12`: `plan=styles_ref` (F49's three stages as one job --
+key-free to 8k, causal continuation to 16k, keys to 31k; the rate drawn as points: 1e-3,
+5e-4 from 8.5k, one cooldown 28k-31k) with `model.qk_norm=true`. H100, ~270 clips/s,
+~2 h, ~$8. Cancelled once at step 21,450 when the laptop slept (the launcher awaited
+the call with `.remote()`; now it `.spawn()`s), resumed from step 20,000.
+
+- **The plan works.** Each phase switched at its step with the right mask, keys,
+  prefix share and monitor; keepsakes `checkpoint_key-free.pt` / `_continuation.pt`;
+  the resume landed in the keys phase at the right rate. One launch reproduced the
+  three-job curriculum: final EMA validation **0.1065** (rollout 0.0989) against
+  0.1038 (0.0955), 3% behind.
+- **QK-norm, key-free phase:** 16-24% lower validation than the three-job run through
+  step 8k (0.269 against 0.321 at its end), one spike (step ~4,250: train 0.08 -> 0.44,
+  grad 1.10) where each earlier run had two. Attention measured at 2k and 4k: largest
+  score 23 -> 28 (without: 106 -> 177), rows over 90% on one key ~0% (without: 16-19% in
+  layer 7). The spike came with every score under 28, so **the spikes are not
+  attention-logit growth**; every run that spiked was at 1e-3, none at 5e-4.
+- **Later phases:** level within 1-4% through continuation and keys, its raw validation
+  wobbling more (bumps to 0.25-0.29 every couple of thousand steps that the three-job
+  run didn't show).
+- **Benchmarks** (of 160; three-job reference in brackets): seen styles **57** (64),
+  held-out **49** (56), jungle **51** (67). Run and jump hold up (jump 14/16 seen, 15/16
+  jungle), but **the wall mechanic broke**: 9/16, 10/16 and 3/16 (16/16 on every set
+  before) -- the model keeps scrolling into a wall (+26 px where the engine stops at 0).
+  Hero drawn right: 74% / 58% / 84%, the same as before.
+- **10-second rollouts with keys** (F48's 12 worlds): hero drawn right 55% seen with
+  run+shoot (43% before), 40% with jumps (42%), 75% with nothing pressed (87%), held
+  out 16-17% (26/16%); last second: 5, 4 and 8 of 12 worlds (4, 4, 9). About the same.
+- **Why walls?** Holding the scene exactly still when the hero is blocked is a copy of
+  the last frame, and the sharp "same spot, a frame back" heads that do that (F46) had
+  not formed under QK-norm by step 4k -- bounded scores make one-hot attention slow to
+  learn. But the plan also dropped the intermediate cooldowns and the keys' 10x rate,
+  so this run can't say which change broke walls. To separate them: the same plan
+  without QK-norm.
+- **Lesson:** QK-norm steadies the high-rate stage without fixing its spikes, and may
+  cost the sharp copy attention that exact stillness needs; the cheaper cure for the
+  spikes is a lower peak in the key-free phase (5e-4). The plan config earns its keep
+  either way: a curriculum is now one command, resumable. Commit: this one.
