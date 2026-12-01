@@ -369,3 +369,39 @@ def test_a_reference_clip_starts_with_another_moment_of_its_game_twice():
     before = (game.x, game.tick, game.render().copy())
     reference_frame(game, np.random.default_rng(0), 300)
     assert (game.x, game.tick) == before[:2] and np.array_equal(game.render(), before[2])
+
+
+def test_a_sprite_sheet_reference_changes_only_the_reference():
+    """reference="sheet" puts the world's sprite sheet in front of the very clips a
+    reference frame would have, so runs with either see the same clips and validate
+    on the same set."""
+    from itertools import islice
+
+    for look in ("styles", "random"):
+        frames = list(islice(clip_stream(seed=4, look=look, reference=True), 6))
+        sheets = list(islice(clip_stream(seed=4, look=look, reference="sheet"), 6))
+        for f, s in zip(frames, sheets, strict=True):
+            assert np.array_equal(f.frames[2:], s.frames[2:])
+            assert np.array_equal(f.actions, s.actions) and f.map_seed == s.map_seed
+            assert np.array_equal(s.frames[0], s.frames[1])
+            assert not np.array_equal(f.frames[0], s.frames[0])
+
+
+def test_the_sprite_sheet_shows_every_sprite_in_fixed_cells():
+    from games.gunner.sheet import CAST_ROWS, sprite_sheet
+    from games.palette import TRANSPARENT
+
+    for theme in ("styles", "random", "classic"):
+        for seed in range(8):
+            game = GunnerGame(seed=seed, theme=theme)
+            before = game.render().copy()
+            sheet = sprite_sheet(game)
+            assert sheet.shape == (64, 96) and sheet.dtype == np.uint8 and sheet.max() < 16
+            assert np.array_equal(game.render(), before)  # the game is untouched
+            assert np.array_equal(sheet, sprite_sheet(GunnerGame(seed=seed, theme=theme)))
+            # The hero standing, facing right, in the first cell, on its bottom row.
+            hero = game._art.hero[("stand", 1)]
+            h, w = hero.shape
+            cell = sheet[CAST_ROWS - h : CAST_ROWS, (8 - w) // 2 : (8 - w) // 2 + w]
+            on = hero != TRANSPARENT
+            assert np.array_equal(cell[on], hero[on])

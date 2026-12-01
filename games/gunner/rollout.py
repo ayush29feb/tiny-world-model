@@ -35,6 +35,12 @@ from its start by the bot for a random 0 to `max_skip` frames (`reference_frame`
 and their actions the null action (12). It shows the world the clip is in, not the
 clip; the model is told it is the reference only by where it sits (its RoPE
 position). The clip keeps its length: two fewer frames are played.
+
+**A sprite sheet** (`reference="sheet"`): the same, but the two frames are the
+world's sprite sheet (games/gunner/sheet.py) -- every sprite of the world in a fixed
+layout -- instead of a moment of play. The stream draws exactly the random numbers a
+reference frame would (`skip_reference`), so the clips themselves, and a validation
+set made from them, are the same clips either way: only the reference differs.
 """
 
 from __future__ import annotations
@@ -46,6 +52,7 @@ import numpy as np
 
 from games.gunner.bots import Gunner
 from games.gunner.game import ACTION_NAMES, GunnerGame
+from games.gunner.sheet import sprite_sheet
 
 NULL = len(ACTION_NAMES)  # the null action: a model's "no key", for the reference
 
@@ -109,6 +116,17 @@ def reference_frame(game: GunnerGame, rng: np.random.Generator, max_skip: int) -
     return g.render()
 
 
+def skip_reference(game: GunnerGame, rng: np.random.Generator, max_skip: int) -> None:
+    """Draw from `rng` exactly what `reference_frame(game, rng, max_skip)` draws,
+    without playing: what a stream with a sprite sheet does so its clips stay the
+    ones a stream with a reference frame makes."""
+    if rng.random() < 0.5:  # random_hud
+        rng.integers(0, 61)
+        rng.integers(1, game.config.lives + 1)
+    rng.integers(2**31)  # the bot's seed
+    rng.integers(max_skip + 1)  # how far it plays
+
+
 @dataclass(frozen=True)
 class Clip:
     frames: np.ndarray  # (clip_len + 1, 64, 96) uint8 palette indices
@@ -155,12 +173,15 @@ def clip_stream(
     mean_hold: float = 6.0,
     look: str = "random",
     key_frames: int = 2,
-    reference: bool = False,
+    reference: bool | str = False,
 ) -> Iterator[Clip]:
     """Clips forever, deterministic from `seed`. See the module docstring. `look`
     "classic" keeps every level in the hand-made look and physics (one cast, one
     gravity), "random" draws each level's own (classic 1 in 10). `reference` makes
-    the first two frames another moment of the same game (`reference_frame`)."""
+    the first two frames another moment of the same game (True or "frame":
+    `reference_frame`) or the world's sprite sheet ("sheet": `sheet.sprite_sheet`)."""
+    if reference not in (False, True, "frame", "sheet"):
+        raise ValueError(f"reference must be False, True, 'frame' or 'sheet', got {reference!r}")
     rng = np.random.default_rng(seed)
     while True:
         game = GunnerGame(seed=int(rng.integers(2**31)), theme=look)
@@ -174,7 +195,11 @@ def clip_stream(
         if not reference:
             yield record(game, player, rng, clip_len, random_keys, mean_hold, key_frames)
             continue
-        ref = reference_frame(game, rng, max_skip)
+        if reference == "sheet":
+            skip_reference(game, rng, max_skip)
+            ref = sprite_sheet(game)
+        else:
+            ref = reference_frame(game, rng, max_skip)
         clip = record(game, player, rng, clip_len - 2, random_keys, mean_hold, key_frames)
         yield replace(clip, frames=np.concatenate([np.stack([ref, ref]), clip.frames]),
                       actions=np.concatenate([[NULL, NULL], clip.actions]).astype(np.int64))

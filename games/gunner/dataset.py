@@ -23,14 +23,16 @@ from games.gunner.rollout import clip_stream
 class GunnerClips(IterableDataset):
     def __init__(self, seed: int = 0, clip_len: int = 32, max_skip: int = 900,
                  random_keys: float = 0.5, look: str = "random",
-                 reference: bool = False) -> None:
+                 reference: bool | str = False) -> None:
         super().__init__()
         self.seed = seed
         self.clip_len = clip_len
         self.max_skip = max_skip
         self.random_keys = random_keys
         self.look = look
-        self.reference = reference  # first two frames: another moment of the same game
+        # First two frames: another moment of the same game (True / "frame") or the
+        # world's sprite sheet ("sheet"); see rollout.clip_stream.
+        self.reference = reference
 
     def __iter__(self):
         # Each worker its own stream, or every worker would play the same levels.
