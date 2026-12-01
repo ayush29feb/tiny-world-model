@@ -305,6 +305,7 @@ TAGS = {
     "grad_skipped": "optim/fp16_skipped_steps",
     "clips_per_sec": "speed/clips_per_sec", "tflops": "speed/tflops",
     "gpu_util": "speed/gpu_busy_pct", "gpu_mem_gb": "speed/gpu_mem_gb",
+    "data_wait_pct": "speed/data_wait_pct",
 }
 
 # The "Custom Scalars" tab: curves that belong on one chart.

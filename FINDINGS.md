@@ -1659,3 +1659,47 @@ the volume) plus saved `train.log`s, the sweep's `sweep-4k-losses.json` and
   game inherits it (the base class, the shared controller, the one recorder), then
   check each game against it -- the mix had been quietly recording the old data for
   two days. Commit: this one.
+
+### 55. Profiling the 31k plan run from its logs, and a profiler in the training loop (2026-12-01)
+
+`gunner-plan-ref-qk-dit512x12` (F50) read back from its `history.json`: every 50 steps
+a wall-clock time and a training-only clips/s (the trainer stops its stopwatch for
+validation, samples and saves), so their difference is the overhead.
+
+- **Billed ~2.2 h (~$10 at list price; F50 said ~$8).** Steady training ~2.0 h (90%);
+  1,450 steps redone after the laptop-sleep cancellation, 5.7 min (4%); validation every
+  500 steps (~2 s each) and checkpoints/GIFs every 2,000 (~3.6 s), 3.9 min (3%); the
+  start, two phase switches and the resume ~48 s each (recompiling, rebuilding the
+  loader), ~3.5 min (3%). The 77 minutes between cancellation and resume had no
+  container and cost nothing. **The bill is the steady speed.**
+- **Steady speed 273 clips/s = 156 TFLOPS = 16% of the H100's dense peak**, flat across
+  the phases (271 / 273 / 275), p10-p90 256-299. The same 31k steps at the jungle run's
+  26% would take 1.2 h.
+- **"GPU busy" is useless as a signal.** It is sampled right after the log line waits
+  for the GPU, so it read 0% in 34 of 610 windows and under 90% in 101 -- and those
+  windows ran at 268 clips/s against 274. It looks like data stalls and isn't.
+- **Not data-bound, though that was the first guess** (and what the compute-budget page
+  said at first). Per laptop core: styles 89 clips/s, styles + reference frame 54, +
+  sprite sheet 79, jungle 90; with 11 workers every stream can make ~590-980, far above
+  any run. The decisive pair: the sprite-sheet run (34 frames, cheap data) did 309,
+  the reference run (34 frames, expensive data) 322. For the sheet run to be data-bound
+  Modal's cores would need to be 2.8x slower than the laptop's, and then the styles runs
+  couldn't have reached 494.
+- **What the logs can't say.** The reference runs are 25-35% slower than plain ones of the
+  same width for 6% more FLOPs; on the laptop (MPS, eager) the reference costs 10%, in
+  line with its tokens, so whatever it is happens compiled on the H100 -- the attention
+  kernel at 1,632 tokens, recompiles, QK-norm (322 without it, 273 with, not isolated),
+  or the host. Runs of one shape also vary a lot (styles 395-494, reference 221-336, all
+  11 workers and compiled). That needs a kernel trace of the real step.
+- **So the profiler now lives in the training loop** (`TrainConfig.profile`, off by
+  default): `profile.at=300` runs `torch.profiler` over the real loop's next 5 steps
+  (loader, compiled model, optimizer, EMA) and writes a gzipped Chrome trace for Perfetto
+  and an ops table into the run folder's `profile/`, steps named `train step N`. Every
+  log line now carries `data_wait_pct`, the share of time spent in `next(batches)` -- the
+  direct answer to "data-bound?". `modal_bench.py --trace`, a separate uncompiled copy of
+  the step on 1-bit frames with no keys, is removed: an ad-hoc copy of the loop measures
+  the copy.
+- **Lessons:** the billed time is the steady speed, not evaluation; a utilisation gauge
+  sampled at a sync point measures the sync; one natural experiment in old logs (sheet
+  vs frame reference) beat a plausible story; profile the loop you run, not a copy.
+  Commit: this one.

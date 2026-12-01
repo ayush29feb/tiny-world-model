@@ -1380,7 +1380,24 @@ every step); the EMA is one `torch._foreach_lerp_` instead of a launch per tenso
 **Don't add a per-step `.item()`, `print(loss)` or other GPU→CPU read** to the loop.
 `TrainConfig(compile=True)` runs the model through `torch.compile` (checkpoints still
 save the uncompiled weights). Each log reports GPU busy % (nvidia-smi) and peak memory,
-plotted on the speed panel.
+plotted on the speed panel. **GPU busy is not a utilisation reading:** it is sampled just
+after the log line waits for the GPU, and read 0% in ~1 window in 6 of the plan run
+whatever the speed (F55). Use TFLOPS against the card's peak (MFU) and `data wait`.
+
+**`data wait` (every log line, `data_wait_pct`):** the share of the window's training
+time the loop sat in `next(batches)`. The GPU works through what is queued meanwhile,
+so it is an upper bound on GPU idle: near 0, data is not the limit.
+
+**Profiling the real loop (`TrainConfig.profile`, off by default):** `profile.at=300`
+runs `torch.profiler` (CPU, and CUDA on a GPU) over `profile.steps` (5) steps from 300,
+after `profile.warmup` (2) steps thrown away, and writes `profile/trace_step300.json.gz`
+(the timeline: open in ui.perfetto.dev) and `profile/kernels_step300.txt` (ops by device
+time, also printed to the log) into the run folder. Each recorded step is named
+`train step N` in the timeline. Everything the loop does is in it: the loader, the
+compiled model, the optimizer, the EMA, and any validation that falls in the window.
+A run that ends inside the window writes nothing. On Modal: `--overrides "... profile.at=300
+stop_at=310"` with a fresh `--run` (a few minutes). `modal_bench.py --trace`, a separate
+uncompiled copy of the step, is gone.
 
 ### Measured speeds
 
@@ -1403,7 +1420,7 @@ of these consume. The Mac is only good for checking that things run.
 
 ### What actually limits the step (measured, A100, 512 x 12, uncompiled)
 
-A kernel trace (`modal run modal_bench.py --trace`) puts **~63% of CUDA time in
+A kernel trace (then `modal_bench.py --trace`; now `profile.at=` on a real run) puts **~63% of CUDA time in
 elementwise work and copies** -- `aten::mul` 16%, `aten::copy_` 13% over 10,540 calls,
 plus three elementwise kernels at 8.6/8.5/7.6% -- against 23% in the matmuls and 21%
 in attention. The model is memory-bound, not FLOPs-bound, which is why:

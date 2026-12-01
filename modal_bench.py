@@ -11,6 +11,10 @@ benchmark runs don't clutter the training app's history.
 The number to watch is TFLOPS, not clips/s and not nvidia-smi's "GPU busy". Busy only
 means a kernel was resident; TFLOPS against the card's peak (T4 65, L4 121, A10 125,
 L40S 362, A100 312, H100 495, all fp16 dense) says whether it was doing arithmetic.
+
+To see inside a step, profile the real training loop instead: `profile.at=<step>` in
+the overrides (TrainConfig.profile) writes a timeline and an ops table into the run
+folder, here or in a modal_app.py run.
 """
 
 from __future__ import annotations
@@ -157,50 +161,6 @@ def time_variants(variants: list[dict], steps: int, validate: bool = False) -> l
     return results
 
 
-@bench_app.function(gpu="T4", cpu=4.0, timeout=HOUR)
-def profile_step(overrides: dict, steps: int) -> str:
-    """Run the training step under torch.profiler and return the top CUDA kernels.
-
-    Random frames stand in for the dataset: this is about where GPU time goes inside
-    the step, and the loader (2,700 clips/s against the GPU's ~115) is not in it.
-    """
-    import torch
-    from torch.profiler import ProfilerActivity, profile
-
-    from tiny_world_model.config import TrainConfig
-    from tiny_world_model.dit import DiT
-    from tiny_world_model.flow import flow_matching_loss
-
-    cfg = TrainConfig.from_dict(overrides)
-    card = torch.cuda.get_device_name(0)
-    model = DiT(cfg.model).cuda()
-    opt = torch.optim.AdamW(model.parameters(), lr=1e-4, fused=True)
-    scaler = torch.amp.GradScaler("cuda")
-    shape = (cfg.batch_size, cfg.model.frames, cfg.model.height, cfg.model.width)
-    frames = torch.rand(shape, device="cuda") > 0.5
-
-    def one_step() -> None:
-        opt.zero_grad(set_to_none=True)
-        with torch.autocast("cuda", dtype=torch.float16):
-            loss = flow_matching_loss(model, frames, schedule=cfg.loss.schedule)
-        scaler.scale(loss).backward()
-        scaler.step(opt)
-        scaler.update()
-
-    for _ in range(5):  # warm up: allocator, cuDNN/cuBLAS autotuning, the first graph
-        one_step()
-    torch.cuda.synchronize()
-
-    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
-        for _ in range(steps):
-            one_step()
-        torch.cuda.synchronize()
-
-    table = prof.key_averages().table(sort_by="self_cuda_time_total", row_limit=25)
-    flops = cfg.model.flops_per_clip() * cfg.batch_size
-    return f"{card}, batch {cfg.batch_size}, {flops / 1e12:.2f} TFLOP per step\n\n{table}"
-
-
 @bench_app.local_entrypoint()
 def main(
     gpu: str = "T4",
@@ -218,8 +178,6 @@ def main(
     steps: int = 150,
     num_workers: int = 4,  # the loader must outrun the GPU, or this times the loader
     cpu: float = 8.0,
-    # Named --trace, not --profile: `modal run` has its own --profile flag.
-    trace: bool = False,  # instead of timing, profile the kernels of the first batch
     # Hydra overrides of configs/train.yaml every variant starts from, e.g.
     # "game=gunner task=world" (the variants then set the model, batch, lr, compile).
     overrides: str = "",
@@ -228,21 +186,6 @@ def main(
     from tiny_world_model.config import merge
 
     base = compose("bench", overrides)
-    first = int(batch_sizes.split(",")[0])
-    if trace:
-        print(f"profiling batch {first} on {gpu}")
-        print(
-            profile_step.with_options(gpu=gpu, cpu=cpu).remote(
-                merge(base, {
-                    "batch_size": first,
-                    "compile": compile,
-                    "model": model_overrides(models.split(",")[0], attention),
-                }),
-                min(steps, 20),
-            )
-        )
-        return
-
     variants = [merge(base, v) for v in build_variants(
         models, attention, batch_sizes, compile, num_workers, lrs, compare_compile)]
 

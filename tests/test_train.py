@@ -863,3 +863,36 @@ def test_a_plan_resumed_mid_way_picks_up_in_the_right_phase(tmp_path):
     PhaseSpy(plan_config(checkpoint_dir=str(tmp_path), checkpoint_every=6)).run()
     assert PhaseSpy.seen[0][:2] == (6, "cont")
     assert [s for s, *_ in PhaseSpy.seen] == list(range(6, 12))
+
+
+def test_every_log_line_says_how_long_the_loop_waited_for_data():
+    rec = Recorder()
+    train(tiny_config(), monitor=rec)
+    waits = [m["data_wait_pct"] for _, m in rec.logs]
+    assert waits and all(0 <= w <= 100 for w in waits)
+
+
+def test_profiling_records_the_real_loop_when_asked_and_only_then(tmp_path, capsys):
+    import gzip
+    import json
+
+    train(tiny_config(checkpoint_dir=str(tmp_path), checkpoint_every=100, steps=8,
+                      profile={"at": 4, "steps": 2, "warmup": 1}), monitor=Recorder())
+    out = tmp_path / "profile"
+    assert sorted(p.name for p in out.iterdir()) == ["kernels_step4.txt", "trace_step4.json.gz"]
+    events = json.loads(gzip.decompress((out / "trace_step4.json.gz").read_bytes()))["traceEvents"]
+    names = {e.get("name", "") for e in events}
+    assert {"train step 4", "train step 5"} <= names
+    assert "train step 3" not in names  # the warm-up step is not kept
+    assert "aten::" in (out / "kernels_step4.txt").read_text()
+    assert "profiling steps 4-5" in capsys.readouterr().out
+
+    plain = tmp_path / "plain"
+    train(tiny_config(checkpoint_dir=str(plain), checkpoint_every=100), monitor=Recorder())
+    assert not (plain / "profile").exists()  # off by default
+
+
+def test_a_profile_window_the_run_never_reaches_writes_nothing(tmp_path):
+    train(tiny_config(checkpoint_dir=str(tmp_path), checkpoint_every=100, steps=6,
+                      profile={"at": 5, "steps": 4}), monitor=Recorder())
+    assert not (tmp_path / "profile").exists()

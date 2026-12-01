@@ -59,6 +59,8 @@ class PrintMonitor:
 
     def on_log(self, step: int, metrics: dict) -> None:
         gpu = ""
+        if "data_wait_pct" in metrics:
+            gpu += f"  data wait {metrics['data_wait_pct']:.0f}%"
         if "gpu_util" in metrics:
             gpu += f"  GPU busy {metrics['gpu_util']:.0f}%"
         if "gpu_mem_gb" in metrics:
@@ -427,6 +429,7 @@ class _Window:
         self.grad_finite = torch.zeros((), device=self.device)
         self.steps = self.clips = self.grads = 0
         self.start, self.paused = time.perf_counter(), 0.0
+        self.data_wait = 0.0  # seconds the loop spent in next(batches)
 
     def add(self, loss: torch.Tensor, clips: int, grad_norm: torch.Tensor | None = None) -> None:
         self.loss += loss.detach()
@@ -449,7 +452,12 @@ class _Window:
     def read(self) -> dict:
         elapsed = time.perf_counter() - self.start - self.paused
         out = {"loss": self.loss.item() / max(self.steps, 1),  # waits for queued GPU work
-               "clips_per_sec": self.clips / max(elapsed, 1e-9)}
+               "clips_per_sec": self.clips / max(elapsed, 1e-9),
+               # The share of training time the loop sat waiting for the next batch.
+               # The GPU keeps working through what is queued meanwhile, so this is an
+               # upper bound on its idle time: near 0, data is not the limit; large,
+               # the workers can't keep up (more cores, or cheaper clips).
+               "data_wait_pct": 100 * self.data_wait / max(elapsed, 1e-9)}
         finite = int(self.grad_finite.item())
         if finite:
             out |= {"grad_norm": self.grad.item() / finite, "grad_norm_max": self.grad_max.item()}
@@ -718,11 +726,22 @@ class Trainer:
             self.enter_phase(self.start)
         print(f"task {self.task.name}: samples {self.task.describe()}", flush=True)
         self.model.train()
+        prof = None
         for step in range(self.start, cfg.end):
             if cfg.phases:
                 self.enter_phase(step)
-            loss, grad_norm = self.train_step(step)
+            prof = prof or self.start_profiler(step)
+            # torch numbers its ProfilerStep#k from the profiler's start; this names
+            # each step in the timeline by the training step it is.
+            with (torch.profiler.record_function(f"train step {step}") if prof is not None
+                  else contextlib.nullcontext()):
+                loss, grad_norm = self.train_step(step)
             self.window.add(loss, cfg.batch_size, grad_norm)
+            if prof is not None:
+                prof.step()
+                if step + 1 == cfg.profile.at + cfg.profile.steps:
+                    prof.stop()  # the trace is written as its last step ends
+                    prof = None
             done = step + 1
             val = self.validate() if self._due(cfg.eval.val_every, done) else {}
             if self._due(cfg.eval.log_every, done) or val:
@@ -730,14 +749,59 @@ class Trainer:
             if self._due(cfg.eval.sample_every, done):
                 self.sample(done)
             self.save(done)
+        if prof is not None:  # the run ended inside the window: write nothing partial
+            prof.on_trace_ready = None
+            prof.stop()
         self._to_board(lambda b: b.close())
         return self.ema
+
+    # --- profiling (TrainConfig.profile) --------------------------------------------
+
+    def start_profiler(self, step: int):
+        """A torch.profiler started now if `profile.at` is due: it runs from up to
+        `profile.warmup` steps before `at` and records `profile.steps` from `at`."""
+        p = self.cfg.profile
+        if p.at is None or step != max(self.start, p.at - p.warmup) or step > p.at:
+            return None
+        from torch.profiler import ProfilerActivity, profile, schedule
+
+        activities = [ProfilerActivity.CPU]
+        if self.device == "cuda":
+            activities.append(ProfilerActivity.CUDA)
+        print(f"profiling steps {p.at}-{p.at + p.steps - 1} (warm-up from {step})", flush=True)
+        prof = profile(activities=activities,
+                       schedule=schedule(wait=0, warmup=p.at - step, active=p.steps, repeat=1),
+                       on_trace_ready=self.write_profile, record_shapes=p.record_shapes,
+                       with_stack=p.with_stack)
+        prof.start()
+        return prof
+
+    def write_profile(self, prof) -> None:
+        """The timeline (gzipped Chrome trace) and the ops table, into profile/."""
+        import gzip
+        import shutil
+
+        p = self.cfg.profile
+        out = (Path(self.cfg.checkpoint.dir) if self.cfg.checkpoint.dir else Path(".")) / "profile"
+        out.mkdir(parents=True, exist_ok=True)
+        trace = out / f"trace_step{p.at}.json"
+        prof.export_chrome_trace(str(trace))
+        with trace.open("rb") as src, gzip.open(f"{trace}.gz", "wb") as dst:
+            shutil.copyfileobj(src, dst)
+        trace.unlink()
+        by = "self_device_time_total" if self.device == "cuda" else "self_cpu_time_total"
+        table = prof.key_averages().table(sort_by=by, row_limit=30)
+        (out / f"kernels_step{p.at}.txt").write_text(table)
+        print(f"profile -> {trace}.gz and {out / f'kernels_step{p.at}.txt'}\n{table}",
+              flush=True)
 
     def train_step(self, step: int) -> tuple[torch.Tensor, torch.Tensor]:
         """One optimizer step; returns the loss and the gradient norm before clipping,
         both still on the device."""
         cfg, dev = self.cfg, self.device
+        waited = time.perf_counter()
         batch = next(self.batches)
+        self.window.data_wait += time.perf_counter() - waited
         # Async copies only from pinned memory on CUDA. On MPS a non_blocking copy of an
         # unpinned batch hung the next .cpu() (a checkpoint save) for good.
         to_device = lambda x: x.to(dev, non_blocking=dev == "cuda")  # noqa: E731

@@ -167,6 +167,28 @@ class Phase:
 
 
 @dataclass
+class ProfileConfig:
+    """torch.profiler over a few steps of the real loop, for when a run is slow.
+
+    Off unless `at` is set: `profile.at=300` records steps 300 .. 300 + `steps` - 1
+    after `warmup` steps that run under the profiler without being kept (it settles,
+    and torch.compile has long finished by step ~100). Everything those steps do is in
+    it -- the data loader, the compiled model, the optimizer, the EMA -- on the CPU and,
+    on CUDA, the GPU. It writes into the run folder's profile/ (or ./profile without a
+    checkpoint.dir): trace_step<N>.json, the timeline (open it in ui.perfetto.dev or
+    chrome://tracing), and kernels_step<N>.txt, the ops by device time, which the log
+    also prints. A traced step is slower than a plain one, so the window's clips/s is
+    not a speed reading.
+    """
+
+    at: int | None = None  # the first step recorded; None: no profiling
+    steps: int = 5  # steps recorded
+    warmup: int = 2  # steps before `at` run under the profiler and thrown away
+    record_shapes: bool = False  # each op's input shapes (bigger trace, slower)
+    with_stack: bool = False  # Python stack per op (much bigger trace)
+
+
+@dataclass
 class TrainConfig:
     model: DiTConfig = field(default_factory=DiTConfig)
     data: DataConfig = field(default_factory=DataConfig)
@@ -174,6 +196,7 @@ class TrainConfig:
     optim: OptimConfig = field(default_factory=OptimConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
     checkpoint: CheckpointConfig = field(default_factory=CheckpointConfig)
+    profile: ProfileConfig = field(default_factory=ProfileConfig)
     steps: int = 20_000  # the length of the learning-rate schedule
     # End this call at this step without changing the schedule; a later call carries on.
     stop_at: int | None = None
@@ -201,7 +224,7 @@ class TrainConfig:
 
 
 SECTIONS = {"data": DataConfig, "loss": LossConfig, "optim": OptimConfig,
-            "eval": EvalConfig, "checkpoint": CheckpointConfig}
+            "eval": EvalConfig, "checkpoint": CheckpointConfig, "profile": ProfileConfig}
 
 # Where each setting of the old flat TrainConfig lives now: old name -> (section, name).
 FLAT = {
