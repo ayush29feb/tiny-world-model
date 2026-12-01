@@ -363,7 +363,11 @@ fix for a loss that doesn't weigh the thing.
 parameters).
 
 **E6.4 Learning rate vs size.** One rate for all is a confound: the 768 spiked at 1e-3.
-A proper curve sweeps the rate per size `[open]`.
+Even 512 x 12 is on a knife edge there: the jungle run spiked twice and recovered, the
+dungeon run (same network) went NaN at step 5,550, and rewound to step 2,000 at 5e-4 it
+never spiked again `[measured, F58, F60]`. A lower peak also shrinks what the cooldown
+buys (22% under the flat-rate fit against 38%, F60). A proper curve sweeps the rate per
+size `[open]`.
 
 **E6.5 Compute-optimal: params vs steps vs data.** `[open]` -- needs runs to
 convergence at several sizes.
@@ -488,7 +492,7 @@ that shows the effect (4k steps, 512 x 12 or smaller, ~$1 each on an A100).
 | B13 | deep and narrow vs wide and shallow | ? | open |
 | B14 | 4 vs 50 sampling steps | small uncertain events vanish | partial (F36) |
 | B15 | noise shift 3 vs 1 for rollout | fine detail late | open |
-| B16 | lr too high for the width | spikes, EMA wrecked | measured (F36, CLAUDE.md) |
+| B16 | lr too high for the width | spikes, EMA wrecked, NaN | measured (F36, F60, CLAUDE.md) |
 | B17 | no cooldown | 2x higher final loss | measured (F7) |
 | B18 | the same shift for every game (3 vs 1 vs 5, dino vs run-and-gun) | small things lost at high shift; layout lost at low | open |
 
