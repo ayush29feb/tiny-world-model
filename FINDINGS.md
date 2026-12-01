@@ -1489,3 +1489,55 @@ clips/s) with `stop_at=5000`, so the rate matched the old run's at every step. ~
   reading 1k-2.5k, by 13-19%, with the readings' ±30% noise at this rate), or carry
   the run to 10k where F45/F47 measured the frame run. Scripts: `sheet_compare.py`,
   `plot_losses.py` (session scratchpad). Commit: a2b4f2b (the sheet) and this one.
+
+### 52. Colour as RGB instead of 4 bit planes: an option, and a first tiny A/B (2026-12-01)
+
+The question: why encode a palette index as its 4 bits at all? Bits make thresholding
+exact for free, but they place colours by their index, not by how they look: GRASS (7)
+and GRASS_DARK (8) differ in every plane, so "almost the right green" is as wrong as
+"water" in token space. The obvious alternative is the colour itself.
+
+- **Built (`colors=rgb`, `DiTConfig.colors`; default stays `"bits"`):** each pixel is its
+  palette colour's R, G, B scaled to -1..1, 3 planes, 384 values a token (512 with
+  bits). Decoding goes to the nearest of the 16 palette colours; rollouts snap each
+  finished block to the exact tokens of its decoded frame (`tokenizer.snap`), as bits
+  snap to +-1. Lossless both ways. The closest palette pair (GRASS_DARK / FOREST) is
+  0.36 apart, so a pixel decodes right within 0.18. The default path is byte-identical
+  to before (checked against the old tokenizer). Commit 7b3a674.
+- **What changes besides the geometry:** the data's scale. RGB values have std
+  0.63 / 0.51 / 0.57 per channel against 1.0 for bit planes, so the same t is
+  relatively noisier for RGB, and the velocity losses are on different scales (bits
+  EMA val 5.83, RGB 1.14 at the end below). **Never compare the losses**; score rollouts.
+- **A/B, local and tiny:** explorer, world task, width 128 x 4 (1.4M parameters),
+  batch 8, 1,500 steps, lr 1e-3 wsd, MPS, same data stream; only `colors` differs.
+  Scored by `explore_eval` (24 classic prompts, 32 frames, 4 steps, against the engine):
+
+  | | bits | rgb |
+  |---|---|---|
+  | view scrolled the right way | **31.0%** | 25.7% |
+  | explorer faces the right way | 0% | 0% |
+  | view pixels the prompt showed | 70.2% | **74.8%** |
+  | view pixels scrolled in since | 66.6% | **70.7%** |
+  | minimap pixels | **77.5%** | 74.2% |
+
+  Both are far too small and short to play (no sprite survives 32 frames), so this is
+  a smoke test of the option, not a verdict. **What the frames show is the
+  interesting part:** at the end of a rollout the bits model keeps hard-edged things
+  (trees, rocks, shorelines) plus scattered wrong-colour speckles; the RGB model
+  fades to flat grass with darker smudges, and where it is unsure it blends: water
+  into grey into sand, colours that sit *between* the real ones in RGB and land on a
+  third palette colour. The higher view-pixel score is mostly that grass is the
+  commonest ground, so the mean is a good bet; pixel accuracy rewards blur.
+- **Why that is expected:** the model's output is a conditional mean. With bits, the
+  mean of "tree or grass" is a per-plane coin flip that thresholds to *one* of a few
+  colours, sharp but sometimes wrong. With RGB, the mean of a dark green and a light
+  green is a middle green, decoded to whichever palette colour is nearest -- smooth,
+  never speckled, but detail averages away. Data prediction makes this worse early:
+  `x1_hat` *is* that mean. Sampling with more steps should sharpen RGB more than bits.
+- **Lesson:** an encoding is also a choice of what "nearly right" means. RGB makes
+  near colours near, which helps where the uncertainty is between similar colours,
+  and turns uncertainty between different things into mud. Next: the same A/B at a
+  size that plays (`modal_app --overrides "game=explore task=world model=dit256x12
+  colors=rgb"` beside F18's `-causal-x`), judged on the benchmark and on isolated-noise
+  and "off-sprite" pixels, not plain pixel accuracy. Script: `ab.sh` (session
+  scratchpad); frames `artifacts/ab-colors/`. Commit: this one.

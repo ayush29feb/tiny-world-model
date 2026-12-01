@@ -253,6 +253,8 @@ themes choose which index plays which part, never an index's RGB. Values: std
 given t an RGB clip is relatively noisier -- **velocity losses are not comparable
 across the two**; compare rollouts. Checkpoints without the key count as "bits"; the
 browser export refuses RGB (its graph thresholds bit planes).
+First A/B (tiny, 1,500 steps, F52): mixed numbers; RGB rollouts fade to flat, blended
+colour where bits stay sharp but speckled. Not yet run at a size that plays.
 
 **A token wider than the model needs data prediction (`DiTConfig.predict = "data"`).**
 The first run (`explore-dit256x12-causal`, velocity, 30k steps) drew salt-and-pepper

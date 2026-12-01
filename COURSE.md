@@ -112,7 +112,11 @@ the same argument against discrete tokenizers.
 
 **E2.2 Colour as bit planes.** A palette index is 4 bits, 4 +-1 channels;
 thresholding gives back an exact index.
-- Have: F17.
+- Have: F17. Break it / alternative: the colour as RGB (`colors=rgb`, F52): near
+  colours become near, and uncertainty becomes mud instead of speckle -- bits keep
+  trees and shores sharp but speckled, RGB fades to flat grass and blends water into
+  sand. Tiny A/B only (1.4M params, 1,500 steps): mixed, scroll 31 vs 26%, view pixels
+  70 vs 75%. `[partial]` -- needs the full-size run.
 
 **E2.3 A token wider than the model: predict data, not velocity.** `Linear(512 ->
 256)` sees half the noise; predicting velocity means predicting noise it can't see,
