@@ -85,12 +85,16 @@ def record(game, act: Callable[[], int], to_game: Callable[[int], int],
 
 
 def game_clips(name: str, seed: int, clip_len: int = 32, random_keys: float = 0.5,
-               mean_hold: float = 6.0) -> Iterator[Clip]:
-    """One game's clips forever, each a new world entered at a random point."""
+               mean_hold: float = 6.0, look: str = "random") -> Iterator[Clip]:
+    """One game's clips forever, each a new world entered at a random point. `look`:
+    "random" (each world its own) or one of the game's `looks`, e.g. "classic" -- one
+    look for every world, only the layout from the seed."""
     e = REGISTRY[name]
+    if look not in e.looks:
+        raise ValueError(f"{name} has looks {e.looks}, not {look!r}")
     rng = np.random.default_rng(seed)
     while True:
-        game = e.make(int(rng.integers(2**31)), "random")
+        game = e.make(int(rng.integers(2**31)), look)
         bot = e.bot(np.random.default_rng(int(rng.integers(2**31))))
         e.warmup(game, bot, rng)
         if getattr(game, "done", False) and rng.random() > 0.1:
@@ -99,20 +103,20 @@ def game_clips(name: str, seed: int, clip_len: int = 32, random_keys: float = 0.
                      random_keys, mean_hold, name)
 
 
-def _streams(seed: int, clip_len: int, random_keys: float,
-             games: tuple[str, ...]) -> dict[str, Iterator[Clip]]:
+def _streams(seed: int, clip_len: int, random_keys: float, games: tuple[str, ...],
+             look: str = "random") -> dict[str, Iterator[Clip]]:
     seeds = np.random.SeedSequence(seed).generate_state(len(games))
-    return {name: game_clips(name, int(s), clip_len, random_keys)
+    return {name: game_clips(name, int(s), clip_len, random_keys, look=look)
             for name, s in zip(games, seeds, strict=True)}
 
 
 def mixed_stream(seed: int, clip_len: int = 32, random_keys: float = 0.5,
                  weights: dict[str, float] | None = None,
-                 games: tuple[str, ...] = DEFAULT) -> Iterator[Clip]:
+                 games: tuple[str, ...] = DEFAULT, look: str = "random") -> Iterator[Clip]:
     """Clips forever, deterministic from `seed`, each from one of `games` picked at
-    random with `weights` (default: equal)."""
+    random with `weights` (default: equal), every game in `look`."""
     rng = np.random.default_rng(seed)
-    streams = _streams(seed, clip_len, random_keys, games)
+    streams = _streams(seed, clip_len, random_keys, games, look)
     p = np.array([(weights or {}).get(name, 1.0) for name in games], float)
     p /= p.sum()
     while True:
@@ -120,9 +124,9 @@ def mixed_stream(seed: int, clip_len: int = 32, random_keys: float = 0.5,
 
 
 def interleaved(seed: int, clip_len: int = 32, random_keys: float = 0.5,
-                games: tuple[str, ...] = DEFAULT) -> Iterator[Clip]:
+                games: tuple[str, ...] = DEFAULT, look: str = "random") -> Iterator[Clip]:
     """The games' clips in turn: a fixed validation set, each game equally represented."""
-    streams = _streams(seed, clip_len, random_keys, games)
+    streams = _streams(seed, clip_len, random_keys, games, look)
     while True:
         for name in games:
             yield next(streams[name])

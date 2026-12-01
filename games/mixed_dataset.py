@@ -19,9 +19,9 @@ from games.mixed import DEFAULT, mixed_stream
 class MixedClips(IterableDataset):
     def __init__(self, seed: int = 0, clip_len: int = 32, random_keys: float = 0.5,
                  weights: dict[str, float] | None = None,
-                 games: tuple[str, ...] = DEFAULT) -> None:
+                 games: tuple[str, ...] = DEFAULT, look: str = "random") -> None:
         super().__init__()
-        self.seed, self.clip_len = seed, clip_len
+        self.seed, self.clip_len, self.look = seed, clip_len, look
         self.random_keys, self.weights, self.games = random_keys, weights, tuple(games)
         from games.mixed import parse
 
@@ -33,7 +33,7 @@ class MixedClips(IterableDataset):
         worker_id = worker.id if worker is not None else 0
         seed = int(np.random.SeedSequence([self.seed, worker_id]).generate_state(1)[0])
         for clip in mixed_stream(seed, self.clip_len, self.random_keys, self.weights,
-                                 self.games):
+                                 self.games, self.look):
             yield {
                 "frames": torch.from_numpy(clip.frames),
                 "actions": torch.from_numpy(clip.actions),

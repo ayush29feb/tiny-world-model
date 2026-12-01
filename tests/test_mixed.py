@@ -104,3 +104,20 @@ def test_mixed_clips_hold_keys_for_whole_tubelets_and_replay_exactly(name):
                 start.release_buttons()
             replay = [start.render()] + [start.step(e.to_game(int(k))) for k in clip.actions]
             assert np.array_equal(np.stack(replay), clip.frames), (name, random_share)
+
+
+def test_one_game_in_one_look():
+    """data.look reaches every world: classic draws one look, only the layout varies."""
+    from games.mixed import game_clips
+    from tiny_world_model.config import compose
+
+    cfg = compose(["game=mix", "data.dataset.games=[dungeon]", "data.look=classic"])
+    assert cfg.data.dataset["look"] == cfg.data.stream["look"] == "classic"
+    assert compose(["game=mix"]).data.dataset["look"] == "random"
+    classic = [c.frames[0] for c in itertools.islice(game_clips("dungeon", 0, look="classic"), 12)]
+    random = [c.frames[0] for c in itertools.islice(game_clips("dungeon", 0), 12)]
+    # The wall in the bottom-left corner is the look: one in classic, many at random.
+    assert len({f[-8:, :8].tobytes() for f in classic}) == 1
+    assert len({f[-8:, :8].tobytes() for f in random}) > 3
+    with pytest.raises(ValueError):
+        next(game_clips("dungeon", 0, look="jungle"))

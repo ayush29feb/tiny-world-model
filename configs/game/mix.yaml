@@ -1,14 +1,20 @@
 # @package _global_
 # Several colour games through one 20-key controller (a d-pad, A, B). Which games:
 # data.dataset.games (any of games.registry.MIX); the fixed clips take them in turn.
+# data.look: random (each world its own, the default) or classic (one look for every
+# world of every game, only the layout from the seed). One game in one look:
+# data.dataset.games=[dungeon] data.look=classic.
 data:
   game: mix
+  look: random
   dataset:
     _target_: games.mixed_dataset.MixedClips
     _partial_: true
     games: [explore, gunner]
+    look: "${data.look}"
   stream:
     _target_: games.mixed.interleaved
     _partial_: true
     games: "${data.dataset.games}"
+    look: "${data.look}"
 model: {height: 64, width: 96, channels: 4, actions: 20, buttons: controller, predict: data}
