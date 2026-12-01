@@ -1,0 +1,33 @@
+# @package _global_
+# The dungeon in its classic look only (one style: stone walls, sand floor, the
+# classic cast; rooms and monsters from the seed), as a world model: run
+# `dungeon-classic-dit512x12`, 2026-12-01. The recipe of the best jungle run-and-gun
+# (F58: 512 x 12, 2x8x8 tubelets, QK-norm, flex, from scratch) at half its rate.
+#
+#   modal run --detach modal_app.py --run dungeon-classic-dit512x12 --gpu H100 --cpu 40 \
+#       --overrides "experiment=dungeon_classic"
+#   python -m tiny_world_model.train experiment=dungeon_classic checkpoint.dir=runs/dc
+#
+# Learning rate: 1e-3 (the jungle's) spiked at steps ~2,250 and ~3,750 and went NaN at
+# 5,550. The run that exists was rewound to its step-2,000 checkpoint and went on at
+# 5e-4, so its first 2,000 steps were at 1e-3; this file gives 5e-4 from the start.
+#
+# data.workers=38 and compile are for an H100 with 40 CPUs (dungeon clips ~110/s a
+# core; the GPU takes ~565/s). On a laptop: data.workers=2 compile=false and a small
+# model (model=dit64x2).
+defaults:
+  - override /game: mix
+  - override /task: world
+  - override /model: dit512x12
+  - _self_
+
+data:
+  look: classic
+  workers: 38
+  dataset: {games: [dungeon]}
+model: {attention_kernel: flex, qk_norm: true}
+optim: {lr: 5.0e-4}
+steps: 17000
+compile: true
+eval: {val_every: 500, sample_every: 2000}
+checkpoint: {every: 2000}

@@ -108,7 +108,8 @@ docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-worl
   gunner/          the jungle run-and-gun model in the browser; weights split in two files
   games/           every game and its benchmarks; images made by make.py
 configs/           Hydra: train.yaml, and groups game/ (dino explore gunner mix), task/
-                   (video world), model/ (dit64x2 ... dit768x12), colors/ (bits rgb)
+                   (video world), model/ (dit64x2 ... dit768x12), colors/ (bits rgb),
+                   plan/ (curricula), experiment/ (whole runs by name)
 modal_app.py       submit a training run to a GPU on Modal (the other way to train)
 modal_board.py     watch Modal runs in TensorBoard on this machine, live
 COURSE.md          the tutorial plan: modules, episodes, "break it" ablations, video list
@@ -1237,6 +1238,12 @@ python -m tiny_world_model.train -m model=dit256x12,dit512x12 ...   # a sweep, i
 - **`colors/`** (bits, rgb): how a colour game's pixels become planes. `bits` (default)
   leaves the game's 4 planes; `rgb` sets `model.channels=3 model.colors=rgb`. It comes
   after `game` in the defaults, so it wins. Black-and-white dino ignores bits.
+- **`experiment/`**: a whole run by name -- game, task, model and every setting it
+  changed -- so it can be rerun as `experiment=NAME` (with Modal: `--overrides
+  "experiment=NAME"`). It overrides the other groups' picks; command-line overrides
+  still win over it. `dungeon_classic`: the dungeon in its classic look, 512 x 12, lr
+  5e-4 (`test_an_experiment_is_the_overrides_it_was_launched_with` pins it to the
+  launch). Save a run here when it is worth rerunning.
 - **`instantiate` builds what comes in kinds** -- the dataset, the fixed-clip stream,
   the task -- so a new game or task is a YAML file, not a branch in the trainer.
 - `compose(overrides)` gives the same TrainConfig in Python (tests, Modal). `TrainConfig()`

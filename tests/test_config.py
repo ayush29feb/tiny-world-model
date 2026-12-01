@@ -99,3 +99,20 @@ def test_groups_set_what_they_are_for():
     assert compose([]) .data.game == "dino" and not compose([]).model.causal
     with pytest.raises(Exception, match="stepz"):
         compose(["stepz=10"])
+
+
+def test_an_experiment_is_the_overrides_it_was_launched_with():
+    """configs/experiment/dungeon_classic.yaml names a whole run: game, task, model and
+    settings, the same TrainConfig its command-line overrides gave."""
+    from dataclasses import asdict
+
+    from tiny_world_model.config import compose
+
+    launched = ["game=mix", "task=world", "model=dit512x12", "data.dataset.games=[dungeon]",
+                "data.look=classic", "model.attention_kernel=flex", "model.qk_norm=true",
+                "compile=true", "data.workers=38", "eval.val_every=500",
+                "eval.sample_every=2000", "checkpoint.every=2000", "steps=17000",
+                "optim.lr=5e-4"]
+    assert asdict(compose(["experiment=dungeon_classic"])) == asdict(compose(launched))
+    # Command-line overrides still win over the experiment.
+    assert compose(["experiment=dungeon_classic", "optim.lr=1e-4"]).optim.lr == 1e-4

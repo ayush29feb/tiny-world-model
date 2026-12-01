@@ -13,6 +13,7 @@ defaults:
   - task: video
   - model: dit128x8
   - plan: null  # or a curriculum in one run: plan=styles_ref (configs/plan)
+  - experiment: null  # or a whole run by name: experiment=dungeon_classic (configs/experiment)
   - _self_
   # No output folders or log files from Hydra: checkpoint.dir is where a run writes.
   - override hydra/job_logging: none
