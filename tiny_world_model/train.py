@@ -287,6 +287,7 @@ def check_same_model(saved: dict, current: DiTConfig, path: Path) -> None:
     names).
     """
     now = asdict(current)
+    now.pop("attention_kernel")  # how attention is computed, not what: any one resumes
     differences = [
         f"{key}: checkpoint has {saved.get(key, _LEGACY_MODEL_SETTINGS.get(key))!r}, "
         f"config has {value!r}"

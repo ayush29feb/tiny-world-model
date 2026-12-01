@@ -85,7 +85,15 @@ causal mask rules flash out (-37% at width 256 on an A100).
 **E1.5 Width raises utilization; batch doesn't.** 128 -> 512 wide took MFU 11% ->
 27%; batch 64 -> 256 moved it 35.8 -> 39.3 TFLOPS. Factorized space/time attention cut
 FLOPs 1.42x but lost on efficiency from width 256 up.
-- Have: CLAUDE.md "What actually limits the step".
+- Have: CLAUDE.md "What actually limits the step"; F57 (H100, GPU-only: every shape at
+  21-36% MFU, so speed follows FLOPs per clip; 768 wide 36%, 1024 wide 34%).
+
+**E1.5b The attention kernel: a mask turns off flash.** Block-causal masks force
+SDPA onto cuDNN's kernel, which scores the masked half too; FlexAttention skips it:
++10-16% at 1,536 tokens, +41% at 3,072, the same numbers (loss 1.5908 both ways after
+150 steps). Plus how to benchmark honestly: synthetic data, warm windows, and dynamo's
+silent fall-back to eager after 8 recompiles.
+- Have: F56, F57 `[measured]`.
 
 **E1.6 Batch size: when is bigger free?** On a saturated GPU a bigger batch is
 slower per step; it only pays below the *critical batch size* (McCandlish et al.
@@ -112,7 +120,9 @@ a long schedule; `modal app stop -y`; app-create rate limits.
 **E2.1 No VAE: tubelets of raw pixels.** 2 x 8 x 8 tubelets, lossless; a lossy
 encoder would blur the one-pixel details the rules depend on. DIAMOND (2024) makes
 the same argument against discrete tokenizers.
-- Have: F2. Break it: a VAE/VQ tokenizer at the same budget `[open]`.
+- Have: F2, F57 (what each tubelet costs: 4x8x8 or 2x8x16 doubles throughput,
+  2x16x16 3.5x, 1x8x8 per-frame 0.43x). Break it: a VAE/VQ tokenizer at the same budget
+  `[open]`; bigger patches at equal dollars on val loss `[open]`.
 
 **E2.2 Colour as bit planes.** A palette index is 4 bits, 4 +-1 channels;
 thresholding gives back an exact index.

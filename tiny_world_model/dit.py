@@ -130,6 +130,17 @@ class DiTConfig:
     # computes exactly as before; a new run turns it on with model.qk_norm=true.
     qk_norm: bool = False
 
+    # How block-causal attention is computed. All three give the same result (tested),
+    # so this is a speed setting, not part of the model: a checkpoint resumes under any.
+    # "sdpa": one SDPA call with a dense (N, N) mask; PyTorch can't use its flash
+    #   kernel with a mask, so on an H100 it runs cuDNN's, over every pair, the masked
+    #   half included (F56: 42% of the GPU's time at 1,632 tokens).
+    # "flex": FlexAttention with the mask as a rule (query block >= key block); it
+    #   skips the tiles the mask removes. Compiled on CUDA, eager (slow) elsewhere.
+    # "chunked": one unmasked SDPA call per tubelet-frame -- its queries against the
+    #   keys up to it -- so every call can take the flash kernel; gt calls a layer.
+    attention_kernel: str = "sdpa"
+
     @property
     def grid(self) -> tuple[int, int, int]:
         return self.patching.grid(self.frames, self.height, self.width)
@@ -337,6 +348,47 @@ def split_heads(
     return qk[0], qk[1], parts[2]
 
 
+ATTENTION_KERNELS = ("sdpa", "flex", "chunked")
+
+
+@dataclass(frozen=True)
+class TimeBlocks:
+    """Block-causal attention computed block by block (attention_kernel "chunked"):
+    tokens come in runs of `size` per tubelet-frame, and run t attends to runs 0..t."""
+
+    size: int
+
+
+_flex = None
+
+
+def flex(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, block_mask) -> torch.Tensor:
+    """FlexAttention, compiled on CUDA (eager flex materialises every score)."""
+    global _flex
+    from torch.nn.attention.flex_attention import flex_attention
+
+    if q.device.type != "cuda":
+        return flex_attention(q, k, v, block_mask=block_mask)
+    if _flex is None:
+        _flex = torch.compile(flex_attention, dynamic=False)
+    return _flex(q, k, v, block_mask=block_mask)
+
+
+def scaled_attention(q, k, v, mask=None, is_causal: bool = False) -> torch.Tensor:
+    """softmax(q k^T / sqrt(d)) v over (B, heads, N, head_dim), with `mask` any of: None,
+    a (N, N) bool (True where a pair may attend), a FlexAttention BlockMask, or
+    TimeBlocks."""
+    if isinstance(mask, TimeBlocks):
+        n = q.shape[2]
+        return torch.cat([
+            F.scaled_dot_product_attention(q[:, :, s : s + mask.size], k[:, :, : s + mask.size],
+                                           v[:, :, : s + mask.size])
+            for s in range(0, n, mask.size)], dim=2)
+    if mask is not None and not isinstance(mask, torch.Tensor):  # a BlockMask
+        return flex(q, k, v, mask)
+    return F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=is_causal)
+
+
 def attend(
     h: torch.Tensor,
     qkv: nn.Linear,
@@ -356,7 +408,7 @@ def attend(
     """
     b, n, d = h.shape
     q, k, v = split_heads(h, qkv, heads, rope, qk_norm)
-    out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=is_causal)
+    out = scaled_attention(q, k, v, mask, is_causal)
     return proj(out.transpose(1, 2).reshape(b, n, d))
 
 
@@ -606,6 +658,10 @@ class DiT(nn.Module):
             for name, (cos, sin) in tables.items():
                 self.register_buffer(f"{name}_cos", cos, persistent=False)
                 self.register_buffer(f"{name}_sin", sin, persistent=False)
+        if c.attention_kernel not in ATTENTION_KERNELS:
+            raise ValueError(f"attention_kernel must be one of {ATTENTION_KERNELS}, "
+                             f"got {c.attention_kernel!r}")
+        self._block_masks: dict = {}  # FlexAttention's, per device, built on first use
         if c.causal and not self.factorized:
             # 2.4 MB of bool at 1,536 tokens. Not persistent: rebuilt from the config,
             # like the RoPE tables, so it never has to match a checkpoint.
@@ -633,6 +689,25 @@ class DiT(nn.Module):
         self.out = nn.Linear(c.dim, c.token_dim)  # dim -> 128 values (512 in colour)
 
         self._init_weights()
+
+    def attention_mask(self):
+        """Block-causal attention in the form `attention_kernel` computes it with: the
+        (N, N) bool buffer, a FlexAttention BlockMask, or TimeBlocks."""
+        kernel = self.config.attention_kernel
+        _, gh, gw = self.config.grid
+        if kernel == "chunked":
+            return TimeBlocks(gh * gw)
+        if kernel == "sdpa":
+            return self.causal_mask
+        device = self.causal_mask.device
+        if device not in self._block_masks:
+            from torch.nn.attention.flex_attention import create_block_mask
+
+            run, n = gh * gw, self.config.num_tokens
+            self._block_masks[device] = create_block_mask(
+                lambda b, h, q, k: q // run >= k // run, B=None, H=None, Q_LEN=n, KV_LEN=n,
+                device=device)
+        return self._block_masks[device]
 
     def _init_weights(self) -> None:
         for m in self.modules():
@@ -739,7 +814,7 @@ class DiT(nn.Module):
             )
         elif self.use_rope:
             rope = (self.rope_cos.to(x.dtype), self.rope_sin.to(x.dtype))
-        mask = self.causal_mask if self.causal and not self.factorized else None
+        mask = self.attention_mask() if self.causal and not self.factorized else None
         c = self.time(t)
         for block in self.blocks:
             x = block(x, c, rope, mask)

@@ -1126,3 +1126,51 @@ def test_a_stream_can_start_from_the_reference_alone():
         assert frames.shape == (1, 2, 48, 128)
     cached = stream.cache[0][0].shape[2] // hw
     assert cached == 3 and stream.ref_position == stream.position - cached - gap
+
+
+@pytest.mark.parametrize("reference", [False, True])
+def test_every_attention_kernel_computes_the_same_block_causal_attention(reference):
+    """sdpa (a dense mask), flex (a block mask) and chunked (one unmasked call per
+    tubelet-frame) are three ways to compute one thing: same outputs, same gradients.
+    A bidirectional control differs, so the comparison is not vacuous."""
+    from tiny_world_model.dit import DiT, DiTConfig
+
+    cfg = DiTConfig(frames=8 if reference else 6, height=16, width=16, dim=32, depth=2,
+                    heads=2, causal=True, actions=3, reference=reference)
+    torch.manual_seed(0)
+    base = DiT(cfg)
+    with torch.no_grad():  # adaLN-Zero starts every output at exactly 0: make it a real net
+        for w in base.parameters():
+            w.normal_(0, 0.2)
+    x = torch.randn(2, cfg.num_tokens, cfg.token_dim)
+    t = torch.rand(2)
+    a = torch.randint(0, 3, (2, cfg.frames - 1))
+
+    def run(model):
+        model.zero_grad()
+        out = model(x, t, a)
+        out.pow(2).mean().backward()
+        return out.detach(), base.blocks[0].qkv.weight.grad.clone() if model is base else \
+            model.blocks[0].qkv.weight.grad.clone()
+
+    want, want_grad = run(base)
+    chunked = DiT(replace(cfg, attention_kernel="chunked"))
+    chunked.load_state_dict(base.state_dict())
+    got, got_grad = run(chunked)
+    torch.testing.assert_close(got, want, atol=1e-5, rtol=1e-4)
+    torch.testing.assert_close(got_grad, want_grad, atol=1e-5, rtol=1e-4)
+    # FlexAttention has no backward on the CPU: its outputs here, its gradients on CUDA.
+    flexed = DiT(replace(cfg, attention_kernel="flex"))
+    flexed.load_state_dict(base.state_dict())
+    with torch.no_grad():
+        torch.testing.assert_close(flexed(x, t, a), want, atol=1e-5, rtol=1e-4)
+    loose = DiT(replace(cfg, causal=False))
+    loose.load_state_dict(base.state_dict())
+    assert not torch.allclose(loose(x, t, a), want, atol=1e-3)
+
+
+def test_an_unknown_attention_kernel_is_refused():
+    from tiny_world_model.dit import DiT, DiTConfig
+
+    with pytest.raises(ValueError, match="attention_kernel"):
+        DiT(DiTConfig(frames=4, dim=32, depth=1, heads=2, attention_kernel="fast"))

@@ -2,6 +2,16 @@
 
     modal run modal_bench.py --gpu T4 --batch-sizes 64,128,192 --compile
     modal run modal_bench.py --gpu A100-40GB --batch-sizes 128,512
+    modal run modal_bench.py --gpu H100 --compile --synthetic --batch-sizes 64 \
+        --overrides "game=gunner task=world model=dit512x12" \
+        --variants "model.attention_kernel=sdpa; model.attention_kernel=flex"
+
+`--synthetic` times the GPU alone: clips of the right shape from a pool made once
+(tiny_world_model.synthetic), so the data workers are never what's measured. Check the
+data-wait column reads ~0. `--variants` takes ";"-separated sets of Hydra overrides,
+each one variant on top of `--overrides`, for comparing anything a config can set
+(window, tubelet, width, attention kernel); it replaces the --models x --batch-sizes
+grid, and each variant takes the first batch size.
 
 Every variant runs in the *same* container, so they are measured on the same card and
 the GPU is rented once. Nothing is checkpointed and validation is off: this times the
@@ -50,6 +60,13 @@ class Collect:
     def on_samples(self, step: int, clips) -> None:
         pass
 
+
+
+def synthetic_clips(model: dict) -> dict:
+    """data.dataset for random clips shaped like `model`'s game (tiny_world_model.synthetic)."""
+    return {"_target_": "tiny_world_model.synthetic.SyntheticClips", "_partial_": True,
+            "height": model["height"], "width": model["width"],
+            "colours": 2 if model["channels"] == 1 else 16, "actions": model["actions"]}
 
 
 def model_overrides(shape: str, attention: str) -> dict:
@@ -114,6 +131,9 @@ def time_variants(variants: list[dict], steps: int, validate: bool = False) -> l
         variant = dict(variant)
         label = variant.pop("label")
         print(f"  {label}", flush=True)
+        # Each variant compiles DiT.forward again. Past the recompile limit (8) dynamo
+        # silently runs eager, and later variants time eager code: start each fresh.
+        torch._dynamo.reset()
         try:
             from tiny_world_model.config import TrainConfig, merge
 
@@ -139,6 +159,7 @@ def time_variants(variants: list[dict], steps: int, validate: bool = False) -> l
                     "card": card,
                     "clips_per_sec": last["clips_per_sec"],
                     "tflops": last["tflops"],
+                    "data_wait_pct": last.get("data_wait_pct"),
                     "gpu_mem_gb": last.get("gpu_mem_gb"),
                     "loss": last["loss"],
                     **(
@@ -151,12 +172,15 @@ def time_variants(variants: list[dict], steps: int, validate: bool = False) -> l
                     ),
                 }
             )
-        except RuntimeError as err:
-            if "out of memory" not in str(err).lower():
-                raise
-            print("    out of memory", flush=True)
-            results.append({"label": label, "card": card, "error": "out of memory"})
+        except Exception as err:  # noqa: BLE001 - one bad variant mustn't lose the rest
+            why = "out of memory" if "out of memory" in str(err).lower() else \
+                f"{type(err).__name__}: {str(err).splitlines()[0][:80]}"
+            print(f"    {why}", flush=True)
+            results.append({"label": label, "card": card, "error": why})
         finally:
+            import gc
+
+            gc.collect()  # a failed variant's tensors, held in reference cycles
             torch.cuda.empty_cache()
     return results
 
@@ -181,13 +205,28 @@ def main(
     # Hydra overrides of configs/train.yaml every variant starts from, e.g.
     # "game=gunner task=world" (the variants then set the model, batch, lr, compile).
     overrides: str = "",
+    # ";"-separated sets of overrides, each a variant on top of --overrides; replaces
+    # the --models x --batch-sizes grid.
+    variants: str = "",
+    synthetic: bool = False,  # time the GPU alone, on random clips of the right shape
 ) -> None:
     """Time the training step across batch sizes on one GPU, and print a table."""
     from tiny_world_model.config import merge
 
-    base = compose("bench", overrides)
-    variants = [merge(base, v) for v in build_variants(
-        models, attention, batch_sizes, compile, num_workers, lrs, compare_compile)]
+    if variants:
+        batch = int(batch_sizes.split(",")[0])
+        runs = [merge(compose("bench", f"{overrides} {v}"),
+                      {"label": v.strip(), "compile": compile, "data": {"workers": num_workers},
+                       # A variant may set its own batch_size (a long one may need less).
+                       **({} if "batch_size=" in v else {"batch_size": batch})})
+                for v in variants.split(";") if v.strip()]
+    else:
+        base = compose("bench", overrides)
+        runs = [merge(base, v) for v in build_variants(
+            models, attention, batch_sizes, compile, num_workers, lrs, compare_compile)]
+    if synthetic:
+        runs = [merge(r, {"data": {"dataset": synthetic_clips(r["model"])}}) for r in runs]
+    variants = runs
 
     print(f"timing {len(variants)} variants on {gpu}, {steps} steps each")
     results = time_variants.with_options(gpu=gpu, cpu=cpu).remote(
@@ -195,15 +234,17 @@ def main(
     )
 
     extra = f" {'val':>8} {'val EMA':>8}" if lrs else ""
-    print(f"\n{'variant':<30} {'clips/s':>9} {'TFLOPS':>8} {'peak GB':>8}{extra}")
-    print("-" * (52 + len(extra)))
+    width = max([30] + [len(r["label"]) for r in results])
+    print(f"\n{'variant':<{width}} {'clips/s':>9} {'TFLOPS':>8} {'peak GB':>8} "
+          f"{'data wait':>9}{extra}")
+    print("-" * (width + 38 + len(extra)))
     for r in results:
         if "error" in r:
-            print(f"{r['label']:<30} {r['error']:>27}")
+            print(f"{r['label']:<{width}} {r['error']:>27}")
             continue
         line = (
-            f"{r['label']:<30} {r['clips_per_sec']:>9.0f} {r['tflops']:>8.2f} "
-            f"{r.get('gpu_mem_gb') or 0:>8.1f}"
+            f"{r['label']:<{width}} {r['clips_per_sec']:>9.0f} {r['tflops']:>8.2f} "
+            f"{r.get('gpu_mem_gb') or 0:>8.1f} {r.get('data_wait_pct') or 0:>8.0f}%"
         )
         if "val_loss" in r:
             line += f" {r['val_loss']:>8.4f} {r['val_loss_ema']:>8.4f}"

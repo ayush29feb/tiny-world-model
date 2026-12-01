@@ -961,6 +961,33 @@ as it is -- and, usually, a rate drawn point by point: `optim.lr_decay=points`,
 - Tested on a tiny plan (switch steps, keepsakes, mid-plan resume) and the real
   `styles_ref` plan shrunk to 30 steps on MPS. Not yet run at full size.
 
+### Attention kernels (`DiTConfig.attention_kernel`, "sdpa" by default)
+
+How block-causal attention is computed, not what: all three give the same result
+(tested), and `check_same_model` ignores the setting, so any checkpoint resumes under
+any. `"sdpa"`: one SDPA call with the dense (N, N) bool mask. PyTorch's flash kernel
+takes no mask, so on an H100 it dispatches to cuDNN's (`aten::_scaled_dot_product_cudnn_attention`),
+which scores the masked half too. `"flex"`: FlexAttention, the mask as a rule
+(`q // run >= k // run`), skipping masked tiles; the BlockMask is built per device on first
+use (`DiT.attention_mask`); compiled on CUDA. **No CPU backward**, so CPU/MPS training
+needs sdpa. `"chunked"`: one unmasked SDPA per tubelet-frame. Measured on an H100 (F57,
+GPU-only): flex +10% at 1,536 tokens, +11% with the reference, +41% at 3,072; chunked
++0-6%. Bidirectional models (and a plan's key-free phase) pass no mask and are unchanged.
+
+**What each shape costs (F57, flex, H100, GPU-only):** throughput follows FLOPs per clip
+at 21-36% MFU. Against today's 2x8x8 / 512 wide (18.0k frames/s): 16-frame window 18.8k
+(no saving a frame), 1x8x8 per-frame tubelets 7.8k, 4x8x8 tubelets or 2x8x16 patches
+~36k, 2x16x16 patches 63k, 2x16x16 at 1024 wide (234M params) 28k, 768 wide 10.8k.
+Quality per shape is not measured yet; temporal tubelets also set play latency.
+
+**Timing the GPU alone:** `modal run modal_bench.py --gpu H100 --compile --synthetic
+--batch-sizes 64 --overrides "game=gunner task=world model=dit512x12" --variants "A; B"`.
+`--synthetic` trains on random clips from a pool (`tiny_world_model.synthetic`; data wait
+~0), `--variants` takes ";"-separated override sets (a variant may set `batch_size=`).
+Gotcha: many compiled variants in one process hit dynamo's recompile limit (8) and
+silently run eager; `time_variants` resets dynamo per variant. Modal may serve an H200
+for an `H100` request (same peak, faster memory): the table's last line names the card.
+
 ### QK-norm (`DiTConfig.qk_norm`, off by default)
 
 `model.qk_norm=true` puts an RMSNorm with a learned per-dimension scale

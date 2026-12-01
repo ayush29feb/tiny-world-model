@@ -1746,3 +1746,60 @@ styles, causal, keys, QK-norm, `context_prob` 0.5 -- with and without the refere
   answered in 60 steps what a day of logs and per-core benchmarks got backwards.
   Profiles: `artifacts/profile/{ref,noref}/` locally, `runs/profile-keys-*` on the
   volume. Commit: this one.
+
+### 57. Faster attention, and what each shape costs on an H100 (2026-12-01)
+
+**Two exact replacements for the masked attention** (`DiTConfig.attention_kernel`, a
+speed setting excluded from the resume check): `"flex"` -- FlexAttention with the
+block-causal mask as a rule (query block >= key block), skipping the masked tiles --
+and `"chunked"` -- one unmasked SDPA call per tubelet-frame (its queries against the
+keys up to it), so each can take a fast kernel. `"sdpa"` stays the default. Tested
+equal to SDPA on a randomised network, with and without the reference: outputs for all
+three, gradients for chunked (FlexAttention has no CPU backward). On the GPU, 150 steps
+from the same seed and synthetic batches ended at loss 1.5908 with sdpa and 1.5908 with
+flex. (The first version of that test compared zeros: adaLN-Zero makes an untrained
+DiT output exactly 0. The weights are randomised now.)
+
+**Measured GPU-only**: `modal_bench.py --synthetic` trains on random clips from a pool
+(`tiny_world_model.synthetic`), so data wait read 0% throughout; `--variants` takes any
+override sets. 150 steps a variant, the last 50 timed, compiled, batch 64, styles world
+task with keys and QK-norm, H100 80GB. Baseline sdpa rates are from F56's H100 runs while
+fed (steps 20-30); the first sweep's sdpa/flex/chunked rows came from an H200 (Modal
+served one for an "H100" request) and agree in ratio.
+
+| variant | tokens | clips/s | frames/s | TFLOPS | MFU | vs today |
+|---|---|---|---|---|---|---|
+| today: 32 frames, 2x8x8, 512 wide, sdpa | 1,536 | ~512 | 16.4k | 270 | 27% | -- |
+| same, **flex** | 1,536 | **564** | 18.0k | 297 | 30% | **+10%** |
+| with reference, sdpa (F56) | 1,632 | ~444 | 14.2k | 253 | 26% | -- |
+| with reference, **flex** | 1,632 | **495** | 15.8k | 283 | 29% | **+11%** |
+| 16 frames, flex | 768 | 1,174 | 18.8k | 258 | 26% | +4% a frame |
+| 1x8x8 tubelets (per-frame causal), flex, batch 32 | 3,072 | 244 | 7.8k | 341 | 34% | -57% (sdpa: 173) |
+| 4x8x8 tubelets, flex | 768 | 1,144 | 36.6k | 254 | 26% | **2.0x** |
+| 2x8x16 patches, flex | 768 | 1,124 | 36.0k | 250 | 25% | **2.0x** |
+| 2x16x16 patches, flex | 384 | 1,973 | 63.1k | 203 | 21% | **3.5x** |
+| 2x16x16 patches, 1024 wide (234M), flex | 384 | 877 | 28.1k | 333 | 34% | **1.6x**, 4x the params |
+| 768 wide (130M), flex / sdpa | 1,536 | 339 / 296 | 10.8k | 356 / 311 | 36% / 31% | 0.6x, 2.2x the params |
+
+- **FlexAttention is a free 10-16%** at today's shapes, and 41% on the 3,072-token
+  per-frame layout, where attention is a bigger share. Chunked gained 6% with the
+  reference and nothing without: ~16 small calls a layer don't fill the GPU.
+- **Speed follows FLOPs per clip.** Every shape lands at 21-36% MFU, so clips/s is
+  roughly the H100's ~250-350 TFLOPS divided by FLOPs per clip. Fewer tokens is the big
+  lever: halving them (4-frame tubelets, or 8x16 patches) doubles throughput; 16x16
+  patches make it 3.5x. MFU rises with width (512: 25-30%, 768: 36%, 1024:
+  34%) and falls with very few tokens (384 at 512 wide: 21%).
+- **A shorter window saves nothing per frame**: 16 frames trained 4% more frames a
+  second than 32. At 1,536 tokens attention is too small a share for its n^2 to matter
+  much, so keep the long window (it is the model's memory).
+- **What the numbers don't say: quality.** Fewer, bigger tokens are faster and may be
+  worse. Bigger temporal tubelets also slow play: a 4-frame block is a key's effect every
+  133 ms instead of 67. Bigger *spatial* patches don't touch latency -- the candidate is
+  2x16x16 (or 2x8x16) with a wider model, compared at equal dollars on validation loss
+  (pixel MSE, the same quantity whatever the patching) and the benchmark.
+- **Benchmark bugs found on the way:** after ~7 variants in one container dynamo hit its
+  recompile limit (8) and silently ran the rest eager (35-160 clips/s, numbers that look
+  real); `time_variants` now calls `torch._dynamo.reset()` per variant. An out-of-memory
+  variant aborted the sweep; errors are now recorded per variant, and a variant may set
+  its own `batch_size`.
+- Cost: two sweeps of 13 and 12 variants, ~25 min each, ~$4. Commit: this one.
