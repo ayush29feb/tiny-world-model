@@ -122,7 +122,10 @@ encoder would blur the one-pixel details the rules depend on. DIAMOND (2024) mak
 the same argument against discrete tokenizers.
 - Have: F2, F57 (what each tubelet costs: 4x8x8 or 2x8x16 doubles throughput,
   2x16x16 3.5x, 1x8x8 per-frame 0.43x). Break it: a VAE/VQ tokenizer at the same budget
-  `[open]`; bigger patches at equal dollars on val loss `[open]`.
+  `[open]`; bigger patches at equal dollars on val loss `[measured]` (F58: 2x8x16 at 768 and 2x16x16
+  at 1024 wide lose to 2x8x8 at 512 at every matched GPU-minute -- 0.219 vs 0.092 at
+  ~10 min -- and both diverge; 2x8x8 becomes the best jungle model, 90/160). The lesson
+  for the episode: faster per clip is not faster to a given loss.
 
 **E2.2 Colour as bit planes.** A palette index is 4 bits, 4 +-1 channels;
 thresholding gives back an exact index.
@@ -689,3 +692,8 @@ the same SNR: a heavily noised past -- with fresh noise at every denoising step,
   where every game inherits it (base class, shared controller, one recorder) and test
   it per game: "holding a button for 30 frames gives exactly one press's frames" (F54).
   Episode material for E4.2 or a short on auditing a data pipeline.
+- (2026-12-01) Wide models spike late: 2x16x16 at 1024 wide diverged at 1e-3 (step
+  4,550) and at 5e-4 (step 8,000), with QK-norm, while 512 wide recovered from its spike
+  (F58). An episode on stability at width: bf16 vs fp16 autocast, the lr per width, why a
+  1,500-step probe can't see it. A patch-aware stem/decoder (a conv over the patch) is
+  the experiment that could still make bigger tokens pay.

@@ -224,7 +224,14 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       <li>
         <time datetime="2026-12-01">1 Dec 2026</time>
         <div>
-          <h3><span class="tag">GAMES</span>Cleaner keys in every game<span class="latest">LATEST</span></h3>
+          <h3><span class="tag">RUN-AND-GUN</span>Bigger tokens are faster, and worse<span class="latest">LATEST</span></h3>
+          <p>Training was waiting on data more than half the time, and the attention kernel was computing the masked half of every frame's attention and then discarding it. With both fixed, we asked whether fewer, bigger tokens would buy more model for the money. Three jungle models trained from scratch for 30 GPU-minutes each: today's 8 × 8 patches at 512 wide, 8 × 16 at 768, and 16 × 16 at 1024. The bigger patches trained up to 1.5× more clips a second, but at every matched minute they were behind (0.22 against 0.09 after ten minutes), and both blew up. Today's shape didn't, and became the best jungle model yet: 90 of 160 benchmark scenarios against the shipped model's 81, with rapid fire, deaths and GAME OVER starting to show. <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Findings 55–58</a></p>
+        </div>
+      </li>
+      <li>
+        <time datetime="2026-12-01">1 Dec 2026</time>
+        <div>
+          <h3><span class="tag">GAMES</span>Cleaner keys in every game</h3>
           <p>The run-and-gun's fixes to its training keys had only gone into the run-and-gun's own clips. In the other six games, and in the mix of all of them, a held button still fired again after a timer the screen never shows, and random keys held the buttons down. Now every game acts on the press: no hidden cooldowns, random keys and bots tap their buttons, keys change once per two-frame block, and each clip starts with nothing held. In the mixed clips a fire press now fires 66–92% of the time, where only 12–34% of the frames B was held fired before. No model has been trained on the new mix yet. <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Finding 54</a></p>
         </div>
       </li>

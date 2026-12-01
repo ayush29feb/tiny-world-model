@@ -463,7 +463,9 @@ not a copy of any existing game). You run, jump and shoot; soldiers run at you,
 bunkers fire along the ground, pits hold water (or a chasm, icy water, fire). Three
 lives, then GAME OVER and the frame freezes. The jungle model
 (`gunner-jungle-buttons-dit512x12-causal` step 10k, 81/160) plays in the browser at
-`docs/gunner/` (FINDINGS 42).
+`docs/gunner/` (FINDINGS 42). The best jungle model is newer: `jungle-shape-2x8x8-d512`
+(from scratch, 17k steps, QK-norm, flex; val 0.0202, **90/160**, rapid fire 14/16, deaths
+6/16; F58), not yet in the browser.
 
 - **Frame 64 x 96 `uint8`, the explorer's palette and shape**, so 96 tokens a
   2-frame block and the same model fits. Lives top left (yellow medals), one yellow
@@ -978,7 +980,14 @@ GPU-only): flex +10% at 1,536 tokens, +11% with the reference, +41% at 3,072; ch
 at 21-36% MFU. Against today's 2x8x8 / 512 wide (18.0k frames/s): 16-frame window 18.8k
 (no saving a frame), 1x8x8 per-frame tubelets 7.8k, 4x8x8 tubelets or 2x8x16 patches
 ~36k, 2x16x16 patches 63k, 2x16x16 at 1024 wide (234M params) 28k, 768 wide 10.8k.
-Quality per shape is not measured yet; temporal tubelets also set play latency.
+Temporal tubelets also set play latency.
+
+**Quality at equal GPU time (F58): keep 2x8x8 at 512.** Three jungle runs of 30 GPU-minutes
+from scratch (fed, flex, QK-norm, lr 1e-3): 2x8x16 at 768 wide and 2x16x16 at 1024 wide
+were behind at every matched minute (at ~10 min: 0.219 for 2x16x16 against 0.092) and both
+diverged (2x16x16 at 5e-4 too, step 8,000); 2x8x8 at 512 never did and became the best
+jungle model, `jungle-shape-2x8x8-d512`: val 0.0202, 90/160. Faster per clip is not faster
+to a loss. fp16 autocast vs bf16 at the wider tokens is not isolated.
 
 **Timing the GPU alone:** `modal run modal_bench.py --gpu H100 --compile --synthetic
 --batch-sizes 64 --overrides "game=gunner task=world model=dit512x12" --variants "A; B"`.

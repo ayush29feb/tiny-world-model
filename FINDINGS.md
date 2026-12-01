@@ -1803,3 +1803,68 @@ served one for an "H100" request) and agree in ratio.
   variant aborted the sweep; errors are now recorded per variant, and a variant may set
   its own `batch_size`.
 - Cost: two sweeps of 13 and 12 variants, ~25 min each, ~$4. Commit: this one.
+
+### 58. Bigger patches at equal GPU time: today's shape wins, and is the best jungle model yet (2026-12-01)
+
+F57 said bigger spatial patches train 1.2-1.5x more clips a second at widths that
+keep the parameter count up. This tested whether that buys quality at equal cost.
+
+- **Setup.** Three jungle runs from scratch, one recipe: `game=gunner task=world`
+  (causal, `context_prob` 0.5, random keys 0.5, 4 buttons), QK-norm, flex attention,
+  compiled, batch 64, lr 1e-3 wsd, an H100 with 40 CPUs and 38 data workers each (data
+  wait 0% throughout, at every shape). Steps were set for 30 GPU-minutes each from a
+  fed timing on one card (H200, synthetic clips): 609 / 711 / 933 clips/s, so
+
+  | run | patch | width | params | steps |
+  |---|---|---|---|---|
+  | `jungle-shape-2x8x8-d512` | 2x8x8 (1,536 tokens) | 512 x 12 | 58M | 17,000 |
+  | `jungle-shape-2x8x16-d768` | 2x8x16 (768) | 768 x 12 | 130M | 20,000 |
+  | `jungle-shape-2x16x16-d1024` | 2x16x16 (384) | 1024 x 12 | 234M | 26,000 |
+
+- **Both bigger-patch runs diverged; today's shape never did.** 2x8x16 at 1e-3 went NaN
+  at step 5,900; 2x16x16 at 1e-3 at 4,550 (grad norm 0.03 -> 0.18 over 200 steps, val
+  1.77, then NaN). Rerun from scratch at 5e-4 (`...-d1024-lr5e-4`, the 1/width rule),
+  it still went at 8,000: grad max 0.17 -> 0.31 -> 14.9 in 100 steps. The 512-wide run
+  had a spike too (val 0.74 at step 6,500) and recovered. Whether fp16 autocast (on
+  for every CUDA run) turns a spike into NaN at the wider tokens -- 1,024 and 2,048
+  values in, 2,048-wide outputs -- or the optimizer alone does, is not isolated. The
+  diverged runs trained 7, 5 and 12 minutes before stopping themselves (`optim.nan_patience`).
+- **Before diverging they were already well behind at equal GPU time** (raw validation
+  loss, the same clips and noise for every shape -- it is per pixel, whatever the patch):
+
+  | GPU minutes | 2x8x8, 512 | 2x8x16, 768 | 2x16x16, 1024 (5e-4) |
+  |---|---|---|---|
+  | ~4.6 | 0.260 | 0.279 (3.9 min) | 0.298 |
+  | ~5.4-6.4 | 0.151 (6.4) | 0.223 (5.4) | 0.247 (6.0) |
+  | ~10 | **0.092** | -- | 0.219 (flat since 8.6 min) |
+
+  Per step the gap is larger still (at step 4,000, EMA: 0.132 / 0.198 / 0.286). The
+  2x16x16 model plateaued at ~0.21-0.22 from step 6,500 to 7,500 while the 512-wide
+  one fell from 0.09 to 0.07. A 2x16x16 token is 2,048 numbers (two frames of a 16 x 16
+  colour patch), decoded by one linear layer from a 1,024-wide vector; the details the
+  game turns on -- a 1-3 px shot, a kill pixel, a muzzle flash -- have to survive that.
+  2x8x16 was closer and died too soon to call; 2x16x16 is clearly worse per dollar.
+- **The 512-wide run is the best jungle model so far** (EMA, step 17,000, 4 Euler steps):
+  val 0.0202 (rollout 0.0167), against 0.026 for the shipped jungle model on the same
+  validation clips (the run-and-gun's stream is unchanged since it trained, F54), and
+  **90/160** on `benchmarks/gunner-jungle` against **81/160**:
+
+  | of 16 | run R | run L | wall | jump | shoot | rapid fire | kill | death | GAME OVER | enemy fires |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | shipped (F40) | 16 | 16 | 5 | 16 | 15 | 10 | 0 | 2 | 0 | 1 |
+  | `jungle-shape-2x8x8-d512` | 16 | 16 | 2 | 16 | 14 | **14** | 1 | **6** | **3** | 2 |
+
+  Hero drawn right in 95% of frames, 6 phantom events in controls. From scratch, in one
+  run of 30 GPU-minutes; the shipped model was a fine-tune chain. Deaths and GAME OVER
+  start to appear; walls got worse (2/16), kills and enemy fire are still missing.
+- **Cost:** the four runs' apps lived 48 / 24 / 11 / 17 min (H100 + 40 CPUs, ~$6/h
+  at list price, ~$10 together) plus ~$0.5 for the timing. Each app spent ~11 min
+  before its first step (queueing, image, workers, compile).
+- **Lessons.** Faster per clip is not faster to a given loss: the shape that trained
+  half as many clips won by 2x at equal time. Keep 2x8x8 at 512 and spend speed-ups
+  on steps, not on bigger tokens. And a wider model is not automatically stable at
+  the rate that suited a narrower one, even with QK-norm -- a 1,500-step lr probe
+  would not have seen spikes that come at step 4,500-8,000. Untested: the same
+  comparison in bf16, or with patch-size-aware input/output layers (a small conv
+  stem, or per-frame decoding), which is where a bigger patch would have to win.
+  Commit: this one.
