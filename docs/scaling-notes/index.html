@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Compute Notes: Loss Against FLOPs and Dollars</title>
+<meta name="description" content="How much compute tiny-world-model has used, how its losses fall with compute, and what it would cost a many-styles run-and-gun model to match the one-world jungle model.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Silkscreen&display=swap">
+<style>
+/* What the artifact host adds around the page, so this copy opens the same from disk. */
+:root { color-scheme: light; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+body { margin: 0; font-size: 14px; }
+img { max-width: 100%; }
+[hidden] { display: none !important; }
+.screen.dark { background: #10121c; border-color: #2a2c38; }
+.screen.dark .screen-label { color: #a5a8b8; }
+.keys { display: flex; flex-wrap: wrap; gap: 0.9rem; font-size: 0.8rem; color: var(--ink-2); }
+.keys span { display: inline-flex; align-items: center; gap: 0.35rem; }
+.keys i { width: 14px; height: 6px; border-radius: 1px; display: inline-block; }
+figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 0.7rem 1rem; overflow-x: auto; }
+.toggle-fig, .chart-block { display: flex; flex-direction: column; gap: 0.6rem; }
+</style>
+<style>
+/* Layout: a reading column beside a sticky chapter rail; chapters run in the order the
+   work happened; figures sit in a "screen" frame that keeps the game's own colours. */
+:root {
+  --bg: #f4f4f1;
+  --surface: #ffffff;
+  --ink: #262624;
+  --ink-2: #57564f;
+  --muted: #84827a;
+  --rule: #dcdbd3;
+  --accent: #237447;
+  --accent-mark: #2e9455;
+  --accent-soft: rgba(46, 148, 85, 0.12);
+  --duck: #3f6fd1;
+  --warn: #a8501f;
+  --warn-soft: rgba(196, 98, 40, 0.10);
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --grid: #e6e5de;
+  --screen: #f7f7f7;
+  --screen-ink: #535353;
+  --font-pixel: "Silkscreen", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --step--1: 0.84rem;
+  --step-0: 1rem;
+  --step-1: 1.2rem;
+  --step-2: 1.55rem;
+  --step-3: 2.1rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+    --rule: #32322e; --accent: #5cc98d; --accent-mark: #4cbb7e; --accent-soft: rgba(76, 187, 126, 0.14);
+    --duck: #7397ea; --warn: #e58a55; --warn-soft: rgba(229, 138, 85, 0.12);
+    --series-1: #3987e5; --series-2: #d95926; --grid: #2a2a27;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+  --rule: #32322e; --accent: #5cc98d; --accent-mark: #4cbb7e; --accent-soft: rgba(76, 187, 126, 0.14);
+  --duck: #7397ea; --warn: #e58a55; --warn-soft: rgba(229, 138, 85, 0.12);
+  --series-1: #3987e5; --series-2: #d95926; --grid: #2a2a27;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: var(--step-0);
+  line-height: 1.62;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 4rem;
+}
+a { color: var(--accent); text-underline-offset: 3px; }
+a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+code, .mono { font-family: var(--font-mono); font-size: 0.9em; }
+code { background: var(--accent-soft); padding: 0.05em 0.35em; border-radius: 3px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.2; }
+p, li { max-width: 68ch; }
+.num { font-variant-numeric: tabular-nums; }
+
+.page {
+  max-width: 1120px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 2.5rem;
+}
+@media (min-width: 1000px) {
+  .page { grid-template-columns: 200px minmax(0, 1fr); gap: 3.5rem; }
+}
+
+/* Chapter rail */
+.rail { padding-top: 2rem; min-width: 0; }
+.rail nav { display: flex; flex-direction: column; gap: 0.15rem; }
+@media (min-width: 1000px) {
+  .rail nav { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 1.5rem); }
+}
+@media (max-width: 999px) {
+  .rail nav { flex-direction: row; flex-wrap: nowrap; gap: 0.35rem; overflow-x: auto; padding-bottom: 0.4rem; }
+  .rail nav a { flex: none; }
+  .rail .rail-title { display: none; }
+}
+.rail-title { font-family: var(--font-pixel); font-size: 0.75rem; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 0.6rem; }
+.rail a {
+  color: var(--ink-2); text-decoration: none; font-size: 0.9rem; padding: 0.3rem 0.6rem;
+  border-left: 2px solid transparent; display: flex; gap: 0.55rem; align-items: baseline;
+}
+.rail a .n { font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); min-width: 1.4em; }
+.rail a:hover { color: var(--ink); }
+.rail a.active { color: var(--ink); border-left-color: var(--accent-mark); background: var(--accent-soft); }
+@media (max-width: 999px) {
+  .rail a { border-left: none; border: 1px solid var(--rule); border-radius: 999px; padding: 0.15rem 0.7rem; font-size: 0.82rem; }
+  .rail a.active { border-color: var(--accent-mark); }
+}
+
+main { min-width: 0; display: flex; flex-direction: column; gap: 4.5rem; padding-top: 2rem; }
+section { display: flex; flex-direction: column; gap: 1.1rem; scroll-margin-top: calc(env(safe-area-inset-top, 0px) + 1rem); }
+.eyebrow { font-family: var(--font-pixel); font-size: 0.8rem; letter-spacing: 0.08em; color: var(--accent); text-transform: uppercase; }
+h2 { font-size: var(--step-3); font-weight: 600; letter-spacing: -0.015em; margin: 0; }
+h3 { font-size: var(--step-1); font-weight: 600; margin: 0.8rem 0 0; }
+.lead { font-size: var(--step-1); color: var(--ink-2); line-height: 1.5; margin: 0; }
+section p { margin: 0; }
+section ul, section ol { margin: 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: 0.4rem; }
+
+/* Hero */
+.hero { display: grid; grid-template-columns: 1fr; gap: 2rem; align-items: center; }
+@media (min-width: 760px) { .hero { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); } }
+.hero-text { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
+.wordmark { display: flex; align-items: flex-end; gap: 1rem; }
+.wordmark canvas { width: 66px; height: 72px; image-rendering: pixelated; flex: none; }
+h1 { font-family: var(--font-pixel); font-weight: 400; font-size: clamp(1.9rem, 5vw, 2.9rem); line-height: 1.05; margin: 0; letter-spacing: 0.01em; }
+.stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; margin-top: 0.5rem; }
+.stat { border-top: 2px solid var(--ink); padding-top: 0.5rem; display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
+.stat b { font-family: var(--font-mono); font-size: 1.35rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+.stat span { font-size: 0.85rem; color: var(--ink-2); line-height: 1.35; }
+
+/* Screen frame for game images */
+figure { margin: 0; display: flex; flex-direction: column; gap: 0.55rem; min-width: 0; }
+figcaption { font-size: 0.88rem; color: var(--ink-2); line-height: 1.5; max-width: 70ch; }
+.screen { background: var(--screen); border: 1px solid var(--rule); border-radius: 6px; padding: 10px; overflow-x: auto; }
+.screen img { display: block; max-width: 100%; height: auto; margin: 0 auto; image-rendering: pixelated; }
+.screen img.smooth { image-rendering: auto; }
+.screen-label { font-family: var(--font-pixel); font-size: 0.68rem; color: var(--screen-ink); letter-spacing: 0.06em; margin-bottom: 6px; }
+
+/* Journey */
+.journey { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.75rem; counter-reset: step; }
+.journey li { max-width: none; }
+.journey a {
+  display: flex; flex-direction: column; gap: 0.3rem; height: 100%;
+  text-decoration: none; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 6px; padding: 0.8rem 0.9rem;
+}
+.journey a:hover { border-color: var(--accent-mark); }
+.journey .step { font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); }
+.journey .t { font-weight: 600; }
+.journey .r { font-size: 0.85rem; color: var(--ink-2); line-height: 1.4; }
+.journey .k { font-family: var(--font-mono); font-size: 0.82rem; color: var(--accent); margin-top: auto; padding-top: 0.3rem; }
+
+/* Tables */
+.table-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; padding: 0.55rem 0.8rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font-weight: 600; color: var(--ink-2); font-size: 0.8rem; letter-spacing: 0.02em; }
+tr:last-child td { border-bottom: none; }
+td.v, th.v { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.good { color: var(--accent); font-weight: 500; }
+td.bad { color: var(--warn); font-weight: 500; }
+
+/* Callouts */
+.note { border: 1px solid var(--rule); background: var(--surface); border-radius: 6px; padding: 0.9rem 1rem; display: flex; flex-direction: column; gap: 0.45rem; }
+.note.lesson { border-color: var(--accent-mark); background: var(--accent-soft); }
+.note .label { font-family: var(--font-pixel); font-size: 0.7rem; letter-spacing: 0.08em; color: var(--accent); }
+details.mistake { border: 1px solid var(--rule); border-radius: 6px; background: var(--warn-soft); }
+details.mistake summary { cursor: pointer; padding: 0.7rem 1rem; font-weight: 500; list-style: none; display: flex; gap: 0.6rem; align-items: baseline; }
+details.mistake summary::-webkit-details-marker { display: none; }
+details.mistake summary::before { content: "+"; font-family: var(--font-mono); color: var(--warn); width: 1ch; }
+details.mistake[open] summary::before { content: "\2212"; }
+details.mistake summary .tag { font-family: var(--font-pixel); font-size: 0.68rem; color: var(--warn); letter-spacing: 0.06em; }
+details.mistake > div { padding: 0 1rem 0.9rem 2.2rem; display: flex; flex-direction: column; gap: 0.5rem; }
+
+/* Toggles */
+.toggle { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; background: var(--surface); flex-wrap: wrap; }
+.toggle button {
+  font: inherit; font-size: 0.85rem; border: 0; background: transparent; color: var(--ink-2);
+  padding: 0.4rem 0.8rem; cursor: pointer;
+}
+.toggle button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+
+/* Diagrams and charts */
+.diagram { color: var(--ink); background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 12px; overflow-x: auto; }
+.diagram svg { display: block; width: 100%; height: auto; min-width: 520px; }
+.chart { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 14px 14px 10px; position: relative; min-width: 0; overflow-x: auto; }
+.chart svg { min-width: 540px; }
+.chart h4 { margin: 0 0 0.2rem; font-size: 0.95rem; font-weight: 600; }
+.chart .sub { margin: 0 0 0.6rem; font-size: 0.82rem; color: var(--ink-2); }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart text { font-family: var(--font-body); }
+.legend { display: flex; flex-wrap: wrap; gap: 1rem; font-size: 0.8rem; color: var(--ink-2); margin-bottom: 0.4rem; }
+.legend span { display: inline-flex; align-items: center; gap: 0.4rem; }
+.legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.tip {
+  position: absolute; pointer-events: none; background: var(--ink); color: var(--bg);
+  font-size: 0.8rem; padding: 0.35rem 0.55rem; border-radius: 4px; white-space: nowrap;
+  transform: translate(-50%, calc(-100% - 10px)); z-index: 2;
+}
+.mask-readout { font-family: var(--font-mono); font-size: 0.85rem; color: var(--ink-2); min-height: 1.5em; }
+
+.grid-2 { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+@media (min-width: 760px) { .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--rule); padding-top: 1rem; }
+.screen.dark { background: #10121c; border-color: #2a2c38; }
+.screen.dark .screen-label { color: #a5a8b8; }
+.keys { display: flex; flex-wrap: wrap; gap: 0.9rem; font-size: 0.8rem; color: var(--ink-2); }
+.keys span { display: inline-flex; align-items: center; gap: 0.35rem; }
+.keys i { width: 14px; height: 6px; border-radius: 1px; display: inline-block; }
+figure .formula { font-family: var(--font-mono); font-size: 0.95rem; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 0.7rem 1rem; overflow-x: auto; }
+.toggle-fig, .chart-block { display: flex; flex-direction: column; gap: 0.6rem; }
+</style>
+<style>
+/* Charts here are matplotlib PNGs on white: keep their frame light in both themes. */
+.screen.chartframe { background: #ffffff; border-color: var(--rule); padding: 8px; }
+.screen.chartframe img { image-rendering: auto; }
+</style>
+<body>
+<div class="page">
+  <aside class="rail">
+    <nav aria-label="Chapters" id="rail">
+      <a href="../" style="font-family: var(--font-pixel); font-size: 0.78rem; margin-bottom: 0.6rem;">&larr; tiny-world-model</a>
+      <div class="rail-title">CHAPTERS</div>
+      <a href="#start"><span class="n">00</span>Overview</a>
+      <a href="#count"><span class="n">01</span>Counting compute</a>
+      <a href="#price"><span class="n">02</span>Putting a price on it</a>
+      <a href="#laws"><span class="n">03</span>Power laws</a>
+      <a href="#runs"><span class="n">04</span>Every run</a>
+      <a href="#jungle"><span class="n">05</span>Styles vs. the jungle</a>
+      <a href="#others"><span class="n">06</span>Next to other work</a>
+      <a href="#lessons"><span class="n">07</span>Lessons</a>
+      <a href="#appendix"><span class="n">A</span>Scripts &amp; data</a>
+    </nav>
+  </aside>
+
+  <main>
+    <!-- 00 Overview -->
+    <section id="start">
+      <div class="hero-text">
+        <span class="eyebrow">tiny-world-model · compute notes · 1 Dec 2026</span>
+        <h1>Loss Against Compute</h1>
+        <p class="lead">Every experiment so far, counted in FLOPs and dollars, and plotted on log-log axes. The losses fall in straight lines, and none has hit a floor yet. That turns a vague question into a number. How much would it cost a run-and-gun model trained on many art styles to reach the loss of the one trained only on the jungle?</p>
+        <div class="stats">
+          <div class="stat"><b class="num">~1e19</b><span>training FLOPs in the whole project so far, about $60</span></div>
+          <div class="stat"><b class="num">~$6</b><span>per 10<sup>18</sup> FLOPs, measured from what our Modal runs cost</span></div>
+          <div class="stat"><b class="num">2.7×</b><span>the jungle model's training loss, for the best many-styles model</span></div>
+          <div class="stat"><b class="num">~$60–200</b><span>of compute to close that gap, if the power law holds</span></div>
+        </div>
+      </div>
+      <figure>
+        <div class="screen chartframe">
+          <a href="img/styles_to_jungle.png" title="Open full size"><img src="img/styles_to_jungle.png" alt="Left: training loss of the many-styles run-and-gun runs against cumulative FLOPs on log-log axes, with straight-line fits extended until they reach the jungle model's loss of 0.0102. Right: bars of the compute each fit needs, from about 1e19 to 3e20 FLOPs." width="2280" height="900" loading="lazy"></a>
+        </div>
+        <figcaption>Where the styles runs' power laws reach the jungle model's loss (left), and the compute each fit needs under three assumptions about a floor (right). Chapter 5 explains how to read it, and why "never" is also possible.</figcaption>
+      </figure>
+    </section>
+
+    <!-- 01 Counting -->
+    <section id="count">
+      <span class="eyebrow">01 · Counting compute</span>
+      <h2>Count FLOPs, not steps</h2>
+      <p>A step means different things in different runs. Its size depends on the batch, and on how many tokens a clip has. To compare our runs with each other, and with anyone else's, count the arithmetic. For one training clip of <i>n</i> tokens, through <i>L</i> blocks of width <i>d</i>:</p>
+      <figure><div class="formula">FLOPs per clip ≈ 3 · L · (24 n d² + 4 n² d)</div></figure>
+      <ul>
+        <li><b>3</b> is the forward pass plus a backward pass that costs about twice as much.</li>
+        <li><b>24 n d²</b> is the matrix multiplies. A block holds 12d² of weights that touch every token: 3d² for q, k and v, d² for the output projection and 8d² for the MLP, at 2 FLOPs per multiply-add.</li>
+        <li><b>4 n² d</b> is attention: every token scores every other one, then mixes their values.</li>
+        <li>The adaLN modulation is a third of the parameters but runs once per tubelet-frame, not per token, so it costs almost nothing.</li>
+      </ul>
+      <p><code>DiT.flops_per_clip</code> computes exactly this. At our 1,536 tokens a clip, attention is about a third of the compute. That's why token count matters as much as width here.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Model</th><th class="v">Parameters</th><th class="v">TFLOP per training clip</th></tr></thead>
+        <tbody>
+          <tr><td>Dino, 256 × 12 (48 × 128, 1 bit plane)</td><td class="v">14.5M</td><td class="v">0.175</td></tr>
+          <tr><td>Explorer or run-and-gun, 256 × 12 (64 × 96, 4 planes)</td><td class="v">14.7M</td><td class="v">0.176</td></tr>
+          <tr><td>Run-and-gun, 512 × 12</td><td class="v">58.2M</td><td class="v">0.527</td></tr>
+          <tr><td>Run-and-gun, 512 × 12 with a reference frame (34 frames)</td><td class="v">58.2M</td><td class="v">0.571</td></tr>
+          <tr><td>Run-and-gun, 768 × 12</td><td class="v">130M</td><td class="v">1.051</td></tr>
+          <tr><td>Run-and-gun, 1024 × 12</td><td class="v">231M</td><td class="v">1.750</td></tr>
+        </tbody>
+      </table></div>
+      <p>A run's compute is FLOPs per clip × batch × steps. The runs that log their throughput confirm the arithmetic: the key-free reference run's logged TFLOPS add up to 3.7 × 10<sup>17</sup>, and 0.571 TFLOP × 64 × 10,000 steps gives the same. A model that was warm-started from another run carries that run's compute too, so the charts below count each run's whole lineage.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Runs</th><th class="v">Clips</th><th class="v">FLOPs</th></tr></thead>
+        <tbody>
+          <tr><td>Dino (Colab width 128, 256 × 12 for 47.5k steps, causal fine-tunes)</td><td class="v">4.6M</td><td class="v">7.3e17</td></tr>
+          <tr><td>Explorer (two 30k runs) and the two-game mix (12k)</td><td class="v">4.6M</td><td class="v">8.1e17</td></tr>
+          <tr><td>Run-and-gun: size sweep, 256 run, classic, jungle, first styles run</td><td class="v">4.3M</td><td class="v">1.7e18</td></tr>
+          <tr><td>Run-and-gun: styles and reference runs since 30 Nov</td><td class="v">8.7M</td><td class="v">5.2e18</td></tr>
+          <tr><td><b>Total</b></td><td class="v"><b>~22M clips, ~34B tokens</b></td><td class="v"><b>~8.5e18, call it 1e19</b></td></tr>
+        </tbody>
+      </table></div>
+      <p>The older rows come from step counts in the findings log. Smoke runs, the learning-rate probe and discarded cooldowns are left out, and they are small.</p>
+    </section>
+
+    <!-- 02 Price -->
+    <section id="price">
+      <span class="eyebrow">02 · Putting a price on it</span>
+      <h2>About $6 per 10<sup>18</sup> FLOPs</h2>
+      <p>Dividing what each run cost by the FLOPs it counted gives our real price per FLOP. That includes the GPU sitting below its peak and the CPUs that make the training clips.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Run</th><th class="v">Cost</th><th class="v">FLOPs</th><th class="v">$ per 1e18</th></tr></thead>
+        <tbody>
+          <tr><td>H100: learning-rate sweep, each run</td><td class="v">$1.20</td><td class="v">1.74e17</td><td class="v">6.9</td></tr>
+          <tr><td>H100: keys at a lower rate</td><td class="v">$1.00</td><td class="v">1.73e17</td><td class="v">5.8</td></tr>
+          <tr><td>H100: warm-up again (control)</td><td class="v">$0.80</td><td class="v">1.38e17</td><td class="v">5.8</td></tr>
+          <tr><td>H100: grown to 1024 wide</td><td class="v">$2.50</td><td class="v">4.60e17</td><td class="v">5.4</td></tr>
+          <tr><td>H100: key-free, with a reference</td><td class="v">$2.50</td><td class="v">3.74e17</td><td class="v">6.7</td></tr>
+          <tr><td>H100: first styles run</td><td class="v">$2.00</td><td class="v">3.37e17</td><td class="v">5.9</td></tr>
+          <tr><td>A100: classic, key-free</td><td class="v">$1.00</td><td class="v">1.35e17</td><td class="v">7.4</td></tr>
+        </tbody>
+      </table></div>
+      <p>The median is $6.2. Our runs reach 140–260 TFLOPS on an H100, about 15–25% of its dense fp16 peak. Most of the gap is elementwise work between the matrix multiplies (a kernel trace put 63% of the time there). A faster training loop would lower every price on this page.</p>
+      <div class="note"><span class="label">FOR SCALE</span><p>Eight H100s for 24 hours, at our throughput, is about 1.4 × 10<sup>20</sup> FLOPs and about $830. That is 14× everything trained here so far and 370× the key-free stage. The catch is data: eight GPUs would want about 3,000 clips a second, 60–70 CPU cores making run-and-gun clips.</p></div>
+    </section>
+
+    <!-- 03 Laws -->
+    <section id="laws">
+      <span class="eyebrow">03 · Power laws</span>
+      <h2>Straight lines on log-log axes</h2>
+      <p>Plotting loss against compute on log axes, each run falls in a nearly straight line, a power law L = a · C<sup>−α</sup>. Only runs scored the same way are drawn together: the run-and-gun size sweep (four widths on the same data, 4,000 steps each), the key-free styles stage at 512 × 12, and the two long runs of dino and the explorer. Fits use each run's flat-rate stretch only: after the first 1,000 steps, before the learning rate cools, with spikes dropped.</p>
+      <div class="toggle-fig">
+        <div class="row"><div class="toggle" role="group" aria-label="Which loss">
+          <button type="button" aria-pressed="true" data-src="img/train_loss.png" data-cap="Training loss, running mean over 250 steps. Dotted lines are power-law fits; the dashed black line is the size sweep's frontier, the lowest loss reached at each compute.">Training loss</button>
+          <button type="button" aria-pressed="false" data-src="img/val_loss.png" data-cap="EMA validation loss on fixed clips at 8 evenly spaced noise levels. Steeper slopes than training loss, and dino's curve bends near the end.">Validation loss</button>
+        </div></div>
+        <figure>
+          <div class="screen chartframe"><a href="img/train_loss.png" id="laws-link" title="Open full size"><img id="laws-img" src="img/train_loss.png" alt="Three log-log panels of loss against training FLOPs with a cost axis on top: the run-and-gun size sweep with its frontier, the key-free styles runs, and the long dino and explorer runs, each with dotted power-law fits." width="2340" height="728" loading="lazy"></a></div>
+          <figcaption id="laws-cap">Training loss, running mean over 250 steps. Dotted lines are power-law fits; the dashed black line is the size sweep's frontier, the lowest loss reached at each compute.</figcaption>
+        </figure>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Fit</th><th class="v">α, training loss</th><th class="v">α, validation</th></tr></thead>
+        <tbody>
+          <tr><td>Size sweep, each run (128 × 6 → 768 × 12)</td><td class="v">0.24 · 0.38 · 0.45 · 0.53</td><td class="v">0.33 · 0.58 · 0.62 · 0.85</td></tr>
+          <tr><td>Size sweep, frontier</td><td class="v">0.19</td><td class="v">0.35</td></tr>
+          <tr><td>Key-free styles stage (four variants)</td><td class="v">0.52–0.57</td><td class="v">0.73–0.80</td></tr>
+          <tr><td>Dino · explorer</td><td class="v">0.35 · 0.34</td><td class="v">0.50 · 0.43</td></tr>
+        </tbody>
+      </table></div>
+      <ul>
+        <li><b>Bigger models win at every compute we tried.</b> Each larger model starts above the frontier and crosses below it: 256 passes 128 around 10<sup>16</sup> FLOPs, 512 passes 256 around 10<sup>17</sup>. We never reached a size where bigger stops helping.</li>
+        <li><b>The key-free styles stage hadn't flattened when it stopped.</b> On its slope, ten times the compute (about $23) would still lower the loss a lot.</li>
+        <li><b>Only dino's validation curve bends</b>, toward a floor, by 47,500 steps. Pure power laws have no floor, so they promise more than a long run will deliver.</li>
+      </ul>
+      <div class="note"><span class="label">WHY THE TWO LOSSES DISAGREE</span><p>They weigh noise levels differently. Training loss averages over the training schedule, whose median noise level is t = 0.25: mostly noisy inputs, where the model has to decide what the world looks like. Validation is 8 evenly spaced levels, and with data prediction about 75–80% of it comes from the nearly clean one. Noisy levels have a higher floor, because part of the noise can never be predicted, so training loss falls more slowly in relative terms. Our clips never repeat, so training loss is also a held-out loss. Comparing runs by it is fair when they share a noise schedule, as every run in a panel here does.</p></div>
+    </section>
+
+    <!-- 04 Every run -->
+    <section id="runs">
+      <span class="eyebrow">04 · Every run</span>
+      <h2>Every surviving curve, by game and task</h2>
+      <p>26 runs, one panel per game and task. A loss can only be compared with others from the same panel: a causal model sees half the clip a bidirectional one sees, and each game's loss is its own. Warm-started runs sit at their lineage's total compute, so a curriculum reads as one chain. Four runs have no surviving curve: the two-game mix, the 256-wide run-and-gun past 4,000 steps, the first styles continuation and the Colab dino runs. Their logs existed only on Modal's console, which keeps the last hundred lines.</p>
+      <figure>
+        <div class="screen chartframe"><a href="img/all_runs.png" title="Open full size"><img src="img/all_runs.png" alt="Five log-log panels of training loss against cumulative FLOPs: dino video, dino world, explorer, run-and-gun video and run-and-gun world. In the last, the jungle-only run sits far below every many-styles run." width="2400" height="1440" loading="lazy"></a></div>
+        <figcaption>Run-and-gun colours: green the jungle, brown the four classic biomes, grey random looks, blue many art styles, red many art styles with a reference frame. The jump in "dino world" is where the run switches to new data (random keys); it isn't instability.</figcaption>
+      </figure>
+      <p>Comparing the run-and-gun world runs (512 × 12, keys, the same noise schedule) by look, the loss falls in the same order as the number of different worlds in the data:</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>World runs with keys, 512 × 12</th><th class="v">Training loss at the end</th><th class="v">Lineage compute</th></tr></thead>
+        <tbody>
+          <tr><td><b>Jungle only</b> (11,850 steps, never cooled)</td><td class="v good">0.0102</td><td class="v">6.7e17 · ~$4</td></tr>
+          <tr><td>Classic: four hand-made biomes (4,000 steps)</td><td class="v">0.0204</td><td class="v">2.7e17</td></tr>
+          <tr><td>Many styles + reference frame, three-stage curriculum</td><td class="v">0.028</td><td class="v">1.1e18 · ~$7</td></tr>
+          <tr><td>Many styles, three-stage curriculum</td><td class="v">0.037</td><td class="v">1.0e18</td></tr>
+          <tr><td>… then a lower rate / a second warm-up / twice the width</td><td class="v">0.035 · 0.036 · 0.035</td><td class="v">1.2–1.7e18</td></tr>
+          <tr><td>Random looks, from scratch (4,000 steps)</td><td class="v bad">0.108</td><td class="v">1.3e17</td></tr>
+        </tbody>
+      </table></div>
+      <p>Warm-started on many-styles clips, the jungle model's first logged loss was <b>1.95</b>, about 200 times its jungle loss and as high as a model from scratch. A model that knows one world knows nothing useful about others. The key-free stage shows the same ordering: the four classic biomes reach 0.033 at 1.3 × 10<sup>17</sup> FLOPs, where the many-styles runs are near 0.09.</p>
+    </section>
+
+    <!-- 05 Styles vs jungle -->
+    <section id="jungle">
+      <span class="eyebrow">05 · Styles vs. the jungle</span>
+      <h2>What would it cost a many-styles model to match the jungle?</h2>
+      <p><b>The target</b> is the jungle model's training loss when it stopped, 0.0102, at a flat learning rate (3 × 10<sup>−4</sup>, never cooled). The many-styles runs are fitted only where their rate was flat too, so a cooldown's drop doesn't steepen their slopes. A final cooldown would then lower both by a similar 10–12%.</p>
+      <p><b>The fit</b> is L = L<sub>∞</sub> + a · C<sup>−α</sup> on each run's whole-lineage compute. None of the curves has bent yet, the jungle's included, so the data can't tell us the floor L<sub>∞</sub>. We try three values instead.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Many-styles curve</th><th class="v">Now</th><th class="v">Floor 0</th><th class="v">Floor 0.004</th><th class="v">Floor 0.007</th></tr></thead>
+        <tbody>
+          <tr><td>Keys, no reference (curriculum), α 0.36</td><td class="v">0.042 at 9.4e17</td><td class="v">4.9e19 · $300</td><td class="v">$590</td><td class="v">$1,650</td></tr>
+          <tr><td>Reference, keys (curriculum), α 0.42</td><td class="v">0.034 at 1.0e18</td><td class="v">1.7e19 · $104</td><td class="v">$166</td><td class="v">$356</td></tr>
+          <tr><td>Reference, one plan with QK-norm, α 0.49</td><td class="v">0.032 at 1.0e18</td><td class="v good">1.0e19 · $65</td><td class="v">$102</td><td class="v">$205</td></tr>
+          <tr><td>Frontier of all flat-rate styles runs</td><td class="v">0.031 at 1.0e18</td><td class="v good">9.9e18 · $61</td><td class="v">$95</td><td class="v">$192</td></tr>
+        </tbody>
+      </table></div>
+      <ul>
+        <li><b>About 10<sup>19</sup> FLOPs, roughly $60</b>, on the best curves. That is about 15× the jungle model's compute, about 270,000 steps at batch 64 against our runs' 10,000–31,000, or about 14 hours on one H100.</li>
+        <li><b>The reference frame cuts the cost by two to three times.</b> Without it the slope is shallower (α 0.36 against 0.42–0.49), and the gap widens the further you extrapolate.</li>
+        <li><b>Lowest loss isn't best play.</b> The run with the best curve, one plan with QK-norm, has the lowest loss but broke the wall mechanic on the benchmark (<a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Findings 50</a>). A long run should keep its benchmark scores beside its loss.</li>
+      </ul>
+      <div class="note lesson"><span class="label">A TEST THAT CAN FAIL</span><p>This extrapolates 10–30× past the data. The one-plan fit predicts a training loss of about <b>0.019 at 3 × 10<sup>18</sup> FLOPs</b>, about 80,000 steps, 4 hours and $19. If a run reads near 0.019 there, the line is holding and the $60–100 estimate stands. If it reads 0.022 or higher, the curve is bending toward a floor, and the floor columns, or "never", apply.</p></div>
+      <p><b>Why "never" is possible.</b> Many-styles worlds may have a higher floor than the jungle for a real reason. When new ground scrolls in from a world seen once, its tiles are partly unknowable, in a way the jungle's never are after millions of jungle clips. If that floor is above 0.0102, no amount of compute reaches the jungle's number. Then the right comparison is play, not loss: the benchmark scores and how long the hero survives in a rollout.</p>
+      <p><b>A bigger model may be cheaper.</b> The size sweep found bigger models far more efficient per step, so at 10<sup>19</sup> FLOPs a 768-wide model might get there for less. It would need a lower peak learning rate (5 × 10<sup>−4</sup>): the 768 spiked twice at 10<sup>−3</sup>.</p>
+    </section>
+
+    <!-- 06 Others -->
+    <section id="others">
+      <span class="eyebrow">06 · Next to other work</span>
+      <h2>Next to DIAMOND and Genie</h2>
+      <p>Figures here are from the papers' main text and appendix tables as we read them. Check the papers before quoting them.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Model</th><th class="v">Parameters</th><th class="v">Tokens a clip</th><th class="v">Tokens trained</th><th class="v">FLOPs</th></tr></thead>
+        <tbody>
+          <tr><td>Our key-free styles stage</td><td class="v">58M</td><td class="v">1,632</td><td class="v">1.0B</td><td class="v">3.7e17</td></tr>
+          <tr><td>All of tiny-world-model so far</td><td class="v">—</td><td class="v">—</td><td class="v">34B</td><td class="v">~1e19</td></tr>
+          <tr><td>DiT-XL/2 on ImageNet (roughly)</td><td class="v">675M</td><td class="v">256</td><td class="v">~460B</td><td class="v">~6e20</td></tr>
+          <tr><td>Genie, smallest dynamics model</td><td class="v">41M</td><td class="v">~14,400</td><td class="v">750B</td><td class="v">2.1e20</td></tr>
+          <tr><td>Genie, final dynamics model</td><td class="v">10.1B</td><td class="v">~14,400</td><td class="v">942B</td><td class="v">6.6e22</td></tr>
+        </tbody>
+      </table></div>
+      <ul>
+        <li><b>DIAMOND</b>, a diffusion world model of Atari, trains a ~4M-parameter world model per game on one RTX 4090. One game takes about 2.9 days, about 400,000 updates over the same ~400,000 frames many times. Our many-styles model sees a new world in every clip, and got 10,000 updates.</li>
+        <li><b>Genie's smallest model</b> is close to ours in size but trained 200,000 steps at batch 256, about 700× the tokens of our key-free stage. At our price that would be about $1,200.</li>
+        <li><b>Language-model rules of thumb don't fit.</b> Chinchilla's 20 tokens per parameter would call our key-free stage (~18) about right. Diffusion models train far longer: DiT-XL saw ~700 tokens per parameter, Genie's small models far more. Frames are redundant, so a token carries less to learn than a word.</li>
+      </ul>
+    </section>
+
+    <!-- 07 Lessons -->
+    <section id="lessons">
+      <span class="eyebrow">07 · Lessons</span>
+      <h2>What to take from this</h2>
+      <ul>
+        <li><b>Count FLOPs and price them</b> from what runs actually cost. Steps, batch sizes and GPU-hours hide the comparisons that matter.</li>
+        <li><b>Plot losses on log-log axes against compute.</b> A straight line means "more of the same will keep helping". A bend means a floor. Neither shows on a linear plot over steps.</li>
+        <li><b>Variety has a price, and it can be estimated.</b> Every extra world in the data raises the loss at a given compute. For many styles against one jungle, about 15× the compute, if the line holds.</li>
+        <li><b>Fit only where the rate is flat, and extrapolate with a check.</b> Name the loss you expect at a nearer compute, so the extrapolation can be proved wrong cheaply.</li>
+        <li><b>Loss is not play.</b> The run with the best curve broke walls. Keep a benchmark beside any long run.</li>
+      </ul>
+    </section>
+
+    <!-- A Appendix -->
+    <section id="appendix">
+      <span class="eyebrow">A · Scripts &amp; data</span>
+      <h2>Making the charts</h2>
+      <p>The scripts are in <code>docs/scaling-notes/scripts/</code>. They read training curves that live outside the repo, so fetch those first:</p>
+      <div class="table-wrap"><table><tbody>
+        <tr><td class="mono">for r in $(modal volume ls tiny-world-model runs | sed 's#runs/##'); do modal volume get --force tiny-world-model runs/$r/history.json artifacts/hist/$r.json; done</td></tr>
+        <tr><td class="mono">python docs/scaling-notes/scripts/power_law.py docs/scaling-notes/img/train_loss.png train</td></tr>
+        <tr><td class="mono">python docs/scaling-notes/scripts/power_law.py docs/scaling-notes/img/val_loss.png val</td></tr>
+        <tr><td class="mono">python docs/scaling-notes/scripts/all_runs.py docs/scaling-notes/img/all_runs.png</td></tr>
+        <tr><td class="mono">python docs/scaling-notes/scripts/to_jungle.py docs/scaling-notes/img/styles_to_jungle.png</td></tr>
+      </tbody></table></div>
+      <p>Older run-and-gun stages read <code>artifacts/runs/&lt;run&gt;/train.log</code>, the trainer's printed lines saved when the runs were fetched. The size sweep reads <code>artifacts/bench-curves/sweep-4k-losses.json</code>, and dino and the explorer read <code>docs/assets/losses.js</code>. The measurements, with every number, are in <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">FINDINGS.md</a>, entry 53.</p>
+    </section>
+
+    <footer>Notes from one working session on tiny-world-model, 1 Dec 2026. All numbers come from the runs' own logs and checkpoints. <a href="../">Back to the project</a>.</footer>
+  </main>
+</div>
+
+<script>
+(() => {
+  const img = document.getElementById("laws-img"), link = document.getElementById("laws-link"), cap = document.getElementById("laws-cap");
+  const buttons = [...document.querySelectorAll("#laws .toggle button")];
+  buttons.forEach((b) => b.addEventListener("click", () => {
+    buttons.forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+    img.src = b.dataset.src; link.href = b.dataset.src; cap.textContent = b.dataset.cap;
+  }));
+  const links = [...document.querySelectorAll('#rail a[href^="#"]')];
+  const sections = links.map((a) => document.querySelector(a.getAttribute("href")));
+  function spy() {
+    const y = window.scrollY + window.innerHeight * 0.25;
+    let current = 0;
+    sections.forEach((s, i) => { if (s && s.offsetTop <= y) current = i; });
+    links.forEach((a, i) => a.classList.toggle("active", i === current));
+  }
+  window.addEventListener("scroll", spy, { passive: true });
+  spy();
+})();
+</script>
+</body>
+</html>

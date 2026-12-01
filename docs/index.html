@@ -222,9 +222,16 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
     </div>
     <ol class="log">
       <li>
+        <time datetime="2026-12-01">1 Dec 2026</time>
+        <div>
+          <h3><span class="tag">COMPUTE</span>Loss against compute, in FLOPs and dollars<span class="latest">LATEST</span></h3>
+          <p>Every run so far, counted in FLOPs and priced at what our runs actually cost: about $6 per 10<sup>18</sup> FLOPs, and about 10<sup>19</sup> FLOPs (~$60) for the whole project. On log-log axes every loss falls in a straight line, and bigger models win at every compute we tried. The run-and-gun's loss grows with variety: the jungle alone reaches 0.010, the best many-styles model 0.028. Extending the many-styles power laws says about 10<sup>19</sup> FLOPs (~$60, about 15× the jungle's compute) would match the jungle, if no floor gets in the way. A checkpoint at 3 × 10<sup>18</sup> FLOPs (predicted 0.019) would test that. <a href="scaling-notes/">Notes</a></p>
+        </div>
+      </li>
+      <li>
         <time datetime="2026-11-30">30 Nov 2026</time>
         <div>
-          <h3><span class="tag">RUN-AND-GUN</span>A picture of the world, always in view<span class="latest">LATEST</span></h3>
+          <h3><span class="tag">RUN-AND-GUN</span>A picture of the world, always in view</h3>
           <p>Every clip now comes with a reference: one frame of the same game at another moment, always clean, set apart from the clip only by where it sits in time. It stays in the model's memory for the whole game. The same three-stage curriculum with it ends 23% lower on validation, and the model scores 64, 56 and 67 of 160 on seen styles, unseen styles and the jungle (from 50, 49 and 64). Jumping in new styles went from 6 to 12 of 16. In 10-second games the hero stays drawn right about twice as long, 43% of frames against 23%. Swap the reference for another world's and the game becomes that world. The sprites, though, are looked up by where they are, not by what they look like. In the player you can now paint the reference before playing. It still never shoots. <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Findings 44–49</a></p>
         </div>
       </li>
@@ -338,6 +345,12 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
         <span class="desc">A 16-colour world designed for a model to learn, why the first model drew static over everything, the one-line fix, and how well the result follows its keys against the real game.</span>
         <span class="go">Read the notes →</span>
       </a>
+      <a class="card" href="scaling-notes/">
+        <span class="meta">1 Dec 2026 · 7 chapters</span>
+        <span class="title">Loss Against Compute</span>
+        <span class="desc">Every run in FLOPs and dollars, power laws on log-log axes, and what it would cost a many-styles run-and-gun model to reach the one-world jungle model's loss.</span>
+        <span class="go">Read the notes →</span>
+      </a>
       <a class="card" href="games/">
         <span class="meta">29 Nov 2026 · 9 games, 2 benchmarks</span>
         <span class="title">The Games and Their Benchmarks</span>
@@ -387,7 +400,7 @@ python -m tiny_world_model.play CKPT</pre>
     </ul>
   </section>
 
-  <footer>Updated 29 Nov 2026. Each work session adds an entry to the log and, when there's a story to tell, a notes page under <code>docs/</code>.</footer>
+  <footer>Updated 1 Dec 2026. Each work session adds an entry to the log and, when there's a story to tell, a notes page under <code>docs/</code>.</footer>
 </div>
 <script src="assets/losses.js"></script>
 <script src="assets/lossplot.js"></script>

@@ -1541,3 +1541,56 @@ and GRASS_DARK (8) differ in every plane, so "almost the right green" is as wron
   colors=rgb"` beside F18's `-causal-x`), judged on the benchmark and on isolated-noise
   and "off-sprite" pixels, not plain pixel accuracy. Script: `ab.sh` (session
   scratchpad); frames `artifacts/ab-colors/`. Commit: this one.
+
+### 53. Loss against compute: power laws, a price per FLOP, and what variety costs (2026-12-01)
+
+No new training: every surviving loss curve re-read against FLOPs instead of steps.
+Notes page `docs/scaling-notes/`, scripts `docs/scaling-notes/scripts/` (power_law.py,
+all_runs.py, to_jungle.py), inputs fetched to `artifacts/hist/` (each run's
+`history.json` from the volume) plus saved `train.log`s, the sweep's
+`sweep-4k-losses.json` and `docs/assets/losses.js`.
+
+- **Counting.** FLOPs per clip = 3 L (24 n d^2 + 4 n^2 d) (`DiT.flops_per_clip`; adaLN is
+  a third of the parameters and ~0 of the FLOPs): 0.175 TFLOP dino 256 x 12, 0.527
+  run-and-gun 512 x 12, 0.571 with the reference, 1.05 at 768, 1.75 at 1024. Checked
+  against the logged TFLOPS integrated over time: 3.74e17 both ways for the key-free
+  reference run. **The whole project is ~22M clips, ~34B tokens, ~8.5e18 FLOPs.**
+- **A price per FLOP from what runs cost** (FINDINGS' recorded $ over counted FLOPs, 7
+  runs): $5.4-7.4 per 1e18, median **$6.2**, GPU plus CPUs, at 140-260 TFLOPS achieved
+  on an H100 (15-25% of dense peak). 8 H100s for a day: ~1.4e20 FLOPs, ~$830, and
+  ~3,000 clips/s of data to feed them (60-70 cores of run-and-gun generation).
+- **Power laws, flat-rate stretches only** (after 1k steps, before cooldowns, spikes
+  dropped), L = a C^-alpha. Training loss / EMA validation: size sweep frontier alpha
+  0.19 / 0.35, each size 0.24-0.53 / 0.33-0.85; key-free styles stage 0.52-0.57 /
+  0.73-0.80; dino 0.35 / 0.50; explorer 0.34 / 0.43. **No curve has flattened except
+  dino's validation**, which bends by 47.5k. In the sweep each bigger model crosses
+  below the frontier (256 past 128 at ~1e16, 512 past 256 at ~1e17): bigger won at
+  every compute tried. The two losses disagree because they weigh noise levels
+  differently (training: the shifted schedule, median t = 0.25; validation: 8 even
+  levels, 75-80% the cleanest under data prediction).
+- **Loss by look** (world task with keys, 512 x 12, training loss): jungle **0.0102**
+  (11,850 steps, flat 3e-4, never cooled) < classic 0.020 < styles + reference 0.028 <
+  styles 0.037 (0.035 after a lower rate, a second warm-up or 1024 width) < random looks
+  0.108 (4k from scratch). The jungle model's first loss on styles clips was **1.95**.
+  Key-free stage likewise: classic 0.033 where styles is ~0.09 at 1.3e17 FLOPs.
+- **What matching the jungle would cost.** Fitting L = Linf + a C^-alpha to each styles
+  run's flat-rate keys stretch, against its whole lineage's compute, and solving for
+  0.0102: best curves (the one-plan run with QK-norm, alpha 0.49; the frontier of all
+  flat-rate styles runs) **~1e19 FLOPs, ~$60, 0.6 H100-days, ~270k steps** at Linf = 0;
+  $95-205 at Linf = 0.004-0.007; the reference curriculum $104-356; without the
+  reference $300-1,650 (alpha 0.36). About 15x the jungle's own 6.7e17.
+- **The check that can fail:** the one-plan fit predicts training loss ~0.019 at 3e18
+  FLOPs (~80k steps, ~4 h, ~$19). Reading 0.022 or more there means the curve is
+  bending toward a floor. A styles floor above 0.0102 is plausible -- ground scrolling
+  in from a world seen once is partly unknowable -- and then no compute reaches it.
+- **Surprises:** how straight everything is; how cheap the project has been ($60 of
+  FLOPs, ~1/20 of Genie's *smallest* model, 2e20); and that the curve with the lowest
+  loss (the QK-norm plan, F50) is the one that broke walls -- loss and play diverge.
+- **Wrong turn on the way:** the first per-style power-law fits used validation loss,
+  whose slopes are steeper (0.73-0.80) and mostly measure nearly clean frames;
+  training loss is the better measure of deciding a world, and the one fitted for the
+  cost estimate. Curves lost for good: the mixed run, the 256 run past 4k, the first
+  styles-continue, the Colab dino runs (console-only logs).
+- **Lesson:** count FLOPs, price them from real bills, plot log-log against compute,
+  fit only flat-rate stretches, and name a nearer checkpoint that can prove the
+  extrapolation wrong. Commit: this one.

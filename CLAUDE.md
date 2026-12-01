@@ -98,6 +98,8 @@ docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-worl
   index.html       landing page: where things stand, a dated progress log, notes
   session-notes/   learning notes on the dino work (action conditioning to real time)
   explore-notes/   learning notes on the explorer: the game, colour tokens, data prediction
+  scaling-notes/   loss against compute: FLOPs, $ per FLOP, power laws, styles vs jungle;
+                   charts made by its scripts/ from artifacts/hist (run histories)
   code/            code walkthrough; index.html is built by build.py from template.html
   attention/       the attention viewer, static: one rollout's maps (made by --export)
   assets/          losses.js (every run's losses) and lossplot.js (the charts)
