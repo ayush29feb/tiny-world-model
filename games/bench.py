@@ -107,9 +107,13 @@ def save(scenarios: list[Scenario], out: Path, game) -> None:
 
 
 def game_of(path: Path):
-    """The bench module of the game a saved set is from."""
+    """The bench module of the game a saved set is from: games/<game>/bench.py for a
+    game with its own package, games/<game>_bench.py for a one-file game (dungeon)."""
     meta = json.loads((Path(path) / "scenarios.json").read_text())
-    return importlib.import_module(f"games.{meta['game']}.bench")
+    try:
+        return importlib.import_module(f"games.{meta['game']}.bench")
+    except ModuleNotFoundError:
+        return importlib.import_module(f"games.{meta['game']}_bench")
 
 
 def load(path: Path) -> list[Scenario]:

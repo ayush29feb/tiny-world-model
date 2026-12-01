@@ -1942,3 +1942,71 @@ its spikes still pays for them in steps, and one that doesn't costs its whole st
 Keep the numbered checkpoints -- the step-2,000 copy saved ~4 minutes and the run.
 Next: a dungeon benchmark (walk, doorway, shoot, kill, gem, hit), and the
 equal-FLOP size sweep before any longer run. Commit: this one.
+
+### 61. A dungeon benchmark, and what the dungeon model gets right (2026-12-01)
+
+**What we did.** The run-and-gun's and the explorer's mechanics benchmark (F32-F33) for
+the dungeon, on the shared core `games/bench.py`: `games/dungeon_bench.py` and the set
+`benchmarks/dungeon-classic`, 13 mechanics x 16 scenarios, built in 49 s. Each scenario
+is 8 real frames of the bot, keys changing once per tubelet as in training, then a plan
+and a control of 24 or 32 frames; it's kept only if the engine shows the mechanic with
+the plan and not the control, and the readers can see it.
+
+| mechanic | plan | control | passes if |
+|---|---|---|---|
+| walk up/down/left/right | hold it | nothing | moved as far as the engine (25%, 4 px), facing that way |
+| wall stops you | toward a wall or block | nothing | turned, didn't move (2 px) |
+| strafe (A held) | A + d-pad | the d-pad alone | moved, kept the facing; control turned |
+| doorway | toward an open doorway | nothing | the room slides the same way within 2 frames |
+| shoot | tap B | nothing | a shot leaves within 1 frame |
+| kill / gem | fire / walk | no B / nothing | the tally gains a pixel within 3 / 2 frames |
+| hit / GAME OVER | walk / stand | the other | a life lost / the banner within 3 frames |
+| come back: same room | through a doorway and back | nothing | 2 slides, the room 90%+ the engine's |
+
+**Readers.** The hero by its four sprites, tried only where the hero's own colour votes
+for a position (0.3 ms a frame, both readers); a slide by the 8 px shift that lines a
+frame up with the one before; shots as 2+ new pixels in the shot colour away from the
+hero (a shot is drawn as a head and a tail); tally and lives with the run-and-gun's
+readers; GAME OVER off the banner. Against the engine's state on the set: hero position
+and facing 100%, slides 100%, tally 100%, lives 99.5% (misread during a room slide, where
+no lives scenario looks), shot onset 91% (blasts and a gem's white centre in the shot
+colour, in hit, GAME OVER and doorway scenarios, which don't read shots). Engine
+208/208; a key-blind model (the control played for both) 0/208 -- every dungeon mechanic
+is driven by a key.
+
+**What we measured.** `dungeon-classic-dit512x12` (F60), 4 Euler steps, MPS, ~4 min:
+
+| | pass | | pass |
+|---|---|---|---|
+| walk up / down / left / right | 12 / 14 / 14 / 15 | shoot | **0** |
+| wall stops you | 11 | kill | **0** |
+| strafe (A held) | **1** | gem | **0** |
+| doorway | 10 | hit / GAME OVER | **0 / 0** |
+| come back: same room | 3 | all | **80/208** |
+
+Hero drawn where and as the engine draws it in 84.7% of frames; 56 phantom slides or
+tally pixels in controls.
+
+- **It walks and goes through doors; it does none of the rest.** After B it draws no
+  shot at all (0 new shot pixels in every plan we counted), and the tally never gains a
+  pixel for a kill or a gem -- the one-pixel counter the other models barely learned
+  either (the explorer model 0/32 on treasure, F33; the jungle models 0-1/16 kills, F58). Hits and GAME OVER are almost unseen in its data
+  (a death in 1.7% of clips, GAME OVER in 0.1%, `games/coverage.py`).
+- **Strafe 1/16:** with A held it turns anyway. Random keys tap A (every ~16 frames) and
+  never hold it; only the bot holds A, while lining up a shot. The control (the d-pad
+  alone turns) is right 14/16, so it reads the d-pad, not A.
+- **Come back 3/16:** it goes through late, comes back late, and the room it comes back
+  to is often not the one it left (48-80% of pixels). In its controls, a hero standing in
+  a doorway with nothing pressed sometimes walks through anyway.
+- **Noise:** re-rolling the 16 come-back scenarios with other sampling noise gave 13/16
+  controls right against 9/16 -- a single score moves by a few per mechanic (F34).
+
+**A reader fix on the way.** The first scoring counted any one new pixel in the shot
+colour as a shot, and the model draws stray single pixels: shoot's controls read 9/16.
+A real shot is 2 pixels, so onset now needs 2 (engine still 208/208, key-blind 0/208);
+the controls read 12/16, the passes unchanged (the model never shoots).
+
+**Lesson.** A benchmark finds what the loss can't: val 0.024 and clean rollouts, yet 5
+of 13 mechanics at zero. The fixes are the data's, not the model's: hold A in random
+keys, and more deaths (as `random_hud` gave the run-and-gun more of its HUD). Commit:
+this one.

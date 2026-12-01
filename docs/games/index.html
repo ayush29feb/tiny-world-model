@@ -239,12 +239,15 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       </article>
 
       <article class="game" id="dungeon">
-        <header><h3>Dungeon</h3><span class="status none">No model yet</span></header>
+        <header><h3>Dungeon</h3><span class="status model">Model · benchmark</span></header>
         <div class="screen"><img src="img/dungeon.gif" width="288" height="192" alt="The real Dungeon: the hero walks a room and shoots a monster."></div>
         <p>Walk an endless grid of rooms. Walking through a doorway slides the next room in. Monsters wake up and come for you, and killed monsters and taken gems stay gone when you come back.</p>
         <p class="keys">D-pad walks · B shoots · A holds your facing</p>
         <div class="worlds"><img src="img/dungeon-worlds.png" width="786" height="128" alt="Four random Dungeon worlds."></div>
-        <dl><dt>In clips</dt><dd>You fire in 69% of clips, a kill in 22%, a new room in 16%. Dying is almost unseen: a death in 1.7% of clips and GAME OVER in 0.1%.</dd></dl>
+        <dl>
+          <dt>In clips</dt><dd>You fire in 69% of clips, a kill in 22%, a new room in 16%. Dying is almost unseen: a death in 1.7% of clips and GAME OVER in 0.1%.</dd>
+          <dt>Benchmark</dt><dd>13 mechanics in the classic look, 208 scenarios. A model trained on the classic look scores 80/208: it walks and goes through doorways, but never draws a shot, never counts a kill or a gem, and turns even with A held.</dd>
+        </dl>
       </article>
     </div>
   </section>
@@ -373,7 +376,7 @@ python -m games.explore.bench check --look classic
 
 <span class="c"># what the training clips contain, every game</span>
 python -m games.coverage --clips 2000</pre>
-    <p>The shared part is <code>games/bench.py</code>: scenarios, plan against control, saving, scoring and the checks. Each game adds its mechanics, its readers and how to find starts (<code>games/gunner/bench.py</code>, <code>games/explore/bench.py</code>). Sky Raid, Glide, Crossing, Ascent, Cavern and Dungeon don't have benchmarks yet.</p>
+    <p>The shared part is <code>games/bench.py</code>: scenarios, plan against control, saving, scoring and the checks. Each game adds its mechanics, its readers and how to find starts (<code>games/gunner/bench.py</code>, <code>games/explore/bench.py</code>). The dungeon's is <code>games/dungeon_bench.py</code> (13 mechanics, the classic look). Sky Raid, Glide, Crossing, Ascent and Cavern don't have benchmarks yet.</p>
   </section>
 
   <footer>Updated 29 Nov 2026. Game clips are the real engines in the classic look, played by their bots. Benchmark examples are real scenarios from the sets above. All images are made by <code>docs/games/make.py</code>. <a href="../">Back to tiny-world-model</a></footer>

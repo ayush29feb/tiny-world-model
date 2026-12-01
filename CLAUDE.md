@@ -68,6 +68,7 @@ games/
   ascent.py        rising-camera platform climber  (Ascent, AscentBot)
   cavern.py        thrust ship in an endless cave   (Cavern, CavernBot)
   dungeon.py       rooms that slide in, top-down    (Dungeon, DungeonBot)
+  dungeon_bench.py the dungeon's mechanics benchmark (benchmarks/dungeon-classic)
   pixelart.py      hand-drawn sprite templates, recoloured per world
   registry.py      every game: make, keys, bot, looks, tunable numbers, warmup
   launcher.py      one pygame window to play and tune any game
@@ -113,7 +114,8 @@ configs/           Hydra: train.yaml, and groups game/ (dino explore gunner mix)
 modal_app.py       submit a training run to a GPU on Modal (the other way to train)
 modal_board.py     watch Modal runs in TensorBoard on this machine, live
 COURSE.md          the tutorial plan: modules, episodes, "break it" ablations, video list
-benchmarks/        frozen mechanics benchmarks: <game>-<look> (gunner, explore x classic, random)
+benchmarks/        frozen mechanics benchmarks: <game>-<look> (gunner, explore x classic, random;
+                   dungeon-classic)
 tests/             engine, data, model and training tests; no pygame needed
 ```
 
@@ -458,8 +460,20 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
   half the usual texture detail (full detail was 25% busy). Bot survives 3,000 frames.
   **A model:** `dungeon-classic-dit512x12` (`experiment=dungeon_classic`: classic look
   only, 512 x 12, 17k steps, lr 5e-4 after 1e-3 diverged; val 0.0238, rollout 0.0218;
-  F60). Clean frames, walks with the keys, invents unseen rooms. No dungeon benchmark
-  yet, and not in the browser.
+  F60). Clean frames, walks with the keys, invents unseen rooms. Not in the browser.
+  **Benchmark** (`games/dungeon_bench.py`, `benchmarks/dungeon-classic`; F61): 13
+  mechanics x 16 -- walk x4, wall stops you, strafe (A held keeps the facing; control:
+  the d-pad alone turns), doorway (the room slides the same way within 2 frames), shoot,
+  kill, gem, hit, GAME OVER, come back through a doorway (the room is 90%+ the engine's).
+  Readers: the hero by its sprites where its own colour is (a vote, 0.3 ms a frame), a
+  slide by the 8 px shift lining up two frames (on its last frame the engine's counter
+  is already 0), shots as 2+ new pixels of the shot colour away from the hero, the
+  run-and-gun's tally and lives readers. Engine 208/208, key-blind 0/208, readers 100%
+  (lives 99.5%: misread during slides, which no lives scenario has). One-file games'
+  benches are `games/<game>_bench.py` (`core.game_of` tries both). `python -m
+  games.dungeon_bench build|check`; `python -m tiny_world_model.bench CKPT --set
+  dungeon-classic` (~4 min on MPS). The dungeon model: **80/208** -- walking 55/64, wall
+  11, doorway 10, come back 3, strafe 1, and 0 for shoot, kill, gem, hit and GAME OVER.
 
 ## The run-and-gun (`games/gunner/`)
 

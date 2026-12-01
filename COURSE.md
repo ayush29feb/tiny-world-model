@@ -385,7 +385,7 @@ plan and a control from the same start; the engine must show the event with the 
 and not the control; readers read engine and model frames with the same code; pass =
 plan and control both right. Sanity: engine 100%, key-blind model fails every key
 mechanic.
-- Have: F32, F33 `[built]`.
+- Have: F32, F33 `[built]`; the dungeon's (F61), where a key-blind model scores 0/208.
 
 **E7.3 How noisy is one score?** Sampling noise alone moves a 192-scenario score by up
 to 15. Read curves, not points.
