@@ -1868,3 +1868,30 @@ keep the parameter count up. This tested whether that buys quality at equal cost
   comparison in bf16, or with patch-size-aware input/output layers (a small conv
   stem, or per-frame decoding), which is where a bigger patch would have to win.
   Commit: this one.
+
+### 59. The 90/160 jungle model goes in the browser (2026-12-01)
+
+**What we did.** Exported `jungle-shape-2x8x8-d512` (F58; EMA, step 17,000) with
+`python -m tiny_world_model.web CKPT docs/gunner/model`, replacing the 81/160 model
+from F42. Same size (58.16M parameters, 512 x 12, 8 heads), so the same two weight
+files (89.6 + 26.7 MB) and the same page; only the graph changed, which now carries
+QK-norm (two RMSNorms a block, before RoPE). `prompts.bin` came out byte-identical:
+the prompts are the jungle's, seeded, and the look is read from the checkpoint.
+
+**What we measured.**
+- `OnnxStream` (the page's loop in Python, the export's float16 weights) against
+  `Stream` on the same float16-rounded model, 2 prompts x 10 blocks, 4 Euler steps,
+  keys R / RJ / RS: **20/20 tubelet-frames identical**. The QK-norm path in `web.py`
+  had only been tested on a toy model before.
+- In the app's Chromium on an M-series Mac, WebGPU: 144-150 ms per 2-frame block,
+  13 fps on screen (F42's model read ~190 ms; same size, so the difference is the
+  machine's state, not the model). Run, fire and jump answer their keys; a jump onto
+  a ledge lands and stays on it.
+
+**Surprise.** None in the export. Once, right after starting, the hero was drawn
+near the top of the sky and blinking -- the model's idea of a respawn; the engine
+puts you back where you last stood. Not measured how often.
+
+**Lesson.** A same-shape model swaps into the browser with one command and one check
+(`OnnxStream` vs `Stream`); the check is what makes a new graph op (QK-norm here) safe
+to ship. Commit: this one.

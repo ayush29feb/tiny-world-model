@@ -185,10 +185,10 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       <article class="game wide">
         <h3>Run-and-gun, in the jungle</h3>
         <div class="screen dark"><img src="gunner/img/hero.gif" width="288" height="192" alt="A generated run-and-gun: the hero runs right past soldiers and bunkers, jumps, fires, then turns and fires left."></div>
-        <p>A 64 × 96 side-scroller in 16 colours. Run, jump and fire through a night jungle of hills, water pits, soldiers and bunkers. This model trained on the jungle only. It runs both ways and jumps and fires on cue. What follows from your actions mostly isn't learned yet: walls rarely stop you, shots rarely kill, and it almost never draws a death.</p>
+        <p>A 64 × 96 side-scroller in 16 colours. Run, jump and fire through a night jungle of hills, water pits, soldiers and bunkers. This model trained on the jungle only, from scratch in one run. It runs both ways and jumps and fires on cue, rapid fire included. What follows from your actions is starting to show -- it sometimes draws a death and GAME OVER -- but walls rarely stop you and shots rarely kill.</p>
         <div class="stats">
-          <div class="stat"><b>81/160</b><span>mechanics benchmark scenarios passed (key-blind: 32)</span></div>
-          <div class="stat"><b>16/16 · 15/16</b><span>jumps and shots on cue</span></div>
+          <div class="stat"><b>90/160</b><span>mechanics benchmark scenarios passed (key-blind: 32)</span></div>
+          <div class="stat"><b>16/16 · 14/16</b><span>jumps and shots on cue</span></div>
         </div>
         <div class="links"><a class="primary" href="gunner/">Play</a><a href="games/">The game and its benchmark</a></div>
       </article>
@@ -225,7 +225,7 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
         <time datetime="2026-12-01">1 Dec 2026</time>
         <div>
           <h3><span class="tag">RUN-AND-GUN</span>Bigger tokens are faster, and worse<span class="latest">LATEST</span></h3>
-          <p>Training was waiting on data more than half the time, and the attention kernel was computing the masked half of every frame's attention and then discarding it. With both fixed, we asked whether fewer, bigger tokens would buy more model for the money. Three jungle models trained from scratch for 30 GPU-minutes each: today's 8 × 8 patches at 512 wide, 8 × 16 at 768, and 16 × 16 at 1024. The bigger patches trained up to 1.5× more clips a second, but at every matched minute they were behind (0.22 against 0.09 after ten minutes), and both blew up. Today's shape didn't, and became the best jungle model yet: 90 of 160 benchmark scenarios against the shipped model's 81, with rapid fire, deaths and GAME OVER starting to show. <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Findings 55–58</a></p>
+          <p>Training was waiting on data more than half the time, and the attention kernel was computing the masked half of every frame's attention and then discarding it. With both fixed, we asked whether fewer, bigger tokens would buy more model for the money. Three jungle models trained from scratch for 30 GPU-minutes each: today's 8 × 8 patches at 512 wide, 8 × 16 at 768, and 16 × 16 at 1024. The bigger patches trained up to 1.5× more clips a second, but at every matched minute they were behind (0.22 against 0.09 after ten minutes), and both blew up. Today's shape didn't, and became the best jungle model yet: 90 of 160 benchmark scenarios against the shipped model's 81, with rapid fire, deaths and GAME OVER starting to show. It is the model in the browser now, same size and speed as the one it replaces. <a href="gunner/">Play it</a> · <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Findings 55–59</a></p>
         </div>
       </li>
       <li>
