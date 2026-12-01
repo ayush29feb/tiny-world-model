@@ -60,6 +60,7 @@ from games.dino.measure import (
     read_score,
     shows_game_over,
 )
+from games.palette import PALETTE
 from tiny_world_model.dit import DiT, DiTConfig
 from tiny_world_model.flow import Stream, with_reference
 from tiny_world_model.tokenizer import Patching
@@ -541,11 +542,162 @@ def new_stream(
     model: DiT, prompts: Prompts, steps: int, seed: int, clear: int = 0
 ) -> tuple[Stream, np.ndarray]:
     frames, actions = prompts.next(clear)
+    return start_stream(model, frames, actions, steps, seed), frames
+
+
+def start_stream(model: DiT, frames: np.ndarray, actions: np.ndarray, steps: int, seed: int,
+                 reference: np.ndarray | None = None) -> Stream:
+    """A Stream from prompt frames (F, H, W) and the keys between them (F - 1). A model
+    with a reference (DiTConfig.reference) gets `reference` (H, W) as its picture of
+    the world, or the prompt's first frame if none is given."""
     gen = torch.Generator(device=next(model.parameters()).device).manual_seed(seed)
-    shown, keys = with_reference(  # a reference: the prompt's first frame
-        model, torch.from_numpy(frames)[None], torch.from_numpy(actions)[None])
-    stream = Stream(model, shown, keys, steps=steps, generator=gen)
-    return stream, frames
+    shown, keys = torch.from_numpy(frames)[None], torch.from_numpy(actions)[None]
+    if model.config.reference and reference is not None:
+        pt = model.config.patching.patch_t
+        ref = torch.from_numpy(np.ascontiguousarray(reference))[None, None].expand(1, pt, -1, -1)
+        null = torch.full((1, pt), model.config.actions, dtype=keys.dtype)
+        shown, keys = torch.cat([ref, shown], dim=1), torch.cat([null, keys], dim=1)
+    else:
+        shown, keys = with_reference(model, shown, keys)  # the prompt's first frame
+    return Stream(model, shown, keys, steps=steps, generator=gen)
+
+
+def still_prompt(picture: np.ndarray, frames: int = PROMPT_FRAMES) -> tuple[np.ndarray, np.ndarray]:
+    """A prompt that is one picture held still, nothing pressed: to start the world
+    from a painted reference rather than from the real frames it was taken from."""
+    return np.stack([picture] * frames), np.zeros(frames - 1, np.int64)
+
+
+class Painting:
+    """The reference editor's state, without a window (so it can be tested): an image
+    of palette indices, the colour and brush in hand, an undo history, and whether
+    the game starts from the painted picture or from the real frames."""
+
+    def __init__(self, image: np.ndarray, colours: int = 16) -> None:
+        self.original = image.copy()
+        self.image = image.copy()
+        self.colours = colours
+        self.colour = int(np.bincount(image.ravel(), minlength=colours).argmax())
+        self.brush = 1
+        self.history: list[np.ndarray] = []
+        self.from_picture = True
+
+    def begin_stroke(self) -> None:
+        self.history.append(self.image.copy())
+        del self.history[:-50]
+
+    def paint(self, x: int, y: int) -> None:
+        h, w = self.image.shape
+        r = self.brush // 2
+        self.image[max(0, y - r):min(h, y - r + self.brush),
+                   max(0, x - r):min(w, x - r + self.brush)] = self.colour
+
+    def fill(self, x: int, y: int) -> None:
+        """Flood the region of one colour around (x, y), 4-connected."""
+        old = int(self.image[y, x])
+        if old == self.colour:
+            return
+        h, w = self.image.shape
+        todo = [(y, x)]
+        while todo:
+            yy, xx = todo.pop()
+            if 0 <= yy < h and 0 <= xx < w and self.image[yy, xx] == old:
+                self.image[yy, xx] = self.colour
+                todo += [(yy + 1, xx), (yy - 1, xx), (yy, xx + 1), (yy, xx - 1)]
+
+    def pick(self, x: int, y: int) -> None:
+        self.colour = int(self.image[y, x])
+
+    def undo(self) -> None:
+        if self.history:
+            self.image = self.history.pop()
+
+    def reset(self) -> None:
+        self.begin_stroke()
+        self.image = self.original.copy()
+
+
+EDIT_ZOOM = 6  # screen pixels per game pixel in the editor
+EDIT_HELP = ("left: paint   right: pick colour   F+click: fill   [ ]: brush   U: undo   "
+             "O: original",
+             "T: start from {}   Enter: play   N: another world   Esc: quit")
+
+
+def edit_reference(pygame, painting: Painting) -> str:
+    """The paint window. Returns "play", "new" or "quit"."""
+    h, w = painting.image.shape
+    z = EDIT_ZOOM
+    swatch = w * z // painting.colours
+    size = (w * z, h * z + swatch + 44)
+    screen = pygame.display.set_mode(size)
+    pygame.display.set_caption("Paint the reference: the picture of the world the model is shown")
+    font = pygame.font.SysFont(None, 18)
+    painting_down = False
+
+    def at(pos):
+        x, y = pos[0] // z, pos[1] // z
+        return (x, y) if 0 <= x < w and 0 <= y < h else None
+
+    def draw():
+        screen.fill(BACKGROUND)
+        rgb = PALETTE[painting.image].repeat(z, 0).repeat(z, 1)
+        screen.blit(pygame.surfarray.make_surface(rgb.swapaxes(0, 1)), (0, 0))
+        for i in range(painting.colours):
+            box = pygame.Rect(i * swatch, h * z, swatch, swatch)
+            pygame.draw.rect(screen, tuple(int(c) for c in PALETTE[i]), box)
+            if i == painting.colour:
+                pygame.draw.rect(screen, (255, 255, 255), box, 3)
+                pygame.draw.rect(screen, (0, 0, 0), box, 1)
+        start = "the painted picture" if painting.from_picture else "the real frames"
+        lines = [EDIT_HELP[0], EDIT_HELP[1].format(start) + f"   brush {painting.brush}px"]
+        for i, line in enumerate(lines):
+            screen.blit(font.render(line, True, FOREGROUND), (6, h * z + swatch + 6 + 18 * i))
+        pygame.display.flip()
+
+    draw()
+    while True:
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return "quit"
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    return "quit"
+                if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_p):
+                    return "play"
+                if event.key == pygame.K_n:
+                    return "new"
+                command = event.mod & (pygame.KMOD_CTRL | pygame.KMOD_META)
+                if event.key == pygame.K_u or (event.key == pygame.K_z and command):
+                    painting.undo()
+                elif event.key == pygame.K_o:
+                    painting.reset()
+                elif event.key == pygame.K_t:
+                    painting.from_picture = not painting.from_picture
+                elif event.key == pygame.K_LEFTBRACKET:
+                    painting.brush = max(1, painting.brush - 1)
+                elif event.key == pygame.K_RIGHTBRACKET:
+                    painting.brush = min(8, painting.brush + 1)
+            elif event.type == pygame.MOUSEBUTTONDOWN:
+                x, y = event.pos
+                if y >= h * z and y < h * z + swatch:  # the palette
+                    painting.colour = min(x // swatch, painting.colours - 1)
+                elif (p := at(event.pos)) is not None:
+                    if event.button == 3:
+                        painting.pick(*p)
+                    elif event.button == 1:
+                        painting.begin_stroke()
+                        if pygame.key.get_pressed()[pygame.K_f]:
+                            painting.fill(*p)
+                        else:
+                            painting.paint(*p)
+                            painting_down = True
+            elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                painting_down = False
+            elif (event.type == pygame.MOUSEMOTION and painting_down
+                  and (p := at(event.pos)) is not None):
+                painting.paint(*p)
+            draw()
+        time.sleep(0.01)
 
 
 def timed_step(stream: Stream, keys: np.ndarray) -> tuple[np.ndarray, float]:
@@ -747,11 +899,40 @@ def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int,
     pygame.init()
     clock = pygame.time.Clock()
     runs = 0
-    stream, prompt = new_stream(model, prompts, steps, seed, spec.clear)
+    # A model with a reference is shown a picture of its world. It starts as a real
+    # frame of the level and can be painted over in the editor (E) before playing.
+    has_reference = model.config.reference
+    real = prompts.next(spec.clear)  # (frames, keys) of a real start
+    painting: Painting | None = None
+
+    def build() -> tuple[Stream, np.ndarray]:
+        if not has_reference:
+            return start_stream(model, *real, steps, seed + runs), real[0]
+        f, a = still_prompt(painting.image) if painting.from_picture else real
+        return start_stream(model, f, a, steps, seed + runs, painting.image), f
+
+    def edit() -> bool:
+        """The paint window until Enter (True) or quit (False); N swaps the world."""
+        nonlocal real, painting
+        while True:
+            if painting is None:
+                painting = Painting(real[0][0])
+            choice = edit_reference(pygame, painting)
+            if choice == "new":
+                real, painting = prompts.next(spec.clear), None
+                continue
+            return choice == "play"
+
+    if has_reference and not edit():
+        pygame.quit()
+        return
+    stream, prompt = build()
     tape: list[tuple[int, bool]] = []
     first = picture(prompt[-1], [(0, False)], "", scale, spec)
-    screen = pygame.display.set_mode((first.shape[1], first.shape[0]))
+    play_size = (first.shape[1], first.shape[0])
+    screen = pygame.display.set_mode(play_size)
     pygame.display.set_caption(f"{spec.name}, as the model imagines it")
+    help_note = "R: restart  E: edit picture  N: new world" if has_reference else "R: restart"
 
     def show(rgb):
         screen.blit(pygame.surfarray.make_surface(rgb.swapaxes(0, 1)), (0, 0))
@@ -772,23 +953,37 @@ def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int,
     next_show = time.perf_counter()
     running = True
     while running:
-        restart = False
+        restart = editing = new_world = False
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
             elif event.type == pygame.KEYDOWN:
                 if event.key in (pygame.K_ESCAPE, pygame.K_q):
                     running = False
-                elif event.key in (pygame.K_r, pygame.K_n) or (
+                elif event.key == pygame.K_e and has_reference:
+                    editing = True
+                elif event.key == pygame.K_n:
+                    new_world = True
+                elif event.key == pygame.K_r or (
                         over >= RESTART_DELAY_FRAMES
                         and event.key in (pygame.K_SPACE, pygame.K_UP, pygame.K_RETURN)):
                     restart = True
                 elif spec.tapped(pygame, event.key) is not None:
                     new = spec.tapped(pygame, event.key)
                     tapped = spec.combine(tapped, new) if spec.combine and tapped else new
-        if restart:
+        if not running:
+            break
+        if restart or editing or new_world:
             runs += 1
-            stream, prompt = new_stream(model, prompts, steps, seed + runs, spec.clear)
+            if not has_reference:
+                stream, prompt = new_stream(model, prompts, steps, seed + runs, spec.clear)
+            else:
+                if new_world:
+                    real, painting = prompts.next(spec.clear), None
+                if (new_world or editing) and not edit():
+                    break
+                stream, prompt = build()
+                screen = pygame.display.set_mode(play_size)
             play_prompt()
             queue.clear()
             job, over, tapped = None, 0, None
@@ -800,7 +995,7 @@ def interactive(model: DiT, steps: int, scale: int, fps: int, seed: int,
             tape.append((key, False))
             over = over + 1 if spec.crashed(frame) else 0
             note = ("GAME OVER: Space to restart" if over >= RESTART_DELAY_FRAMES
-                    else f"{took:.0f} ms / 2 frames   R: restart")
+                    else f"{took:.0f} ms / 2 frames   {help_note}")
             show(picture(frame, tape, note, scale, spec))
             next_show = max(next_show + frame_time, now)
             continue
