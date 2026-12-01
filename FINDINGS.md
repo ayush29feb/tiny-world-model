@@ -1679,7 +1679,7 @@ validation, samples and saves), so their difference is the overhead.
   for the GPU, so it read 0% in 34 of 610 windows and under 90% in 101 -- and those
   windows ran at 268 clips/s against 274. It looks like data stalls and isn't.
 - **Not data-bound, though that was the first guess** (and what the compute-budget page
-  said at first). Per laptop core: styles 89 clips/s, styles + reference frame 54, +
+  said at first). **Wrong -- F56 measured it: data-bound, 55-66% of the time waiting.** Per laptop core: styles 89 clips/s, styles + reference frame 54, +
   sprite sheet 79, jungle 90; with 11 workers every stream can make ~590-980, far above
   any run. The decisive pair: the sprite-sheet run (34 frames, cheap data) did 309,
   the reference run (34 frames, expensive data) 322. For the sheet run to be data-bound
@@ -1703,3 +1703,46 @@ validation, samples and saves), so their difference is the overhead.
   sampled at a sync point measures the sync; one natural experiment in old logs (sheet
   vs frame reference) beat a plausible story; profile the loop you run, not a copy.
   Commit: this one.
+
+### 56. The profiler on the real loop: the 31k run was data-bound after all (2026-12-01)
+
+Two 65-step runs on an H100 (12 CPUs, 11 workers, compiled) of the plan's last stage --
+styles, causal, keys, QK-norm, `context_prob` 0.5 -- with and without the reference frame,
+`profile.at=60` (F55's profiler), validation, samples and checkpoints off. ~3 min and
+~$0.25 each (the first reference launch never spawned and cost nothing).
+
+- **The data wait settles it.** While the loader drained the batches its workers made
+  during compiling (steps 10-30), the reference model ran **442-446 clips/s = 253 TFLOPS
+  (26% MFU)**, data wait 0%. From step 40 on: **226-229 clips/s, data wait 54-66%**. The
+  GPU sat idle more than half the time. Without the reference: 511-513, then 288-313
+  with data wait 36-59%. The 31k run's 273 clips/s was the workers' ceiling, not the model.
+- **F55's reasoning was wrong** because laptop per-core rates don't transfer: 11 Modal
+  workers made ~228 reference clips/s (~21 a worker, against 54 on a laptop core) and
+  ~300 plain ones (~27 against 89). The "decisive" sheet-vs-frame pair compared two
+  data-bound runs. A plausible chain of inference from logs lost to one direct reading.
+- **What the GPU does with a step** (5 recorded steps, kernel time by family):
+
+  | | no reference | reference |
+  |---|---|---|
+  | GPU time a step | 133 ms (481 clips/s) | 155 ms (413 clips/s) |
+  | GPU busy within the recorded steps | 99% | 99% |
+  | attention (cuDNN flash SDPA, sm90) | 37% | **42%** |
+  | compiled elementwise (Triton) | 32% | 29% |
+  | matmuls (GEMM) | 25% | 23% |
+  | optimizer + EMA, copies, the rest | 6% | 6% |
+
+- **The reference costs 16.5% on the GPU for 8% more FLOPs, and attention is most of it:**
+  326 against 244 ms over the window (+34%, for +13% token pairs); the backward kernel
+  2.9 -> 4.0 ms a call. 1,632 tokens is 25.5 of cuDNN's 64-token tiles (1,536 is exactly
+  24), a likely cause, not tested. The attention kernel is cuDNN's flash SDPA, not a slow
+  fallback, but it computes the masked half of the block-causal pairs and discards it.
+- **What it's worth.** Fed, the 31k run would have gone at ~410-440 clips/s instead of
+  273: ~1.3 h instead of 2.0 h, ~$3.5 of its ~$10. In order: (1) feed it -- more CPU
+  cores (12 more cost ~$0.56/h against the H100's ~$3.95) or cheaper clips (a reference
+  frame replays the level from its start for 0-900 bot frames); (2) attention, 42% of
+  the GPU's time -- FlexAttention can skip the masked blocks, and padding to a tile
+  multiple is cheap to test; (3) the elementwise share, 29%.
+- **Lesson:** measure the thing directly before reasoning about it. The data-wait column
+  answered in 60 steps what a day of logs and per-core benchmarks got backwards.
+  Profiles: `artifacts/profile/{ref,noref}/` locally, `runs/profile-keys-*` on the
+  volume. Commit: this one.

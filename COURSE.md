@@ -77,8 +77,9 @@ CUDA time in elementwise ops and copies. `torch.compile` 1.65x and 22% less memo
 flash attention only on sm80+ (part of why the A100 beats the T4 7.1x); an explicit
 causal mask rules flash out (-37% at width 256 on an A100).
 - Have: F4, CLAUDE.md, F55 (the 31k plan run profiled from its logs: 90% of billed time
-  is steady training at 16% MFU, eval and saves 3%; data was not the limit; "GPU busy"
-  read 0% one window in six whatever the speed). Tool: `profile.at=<step>` in any run,
+  is steady training at 16% MFU, eval and saves 3%; "GPU busy" read 0% one window in
+  six whatever the speed); F56 (a 65-step profile showed it data-bound after all: the
+  loader idles the GPU 55-66% of the time -- the logs' "not data-bound" was wrong). Tool: `profile.at=<step>` in any run,
   `data wait` in every log line. Break it: a per-step `.item()` in the loop `[partial]`.
 
 **E1.5 Width raises utilization; batch doesn't.** 128 -> 512 wide took MFU 11% ->
