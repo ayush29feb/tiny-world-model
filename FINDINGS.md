@@ -2168,3 +2168,74 @@ settings. Not trained yet.
 (here it does: the game follows B, though a fifth of presses die in a wall, out of
 sight). Then boost by keeping, with the key source fixed first, and re-measure after
 each change: one boost can starve another. Commit: this one.
+
+### 63. A model a quarter the size at the same compute: 3x worse loss, better play (2026-12-02)
+
+**Question.** Is 512 x 12 too big for the compute we spend? Trained at the jungle model's
+exact budget (F58: 17,000 steps of 0.527 TFLOP clips, 5.73e17 FLOPs), would a smaller
+model do as well for the same money?
+
+**What we did.** `jungle-size-256x12`: 256 x 12 (14.7M parameters, a quarter), 0.176
+TFLOP a clip, so 50,770 steps for the same FLOPs; otherwise F58's recipe (jungle, from
+scratch, QK-norm, flex, compiled, batch 64, 1e-3 wsd, H100 with 40 CPUs). A 384 x 12 run
+was launched first and stopped during start-up to go smaller first (under $1).
+- 1,330 clips/s at 235 TFLOPS, data wait 0% -- against 512's ~609 clips/s at ~320
+  TFLOPS. A third of the FLOPs a clip but only 2.2x the clips: the smaller model keeps
+  the GPU less busy, so equal FLOPs took ~40 GPU-minutes against 30.
+- **At 1e-3 it diverged too.** The peak gradient norm jumped to 0.23-0.37 at step
+  17,550 (from ~0.04), 1.8 at 19,450, the loss to 1.08 at 19,500; it recovered, then
+  went NaN at 26,000. Rewound to step 15,000 (the last checkpoint before the first
+  warning) and on at 5e-4. It went NaN again at **48,700, in the cooldown, at lr
+  ~1.6e-4 with gradients ~0.008** -- not the rate this time; fp16 overflow in the
+  forward is the suspect (not isolated). Its last checkpoint, step 45,000 (89% of the
+  budget, mid-cooldown, EMA val 0.0752; 0.0748 at 48,000), is the model scored.
+- Cost: ~$8 (384 start-up, the 1e-3 attempt to step 26,000, the 5e-4 rest).
+
+**What we measured.** EMA validation loss at equal compute, the same clips:
+
+| FLOPs | 256 x 12 | 512 x 12 |
+|---|---|---|
+| 4.5e16 | **0.197** | 0.239 |
+| 1.8e17 | 0.090 | 0.093 |
+| 2.9e17 | 0.081 | 0.082 |
+| 4.1e17 | 0.077 | **0.038** |
+| 5.3e17 | 0.075 | **0.023** (0.020 at 5.7e17) |
+
+Ahead early, level at 1.8-2.9e17, then flat (0.081 -> 0.075 over the last half, its
+cooldown included) while 512 fell 4x. Training loss, though, stayed level the whole
+way (~0.012-0.013 at 4-5e17). Training loss averages mostly noisy inputs (median t =
+0.25: the layout); validation is ~75% the nearly clean level (the detail). The small
+model keeps up on layout and not on detail.
+
+Jungle benchmark, three sampling seeds each:
+
+| of 16 | 256 x 12 | 512 x 12 |
+|---|---|---|
+| run right / left | 16 / 16 | 15-16 / 16 |
+| **wall stops you** | **15, 15, 15** | **2, 5, 6** |
+| jump / shoot / rapid fire | 15-16 / 14-16 / 13-14 | 16 / 13-14 / 10-15 |
+| kill / death / GAME OVER | 3 / 6-7 / 1-5 | 1-2 / 5-7 / 1-3 |
+| enemy fires | 0 | 1 |
+| **all** | **108, 101, 103 (mean 104)** | **90, 88, 93 (mean 90)** |
+
+Hero drawn right 98.1% of frames (512: 95.2%).
+
+**Surprise.** A model with 3x the validation loss plays better: 14 more scenarios,
+nearly all walls. Without walls the two are level (~89 vs ~86). Validation loss, the
+number every run and the scaling notes are judged by, ranked them the wrong way round.
+
+**What it does and doesn't say.**
+- Two things changed at once: size, and the rate (256 spent its last 70% at 5e-4; 512
+  stayed at 1e-3). The dungeon's 512 at 5e-4 also stopped walls well (11/16, F61), so
+  the lower rate may be what fixed walls, not the size. Untested: 512 at 5e-4 on the
+  jungle.
+- One budget, one seed of training each.
+- At equal *dollars*, 256 is worse off: ~33% more GPU time for the same FLOPs.
+
+**Lessons.** (1) **Score play, not loss**: the loss said 512 by 3x; the benchmark said
+256 by 14. A size or recipe decision made on validation loss alone would have gone the
+wrong way. (2) **1e-3 is unstable at every size here**: 512 jungle spiked twice, 512
+dungeon and 256 jungle went NaN. Start at 5e-4. (3) A NaN at a low rate with small
+gradients points at fp16, not the optimizer: bf16 is the next thing to try. (4)
+Smaller is cheaper to play: 4x fewer parameters, ~3x faster per block in the browser.
+Commit: this one.

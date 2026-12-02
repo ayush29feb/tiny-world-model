@@ -518,6 +518,10 @@ lives, then GAME OVER and the frame freezes. The best jungle model,
 `jungle-shape-2x8x8-d512` (from scratch, 17k steps, QK-norm, flex; val 0.0202,
 **90/160**, rapid fire 14/16, deaths 6/16; F58), plays in the browser at `docs/gunner/`
 (F59). It replaced `gunner-jungle-buttons-dit512x12-causal` step 10k (81/160, F42).
+A quarter the size at the same compute, `jungle-size-256x12` (step 45,000 of 50,770; 1e-3
+to NaN at 26k, then 5e-4 from 15k, NaN again in the cooldown) has 3x the validation loss
+(0.075 vs 0.020) but scores **104/160** on the benchmark (three seeds; 512: 90), almost all
+walls (15 vs 2-6) -- F63. Not in the browser.
 
 - **Frame 64 x 96 `uint8`, the explorer's palette and shape**, so 96 tokens a
   2-frame block and the same model fits. Lives top left (yellow medals), one yellow

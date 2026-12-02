@@ -384,8 +384,11 @@ never spiked again `[measured, F58, F60]`. A lower peak also shrinks what the co
 buys (22% under the flat-rate fit against 38%, F60). A proper curve sweeps the rate per
 size `[open]`.
 
-**E6.5 Compute-optimal: params vs steps vs data.** `[open]` -- needs runs to
-convergence at several sizes.
+**E6.5 Compute-optimal: params vs steps vs data.** One budget measured (F63): at the
+jungle model's 5.7e17 FLOPs, 256 x 12 (50,770 steps) against 512 x 12 (17,000). Loss says
+512 by 3x (0.075 vs 0.020); the benchmark says 256 by 14 (104 vs 90, three seeds), almost
+all walls. Episode: "the loss picked the wrong model". `[measured, one budget]`; the
+curve needs a second budget, and 512 at 5e-4 to untangle size from the rate.
 
 ---
 
