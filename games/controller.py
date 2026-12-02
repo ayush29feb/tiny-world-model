@@ -120,12 +120,23 @@ def taps(rng: np.random.Generator, n: int, mean_gap: float) -> np.ndarray:
 
 
 def random_keys(rng: np.random.Generator, n: int, mean_hold: float, a_gap: float = 16.0,
-                b_gap: float = 8.0) -> np.ndarray:
+                b_gap: float = 8.0, hold_a: float = 0.0) -> np.ndarray:
     """`n` keys from a player who never looks at the screen: the d-pad (nothing or one
     of four directions) held for a geometric number of steps (mean `mean_hold`), A and
     B tapped -- each down for 1-2 steps after a geometric gap (mean `a_gap`, `b_gap`),
     independently. Buttons act on the press in every game, so held ones would record
     mostly presses that do nothing; taps make most of them count (the run-and-gun's
     rule, FINDINGS 37). A d-pad direction that acts as a button (up flaps in Glide,
-    jumps in Ascent and the run-and-gun) is held like the d-pad: one press a hold."""
-    return held(rng, n, mean_hold, 5) * 4 + taps(rng, n, a_gap) * 2 + taps(rng, n, b_gap)
+    jumps in Ascent and the run-and-gun) is held like the d-pad: one press a hold.
+
+    `hold_a`: the chance that A is also held down through a d-pad direction's whole
+    hold, for a game where A held means something (the dungeon's strafe: taps alone
+    almost never hold it 8 frames, FINDINGS 63). 0 draws nothing extra, so the keys are
+    the same as before."""
+    dpad, a, b = held(rng, n, mean_hold, 5), taps(rng, n, a_gap), taps(rng, n, b_gap)
+    if hold_a > 0:
+        starts = np.flatnonzero(np.r_[True, dpad[1:] != dpad[:-1]])
+        for s, e in zip(starts, np.r_[starts[1:], n], strict=True):
+            if dpad[s] and rng.random() < hold_a:
+                a[s:e] = 1
+    return dpad * 4 + a * 2 + b

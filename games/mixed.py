@@ -25,6 +25,15 @@ and bots tap too (`controller.Trigger`); keys change once per 2-frame tubelet
 (`key_frames`), so a press always lands on a tubelet's first frame; and recording
 lets go of whatever the lead-in held.
 
+**Rare events, more often (`keep`, FINDINGS 64).** Some of what a model must learn is
+in few clips (the dungeon: a gem in 1.3%, a life lost 2.4%, GAME OVER 0.2%). `keep`
+maps events (`games.events` names: "kill", "gem taken", "life lost", "GAME OVER",
+"come back", "strafe held", ...; "other" for a clip with none of them) to the chance
+a clip showing it is kept; a clip is kept by the most-kept event it shows. Whether a
+clip's keys are the bot's or random is drawn first and kept through the retries, so
+the share of random keys stays `random_keys` whatever `keep` favours. Rejected clips
+are thrown away, world and all: the cost is clips made per clip kept.
+
 Pure numpy; the PyTorch dataset is `games.mixed_dataset.MixedClips`.
 """
 
@@ -35,7 +44,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from games import controller
+from games import controller, events
 from games.registry import GAMES as REGISTRY
 from games.registry import MIX
 
@@ -59,64 +68,96 @@ class Clip:
     actions: np.ndarray  # (clip_len,) int64 controller keys, 0..19
     game: str
     random: bool  # random controller keys rather than the game's bot
+    log: tuple[frozenset[str], ...] = ()  # each step's events (games.events), if watched
 
 
 def record(game, act: Callable[[], int], to_game: Callable[[int], int],
            rng: np.random.Generator, clip_len: int, random_share: float, mean_hold: float,
-           name: str, key_frames: int = 2) -> Clip:
-    """The next `clip_len` frames of `game`, the keys as controller keys: random ones,
-    or the bot's (`act` gives a controller key), each held for whole tubelets of
-    `key_frames` frames (`controller.decides`). The buttons the game holds from the
-    unrecorded lead-in are let go first, so a first press is never silently a held one."""
-    random = bool(rng.random() < random_share)
+           name: str, key_frames: int = 2, random: bool | None = None,
+           watch: bool = False, hold_a: float = 0.0) -> Clip:
+    """The next `clip_len` frames of `game`, the keys as controller keys: random ones
+    (`random`, else drawn with `random_share`), or the bot's (`act` gives a controller
+    key), each held for whole tubelets of `key_frames` frames (`controller.decides`).
+    The buttons the game holds from the unrecorded lead-in are let go first, so a first
+    press is never silently a held one. `watch` logs each step's events in `Clip.log`
+    (the frames are the same either way)."""
+    if random is None:
+        random = bool(rng.random() < random_share)
     n = sum(controller.decides(t, key_frames) for t in range(clip_len))
     keys = (controller.random_keys(rng, n, mean_hold / key_frames, A_GAP / key_frames,
-                                   B_GAP / key_frames) if random else None)
+                                   B_GAP / key_frames, hold_a) if random else None)
     if hasattr(game, "release_buttons"):  # every game with buttons; not the explorer
         game.release_buttons()
-    frames, actions, d, k = [game.render()], [], 0, 0
+    frames, actions, d, k, log = [game.render()], [], 0, 0, []
     for t in range(clip_len):
         if controller.decides(t, key_frames):
             k = int(keys[d]) if random else act()
             d += 1
+        before = events.snapshot(game) if watch else None
         frames.append(game.step(to_game(k)))
+        if watch:
+            log.append(events.step_events(before, events.snapshot(game), k,
+                                          actions[-1] if actions else controller.key()))
         actions.append(k)
-    return Clip(np.stack(frames), np.array(actions, np.int64), name, random)
+    return Clip(np.stack(frames), np.array(actions, np.int64), name, random,
+                tuple(map(frozenset, events.clip_events(log))))
+
+
+def kept(clip: Clip, keep: dict[str, float]) -> float:
+    """The chance `clip` is kept: that of the most-kept event it shows, at least
+    `keep["other"]` (default 1)."""
+    seen = events.named(clip.log)
+    return max([p for e, p in keep.items() if e in seen] + [keep.get("other", 1.0)])
 
 
 def game_clips(name: str, seed: int, clip_len: int = 32, random_keys: float = 0.5,
-               mean_hold: float = 6.0, look: str = "random") -> Iterator[Clip]:
+               mean_hold: float = 6.0, look: str = "random",
+               keep: dict[str, float] | None = None, hold_a: float = 0.0,
+               watch: bool = False) -> Iterator[Clip]:
     """One game's clips forever, each a new world entered at a random point. `look`:
     "random" (each world its own) or one of the game's `looks`, e.g. "classic" -- one
-    look for every world, only the layout from the seed."""
+    look for every world, only the layout from the seed. `keep`: keep more of the
+    clips with rare events (see the module's docstring); `hold_a`: random keys hold A
+    through that share of d-pad holds (`controller.random_keys`); `watch`: log events.
+    With neither, the stream is the one it always was."""
     e = REGISTRY[name]
     if look not in e.looks:
         raise ValueError(f"{name} has looks {e.looks}, not {look!r}")
+    keep = dict(keep) if keep else None
     rng = np.random.default_rng(seed)
     while True:
-        game = e.make(int(rng.integers(2**31)), look)
-        bot = e.bot(np.random.default_rng(int(rng.integers(2**31))))
-        e.warmup(game, bot, rng)
-        if getattr(game, "done", False) and rng.random() > 0.1:
-            continue
-        yield record(game, lambda g=game, b=bot: e.bot_key(b, g), e.to_game, rng, clip_len,
-                     random_keys, mean_hold, name)
+        random = bool(rng.random() < random_keys) if keep else None
+        while True:
+            game = e.make(int(rng.integers(2**31)), look)
+            bot = e.bot(np.random.default_rng(int(rng.integers(2**31))))
+            e.warmup(game, bot, rng)
+            if getattr(game, "done", False) and rng.random() > 0.1:
+                continue
+            clip = record(game, lambda g=game, b=bot: e.bot_key(b, g), e.to_game, rng,
+                          clip_len, random_keys, mean_hold, name, random=random,
+                          watch=watch or bool(keep), hold_a=hold_a)
+            if not keep or rng.random() < kept(clip, keep):
+                break
+        yield clip
 
 
 def _streams(seed: int, clip_len: int, random_keys: float, games: tuple[str, ...],
-             look: str = "random") -> dict[str, Iterator[Clip]]:
+             look: str = "random", **kw) -> dict[str, Iterator[Clip]]:
     seeds = np.random.SeedSequence(seed).generate_state(len(games))
-    return {name: game_clips(name, int(s), clip_len, random_keys, look=look)
+    return {name: game_clips(name, int(s), clip_len, random_keys, look=look, **kw)
             for name, s in zip(games, seeds, strict=True)}
 
 
 def mixed_stream(seed: int, clip_len: int = 32, random_keys: float = 0.5,
                  weights: dict[str, float] | None = None,
-                 games: tuple[str, ...] = DEFAULT, look: str = "random") -> Iterator[Clip]:
+                 games: tuple[str, ...] = DEFAULT, look: str = "random",
+                 keep: dict[str, float] | None = None, hold_a: float = 0.0,
+                 ) -> Iterator[Clip]:
     """Clips forever, deterministic from `seed`, each from one of `games` picked at
-    random with `weights` (default: equal), every game in `look`."""
+    random with `weights` (default: equal), every game in `look`; `keep` and `hold_a`
+    as in `game_clips`, for every game."""
     rng = np.random.default_rng(seed)
-    streams = _streams(seed, clip_len, random_keys, games, look)
+    streams = _streams(seed, clip_len, random_keys, games, look, keep=keep, hold_a=hold_a)
     p = np.array([(weights or {}).get(name, 1.0) for name in games], float)
     p /= p.sum()
     while True:

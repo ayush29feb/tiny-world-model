@@ -2089,3 +2089,82 @@ random look is within ~3 points everywhere (deaths 2.6%, gems 1.7%, GAME OVER 0.
 0/16 means "show it more" for gems and deaths and "make it count for more" for shots.
 The fixes F61 named are the data's for strafe (hold A in random keys) and the rare
 events, and a loss or reader question for shots and the tally. Commit: this one.
+
+### 64. Does B always shoot? And more of the dungeon's rare clips (2026-12-01)
+
+**Question 1: does the data follow B?** The dungeon model never draws a shot (F61) though
+67% of its clips show one (F63). If presses often did nothing, the model could have
+learned that B is unreliable. Every B press in 3,000 classic clips (6,312 presses),
+classified by the game's state:
+
+| a B press ... | bot | random keys | all |
+|---|---|---|---|
+| fires, the shot drawn on the next frame | **87.9%** | **61.4%** | 68.1% |
+| fires into the wall it faces (or off screen in a doorway): gone the same frame, never drawn | 3.7% | **26.8%** | 21.0% |
+| comes while a room slides in (keys ignored) | -- | 8.9% | 6.6% |
+| 3 shots already out | 3.3% | 1.1% | 1.7% |
+| fires point-blank into a monster (a kill, no shot drawn) | 5.0% | 0.3% | 1.5% |
+| while dying / on GAME OVER | -- | 1.4% | 1.2% |
+
+- **The game follows the key exactly:** no shot ever appears without a press (0 in
+  3,000 clips), and every press lands on a tubelet's first frame (5,887 at odd t, the
+  rest at t = 0), as F54 set up.
+- **A third of presses draw nothing, and the biggest reason is invisible-ish.** A shot
+  starts at the hero's front edge and moves 3 px before it is drawn, so with a wall or
+  block within ~3 px ahead it is born inside it and removed in the same step. The frame
+  shows only "hero against the wall it faces", a 1-3 px distinction. Random keys walk
+  into walls a lot (a wall stops you in 65% of their clips), so 27% of their presses
+  are this. The run-and-gun's presses fire 89% (F54), and its jungle model learned
+  rapid fire (14/16, F58); the dungeon's fire 68%. A weaker signal, though most presses
+  still fire, so it doesn't explain a model that *never* draws a shot.
+- Not changed: a spark where a shot meets a wall would make every allowed press show
+  on screen, but it changes the frames `benchmarks/dungeon-classic` was built from.
+
+**Question 2: more clips of what is rare.** `games.mixed.game_clips(keep=...)` keeps a clip
+by the most-kept event it shows (`games.events` names; "other" for a clip with none), and
+throws the rest away, world and all. Whether a clip's keys are the bot's or random is
+drawn *before* the retries, so favouring kills (a bot thing, 34% of its clips against
+11%) can't tilt the stream back toward the bot and the key/state confound (F11). The
+events now come from `record(watch=True)`, which `games.coverage` uses too; the
+event reader moved to `games/events.py`. `hold_a` makes random keys hold A through a
+share of their d-pad holds, since rejection alone could only lift a held strafe from
+0.6% to ~2% (projected offline from F63's clips before writing any of it).
+
+Measured, 3,000 classic clips each, `keep` = other 0.15, kill 0.5, and 1 for gem
+taken, life lost, GAME OVER and come back:
+
+| % of clips | default | + hold_a 0.25 | **+ hold_a 0.5** |
+|---|---|---|---|
+| kill | 22.5 | 39.9 | **40.3** |
+| come back (both doorways in the clip) | 3.4 | 12.1 | **12.2** |
+| life lost | 2.4 | 8.5 | **8.5** |
+| gem taken | 1.3 | 6.1 | **6.0** |
+| GAME OVER | 0.2 | 0.8 | **0.8** |
+| strafe held 8+ frames | 0.6 | 6.4 | **13.0** |
+| a shot fired | 67.2 | 73.5 | 74.4 |
+| turns | 87.9 | 87.6 | 80.7 |
+| random-key clips | 50.0 | 50.5 | 50.6 |
+| clips/s, one core | 91.7 | 24.7 | 24.5 |
+
+- **A first try put "strafe held" in `keep` too.** With `hold_a` on it is no longer rare
+  (20-29% of clips), and every one of them was kept, which spent the retries: come back
+  fell 13.3 -> 7.0%, lives lost 7.7 -> 5.5%, GAME OVER 0.9 -> 0.3%. Keep what is rare
+  after the other changes, not before.
+- **GAME OVER stays under 1%:** a kept rate of 1 against 0.15 is at most 6.7x, and
+  0.2% x 6.7 is still small. More would need it made, not filtered (start more clips on
+  the last life).
+- **Cost:** 3.7 clips made per clip kept. The H100 box (38 workers, ~110 clips/s a core
+  unfiltered) would make ~1,100 a second against the ~565 the GPU trains on: still
+  model-bound, by an estimate, not a run.
+- **Validation is untouched:** `keep` and `hold_a` are `MixedClips` (training) settings;
+  the fixed clips come from `interleaved`, so validation losses compare with F60's.
+  With neither set, the stream is the one it always was (F63's counts re-measured
+  through the new path: identical, every event, every clip).
+
+`configs/experiment/dungeon_classic_rare.yaml` is `dungeon_classic` with these
+settings. Not trained yet.
+
+**Lesson.** Before boosting what a model misses, check that the data teaches it at all
+(here it does: the game follows B, though a fifth of presses die in a wall, out of
+sight). Then boost by keeping, with the key source fixed first, and re-measure after
+each change: one boost can starve another. Commit: this one.

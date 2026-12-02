@@ -320,6 +320,9 @@ appeared until clips started with a random HUD (0% -> 28%).
 - Have: F24, F31 (`games.coverage`) `[measured]`; F63, the dungeon's coverage beside its
   benchmark: its zeros split into common-but-tiny (shots 67% of clips, kills 22.5%) and
   rare (gems 1.3%, deaths 2.4%, GAME OVER 0.2%, a strafe held 8+ frames 0.6%) `[measured]`.
+- Have: F64, does the data follow the key? Every B press classified: no shot without a
+  press, but 21% of presses fire into the wall the hero faces and vanish unseen (27% of
+  random keys', who bump walls) `[measured]`.
 
 **E5.2 Rare events: game over, crashes, deaths.** Bots that rarely die give a model
 that never dies: 15 real crash situations, 0 drawn. Random-key clips crash 36.7%;
@@ -345,6 +348,16 @@ isn't separated yet.
 **E5.6 Throughput as a data constraint.** Themed rendering cut the run-and-gun to
 ~73 clips/s/core; the GPU waited for data with 9 workers on random looks.
 - Have: F35, CLAUDE.md.
+
+**E5.7 Keeping the rare clips.** Rejection by the rarest event a clip shows, with
+whose keys (bot or random) drawn first so the confound fix of E5.2 survives: dungeon
+kills 22.5 -> 40%, deaths 2.4 -> 8.5%, gems 1.3 -> 6%, a held strafe 0.6 -> 13% (by
+holding A in random keys: filtering alone reached ~2%), at 3.7 clips made per kept.
+Project the shares offline from logged clips before building it.
+- Have: F64 `[measured: data]`; the run that trains on it `[open]`.
+- Break it: keep a setting's own product too ("strafe held" with `hold_a` on) and watch
+  the other rare events starve (come back 13 -> 7%); or filter without fixing the key
+  source first and watch the bot's share climb.
 
 ---
 

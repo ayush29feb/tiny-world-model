@@ -73,6 +73,7 @@ games/
   registry.py      every game: make, keys, bot, looks, tunable numbers, warmup
   launcher.py      one pygame window to play and tune any game
   mixed.py         clips of any mix of colour games in controller keys (mixed_dataset.py)
+  events.py        what happened in a step, read off a game's state (coverage, keep)
   coverage.py      what the clips show: % of clips with each event, per game
   bench.py         shared core of the mechanics benchmarks: scenarios, plan vs control
 tiny_world_model/  the model (all torch)
@@ -423,6 +424,17 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
 - **`games/registry.py`:** `GAMES[name]` = make(seed, look), looks, `to_game`, bot,
   `bot_key`, params/set_param, warmup (how a clip enters the game), in_mix. `MIX` =
   the 64 x 96 colour games. Dino is in the launcher but not the mix.
+- **Keeping rare clips (`game_clips(keep=, hold_a=)`, `MixedClips`, F64):** `keep` maps
+  `games.events` names ("kill", "gem taken", "life lost", "GAME OVER", "come back",
+  "strafe held", ...; "other" for the rest) to the chance a clip showing it is kept; a
+  clip goes by its most-kept event, and rejected ones are remade from a new world.
+  Bot-or-random is drawn before the retries, so `random_keys` holds whatever `keep`
+  favours. `hold_a`: random keys hold A through that share of d-pad holds
+  (`controller.random_keys`). Training only (`data.dataset`); validation's `interleaved`
+  stream is unchanged, and with neither set so is every stream. Don't `keep` what another
+  setting already made common (a held strafe with `hold_a` on): it spends the retries.
+  `python -m games.coverage --games dungeon --look classic --keep "other=0.15,kill=0.5"
+  --hold-a 0.5` measures a stream before a run uses it.
 - **Mixes:** `DataConfig(game=...)` / `modal_app --game` take any "+"-joined list of
   `MIX` ("explore+gunner", "skyraid+glide+crossing") or "all"; model 64 x 96, 4
   planes, 20 actions, predict="data". Validation interleaves the games.
@@ -487,7 +499,15 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
   F63; % of clips): walk each way 55-60, wall 41, doorway 24, shot 67, kill 22.5, strafe
   43 but held 8+ frames 0.6, come back within the clip 3.4, life lost 2.4, gem 1.3, GAME
   OVER 0.2. Shots and kills are common and still missed (too few pixels, as F31); gems,
-  deaths, GAME OVER, coming back and a held A are rare in the data.
+  deaths, GAME OVER, coming back and a held A are rare in the data. **B follows the
+  key exactly** (no shot without a press), but 32% of presses draw nothing: 21% are a
+  shot born inside the wall the hero faces (within its 3 px first step) and removed the
+  same frame -- 27% of random keys' presses, who bump walls -- the rest a room sliding,
+  3 shots out, point-blank kills, dying (F64).
+  **More of the rare clips: `experiment=dungeon_classic_rare`** (F64; not trained yet):
+  `MixedClips(keep=..., hold_a=0.5)`, kill 22.5 -> 40%, come back 3.4 -> 12%, life lost
+  2.4 -> 8.5%, gem 1.3 -> 6%, GAME OVER 0.2 -> 0.8%, strafe held 0.6 -> 13%, random keys
+  still half; 3.7 clips made per clip kept (~25/s a core).
 
 ## The run-and-gun (`games/gunner/`)
 

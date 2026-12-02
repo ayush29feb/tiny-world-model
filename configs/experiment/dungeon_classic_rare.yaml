@@ -1,0 +1,22 @@
+# @package _global_
+# dungeon_classic (F60) with more of what its clips rarely show (F64): the stream
+# keeps a clip by the rarest thing in it -- every clip with a gem, a life lost, GAME
+# OVER or a return through the doorway just used, half of those with a kill, 15% of
+# the rest -- and random keys hold A through half their d-pad holds (the strafe).
+# Measured on 3,000 classic clips, default -> this: kill 22.5 -> 40%, come back
+# 3.4 -> 12%, life lost 2.4 -> 8.5%, gem 1.3 -> 6%, GAME OVER 0.2 -> 0.8%, a strafe
+# held 8+ frames 0.6 -> 13%; random keys still half the clips. Each kept clip costs
+# ~3.7 made (~25 clips/s a core), so the H100's 38 workers make ~2x what it trains on.
+# Validation is the unchanged stream, so its losses compare with dungeon_classic's.
+#
+#   modal run --detach modal_app.py --run dungeon-classic-rare-dit512x12 --gpu H100 \
+#       --cpu 40 --overrides "experiment=dungeon_classic_rare"
+defaults:
+  - dungeon_classic
+  - _self_
+
+data:
+  dataset:
+    keep: {other: 0.15, kill: 0.5, "gem taken": 1.0, "life lost": 1.0,
+           "GAME OVER": 1.0, "come back": 1.0}
+    hold_a: 0.5
