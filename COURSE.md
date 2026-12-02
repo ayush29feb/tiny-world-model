@@ -317,7 +317,9 @@ already makes.
 **E5.1 Measure coverage before training.** % of clips with each event, per game. A
 mediocre bot leaves holes where good players go: the tally's second row never
 appeared until clips started with a random HUD (0% -> 28%).
-- Have: F24, F31 (`games.coverage`) `[measured]`.
+- Have: F24, F31 (`games.coverage`) `[measured]`; F63, the dungeon's coverage beside its
+  benchmark: its zeros split into common-but-tiny (shots 67% of clips, kills 22.5%) and
+  rare (gems 1.3%, deaths 2.4%, GAME OVER 0.2%, a strafe held 8+ frames 0.6%) `[measured]`.
 
 **E5.2 Rare events: game over, crashes, deaths.** Bots that rarely die give a model
 that never dies: 15 real crash situations, 0 drawn. Random-key clips crash 36.7%;

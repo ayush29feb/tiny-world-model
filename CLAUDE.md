@@ -483,6 +483,11 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
   games.dungeon_bench build|check`; `python -m tiny_world_model.bench CKPT --set
   dungeon-classic` (~4 min on MPS). The dungeon model: **80/208** -- walking 55/64, wall
   11, doorway 10, come back 3, strafe 1, and 0 for shoot, kill, gem, hit and GAME OVER.
+  **Coverage** (`python -m games.coverage --games dungeon --look classic --clips 3000`,
+  F63; % of clips): walk each way 55-60, wall 41, doorway 24, shot 67, kill 22.5, strafe
+  43 but held 8+ frames 0.6, come back within the clip 3.4, life lost 2.4, gem 1.3, GAME
+  OVER 0.2. Shots and kills are common and still missed (too few pixels, as F31); gems,
+  deaths, GAME OVER, coming back and a held A are rare in the data.
 
 ## The run-and-gun (`games/gunner/`)
 

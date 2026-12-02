@@ -3,6 +3,7 @@ contain each event (a shot fired, a kill, a life lost, treasure taken, ...).
 
     python -m games.coverage                      # every game in the mix, 600 clips each
     python -m games.coverage --games gunner --clips 2000 --json out.json
+    python -m games.coverage --games dungeon --look classic --clips 3000
 
 The clips are `games.mixed.game_clips`' own stream, unchanged (same seed, same
 clips); the only addition is a watcher on the recorded game's `step` that compares
@@ -11,7 +12,9 @@ generically off that state, so a new game is covered without code here: a list o
 set that grows (`bullets`, `soldiers`, `collected`, `visited`) is an event named
 after it, and so are the counters and flags every arcade game has (`lives` down,
 `tally` up, `dying`, `done`, `invulnerable`). `NAMES` gives the ones seen so far
-readable names; others print under their attribute's name.
+readable names; others print under their attribute's name. A few mechanics are not a
+counter, so they are read from positions and keys (`_dungeon`: walking each way, a wall
+stopping you, strafing, which doorway, coming back), as the mechanics benchmarks name them.
 
 Bots that look ahead clone the game; the watcher logs only the recorded game itself.
 Pure numpy, like the rest of games/.
@@ -50,13 +53,19 @@ NAMES = {
     "fall": "falls off an edge", "flap": "flap", "moved": "takes a step",
     "facing~": "turns", "B": "B pressed", "A": "A pressed",
     "B no shot": "B pressed, nothing fired",  # a press: the frame it goes down
+    "A held": "A held", "back": "back into the room just left",
+    "back in clip": "come back: out a doorway and back, in the clip",
+    "monster awake": "monster awake in the room", "sliding": "room sliding in",
 }
 SHOT_LISTS = ("bullets", "shots")  # the player's own shots, where a game has them
 SKIP = {"tick", "seed", "x", "y", "vx", "vy", "fx", "cam", "travel", "progress",
         "cooldown", "hop_t", "turn_wait", "awake_in", "slide", "slide_dir",
         "flapped", "last_key", "heading", "base", "on_ground", "running", "invulnerable",
         "dying", "done", "facing", "rx", "ry", "row", "col", "found", "lives",
-        "tally", "kills", "passed", "best", "safe", "safe_spot", "slide_from", "collected"}
+        "tally", "kills", "passed", "best", "safe", "safe_spot", "slide_from", "collected",
+        "from_x", "from_y"}
+DIRS = {C.UP: "up", C.DOWN: "down", C.LEFT: "left", C.RIGHT: "right"}
+STEPS = {C.UP: (0, -1), C.DOWN: (0, 1), C.LEFT: (-1, 0), C.RIGHT: (1, 0)}
 
 
 def snapshot(g) -> dict:
@@ -76,7 +85,37 @@ def snapshot(g) -> dict:
     if hasattr(g, "found"):
         kinds = Counter(int(x) for x in g.found)
         s["gold"], s["diamond"] = kinds.get(1, 0), kinds.get(2, 0)
+    if hasattr(g, "slide_from"):  # the dungeon: the room left at the last doorway
+        s["from_x"], s["from_y"] = map(float, g.slide_from)
     return s
+
+
+def _dungeon(a: dict, b: dict, key: int) -> set[str]:
+    """The dungeon benchmark's mechanics in one step (games/dungeon_bench.py): walking
+    each way, a wall or block stopping you, strafing (A held: moved, facing kept), which
+    doorway, and stepping back into the room just left."""
+    ev = set()
+    d, btn_a, _ = C.parts(key)
+    if btn_a:
+        ev.add("A held")
+    if b["slide"]:
+        ev.add("sliding")
+    if b["monsters"] and not b["awake_in"]:
+        ev.add("monster awake")
+    if (a["rx"], a["ry"]) != (b["rx"], b["ry"]):
+        ev.add(f"doorway {DIRS[int(b['slide_dir'])]}")
+        if (b["rx"], b["ry"]) == (a["from_x"], a["from_y"]):
+            ev.add("back")
+    elif d != C.NONE and not (a["slide"] or a["dying"] or a["done"]) \
+            and b["lives"] == a["lives"]:  # a hit ends the step before or after the move
+        dx, dy = STEPS[d]
+        if (b["x"] - a["x"]) * dx + (b["y"] - a["y"]) * dy > 0:
+            ev.add(f"walk {DIRS[d]}")
+            if btn_a and d != b["facing"]:
+                ev.add("strafe")
+        else:
+            ev.add("wall stops you")
+    return ev
 
 
 def _events(a: dict, b: dict, key: int, last: int = 0) -> set[str]:
@@ -120,6 +159,8 @@ def _events(a: dict, b: dict, key: int, last: int = 0) -> set[str]:
         ev.add("flap")
     if "progress" in a and (changed("x") or changed("y")):
         ev.add("moved")
+    if "from_x" in a:
+        ev |= _dungeon(a, b, key)
     _, btn_a, btn_b = C.parts(key)
     _, was_a, was_b = C.parts(last)
     if btn_a and not was_a:
@@ -157,10 +198,23 @@ class _Watch:
         game.step = step.__get__(game)
 
 
+def _clip_events(log: list[set[str]]) -> list[set[str]]:
+    """Events that need the clip before them: "back in clip" is a step back into the
+    room just left when the doorway out of it was also in the clip, so the model saw
+    the room it should draw again (the benchmark's "come back")."""
+    out = False
+    for s in log:
+        if "back" in s and out:
+            s.add("back in clip")
+        out = out or "room~" in s
+    return log
+
+
 def game_events(name: str, seed: int = 0, clips: int = 600, clip_len: int = 32,
-                random_keys: float = 0.5) -> list[tuple[M.Clip, list[set[str]]]]:
-    """`clips` clips of `name` exactly as the training stream makes them, each with
-    one set of events per recorded step."""
+                random_keys: float = 0.5, look: str = "random",
+                ) -> list[tuple[M.Clip, list[set[str]]]]:
+    """`clips` clips of `name` exactly as the training stream makes them (in `look`),
+    each with one set of events per recorded step."""
     watch = _Watch()
     entry = M.REGISTRY[name]
 
@@ -176,12 +230,12 @@ def game_events(name: str, seed: int = 0, clips: int = 600, clip_len: int = 32,
     old = M.REGISTRY[name]
     M.REGISTRY[name] = patched
     try:
-        stream = M.game_clips(name, seed, clip_len, random_keys)
+        stream = M.game_clips(name, seed, clip_len, random_keys, look=look)
         out = []
         for _ in range(clips):
             clip = next(stream)
             assert len(watch.log) == clip_len, (name, len(watch.log))
-            out.append((clip, watch.log))
+            out.append((clip, _clip_events(watch.log)))
         return out
     finally:
         M.REGISTRY[name] = old
@@ -208,8 +262,8 @@ def summarise(name: str, clips: list[tuple[M.Clip, list[set[str]]]]) -> list[dic
 
 
 def _run(args):
-    name, seed, clips = args
-    return summarise(name, game_events(name, seed, clips))
+    name, seed, clips, look = args
+    return summarise(name, game_events(name, seed, clips, look=look))
 
 
 def main() -> None:
@@ -217,13 +271,15 @@ def main() -> None:
     p.add_argument("--games", default="all", help='"all" or e.g. "explore+gunner"')
     p.add_argument("--clips", type=int, default=600, help="clips per game")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--look", default="random",
+                   help='every world in this look, e.g. "classic" (default: the mix\'s random)')
     p.add_argument("--json", help="also write every row here")
     a = p.parse_args()
     names = M.parse(a.games)
     with get_context("spawn").Pool(min(len(names), 8)) as pool:
-        tables = pool.map(_run, [(n, a.seed, a.clips) for n in names])
+        tables = pool.map(_run, [(n, a.seed, a.clips, a.look) for n in names])
     for name, rows in zip(names, tables, strict=True):
-        print(f"\n## {name} ({a.clips} clips: half bot, half random keys)\n")
+        print(f"\n## {name}, {a.look} look ({a.clips} clips: half bot, half random keys)\n")
         print("| event | clips with it | bot clips | random-key clips | per clip |")
         print("|---|---|---|---|---|")
         for r in rows:

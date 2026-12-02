@@ -2034,3 +2034,58 @@ slime) all drawn. Now and then the hero isn't drawn for a frame or two.
 **Lesson.** The player, the export and the page were each written for two named games;
 the registry already knew how to start any game, so the fix was to ask it. Commit:
 this one.
+
+### 63. What the dungeon's clips show, mechanic by mechanic (2026-12-01)
+
+**What we did.** Asked how often the dungeon model's training clips (F60: classic look,
+half bot, half random keys) show each mechanic its benchmark tests (F61). `games.coverage`
+(F31) read only counters, so it saw shots, kills, gems, deaths and doorways but not
+walking, walls or strafing, and could not pick a look. It now takes `--look`, and
+`_dungeon` reads the benchmark's other mechanics off positions and keys: walking each way
+(the d-pad held and the hero moved that way), a wall stopping you (held, didn't move),
+strafing (A held, moved, facing kept), which doorway, and back into the room just left
+(`"back in clip"` when the doorway out was in the clip too). Tested on a walked room.
+3,000 clips per look, seed 0, the training stream unchanged (tested frame for frame);
+`python -m games.coverage --games dungeon --look classic --clips 3000`, 30 s.
+
+**What we measured.** Share of classic-look clips with the mechanic at least once, beside
+the model's benchmark score (F61, of 16 a mechanic):
+
+| mechanic | all clips | bot | random keys | model's benchmark |
+|---|---|---|---|---|
+| walk up / down / left / right | 57 / 60 / 55 / 57% | 48-54% | 62-66% | 12 / 14 / 14 / 15 |
+| wall stops you | 41.0% | 16.7% | 65.3% | 11 |
+| doorway (any; each way 5-9%) | 23.9% | 24.9% | 22.9% | 10 |
+| shoot (a shot leaves) | **67.2%** | 50.5% | 83.9% | **0** |
+| kill | **22.5%** | 34.2% | 10.9% | **0** |
+| strafe, any frame | 42.9% | 48.9% | 36.9% | |
+| strafe, 8+ frames in a row | **0.6%** | 1.3% | 0.0% | **1** |
+| come back, both doorways in the clip | **3.4%** | 0.3% | 6.4% | 3 |
+| a life lost | **2.4%** | 1.4% | 3.3% | **0** |
+| gem | **1.3%** | 1.4% | 1.3% | **0** |
+| GAME OVER | **0.2%** | 0.1% | 0.4% | **0** |
+
+Also: a monster awake in the room 49%, enemy fires 4.5%, a new room 14.4%, a room sliding
+in 28.9%; 35% of B presses fire nothing (three shots out, or a room sliding in). A held
+8+ frames: 7.0% of clips, all bot (random keys tap it for 2-4 frames); 16+: 0.4%. The
+random look is within ~3 points everywhere (deaths 2.6%, gems 1.7%, GAME OVER 0.3%).
+
+- **The zeros come in two kinds.** Shooting and killing are *common* -- two clips in
+  three show a shot, one in five a kill -- yet the model draws neither. That is F31's
+  run-and-gun result again: not too few examples but too few pixels (a shot is 2 pixels
+  of 6,144, the tally gains 1). Gems, lives lost, GAME OVER and coming back are *rare*
+  (0.2-3.4%): there the data is short.
+- **Strafing is common and never long.** 43% of clips have a strafe frame, but almost
+  none hold it: the bot re-draws A every tubelet while lining up (`a=rng.random() < 0.5`)
+  and holds it only to back off; random keys tap A. The benchmark holds A for 24-32
+  frames, which the data shows in 0.1% of clips. The model's strafe 1/16 is what this
+  data teaches: A is a blip.
+- **Coming back is almost all random keys** (6.4% against 0.3%): the bot heads for new
+  rooms, so a return is a random walk that starts just inside a doorway the bot came
+  through (19.7% of random clips go back through the doorway they just entered, mostly
+  from rooms entered in the lead-in).
+
+**Lesson.** Read a benchmark zero against coverage before changing anything: the same
+0/16 means "show it more" for gems and deaths and "make it count for more" for shots.
+The fixes F61 named are the data's for strafe (hold A in random keys) and the rare
+events, and a loss or reader question for shots and the tally. Commit: this one.
