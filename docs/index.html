@@ -233,9 +233,16 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
     </div>
     <ol class="log">
       <li>
+        <time datetime="2026-12-02">2 Dec 2026</time>
+        <div>
+          <h3><span class="tag">RUN-AND-GUN</span>A quarter the size, a third the loss, better play<span class="latest">LATEST</span></h3>
+          <p>Is the 58M-parameter jungle model too big for the compute we spend? A 15M one trained on exactly the same compute, three times the steps. On validation loss it lost badly: level at first, then flat while the big model kept falling, ending three times higher. On the benchmark it won, 104 of 160 against 90 over three tries, almost all of it walls: it stops at a wall 15 times in 16 where the big one manages 2 to 6. The loss and the game disagreed, and the game is what we care about. It also showed that our learning rate is on the edge at every size: the small model blew up too, and finished at half the rate. <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Finding 63</a></p>
+        </div>
+      </li>
+      <li>
         <time datetime="2026-12-01">1 Dec 2026</time>
         <div>
-          <h3><span class="tag">DUNGEON</span>A dungeon model, in one look<span class="latest">LATEST</span></h3>
+          <h3><span class="tag">DUNGEON</span>A dungeon model, in one look</h3>
           <p>The first world model of the dungeon: rooms that slide in, monsters, shots and gems, all in the dungeon's classic look, as the run-and-gun first learned one jungle. Same network and recipe as the best jungle model, 17,000 steps from scratch on one GPU, about $7.50 with a false start: at the jungle's learning rate it blew up at step 5,550, so it went on from step 2,000 at half the rate and never spiked again. Its frames stay clean, the hero walks where you steer, and rooms it hasn't seen are invented. Loss against compute is still a straight line on log-log axes. A new dungeon benchmark scores it 80 of 208: walking and doorways mostly right, but it never draws a shot, never counts a kill or a gem, and turns even with A held. It plays in the browser too, with its loss-against-compute chart on its page. <a href="dungeon/">Play it</a> · <a href="games/#dungeon">The game and its benchmark</a> · <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Findings 60–62</a></p>
         </div>
       </li>
