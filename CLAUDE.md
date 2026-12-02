@@ -460,7 +460,10 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
   half the usual texture detail (full detail was 25% busy). Bot survives 3,000 frames.
   **A model:** `dungeon-classic-dit512x12` (`experiment=dungeon_classic`: classic look
   only, 512 x 12, 17k steps, lr 5e-4 after 1e-3 diverged; val 0.0238, rollout 0.0218;
-  F60). Clean frames, walks with the keys, invents unseen rooms. Not in the browser.
+  F60). Clean frames, walks with the keys, invents unseen rooms. Play it: `python -m
+  tiny_world_model.play CKPT` -- a 20-key model trained on one controller game starts
+  on it (`trained_games` from the checkpoint; `--game` takes any `MIX` game), from real
+  frames of its bot (`play.ArcadePrompts`, made like the clips); ~76 ms a block on MPS.
   **Benchmark** (`games/dungeon_bench.py`, `benchmarks/dungeon-classic`; F61): 13
   mechanics x 16 -- walk x4, wall stops you, strafe (A held keeps the facing; control:
   the d-pad alone turns), doorway (the room slides the same way within 2 frames), shoot,
@@ -637,8 +640,10 @@ or WASD, A = Z/Space, B = X/J. What a key does is the game's business:
   shots out), against 26 / 20 / 34 / 12% of held B frames before. Mixed validation
   losses before 2026-12-01 are not comparable with later ones. Validation (`interleaved`)
   alternates the games. A model needs `actions=20`, 64 x 96, 4 planes.
-- **Playing:** `python -m tiny_world_model.play CKPT --game gunner` (or explore) starts
-  a 20-key model on that game's real frames; the keyboard is the controller either way.
+- **Playing:** `python -m tiny_world_model.play CKPT --game gunner` (or explore, or any
+  controller game: dungeon, skyraid, ...) starts a 20-key model on that game's real
+  frames; a model trained on one game starts there by itself. The keyboard is the
+  controller either way.
 - A local smoke run (width 64 x 2, batch 4, 200 steps, MPS) trains, validates,
   samples and checkpoints, and the checkpoint loads in the player.
 - How long to train: the explorer from scratch had clean sample frames by step 2,000

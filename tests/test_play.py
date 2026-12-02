@@ -163,3 +163,39 @@ def test_the_window_paints_then_plays_then_edits_again(monkeypatch):
                      spec=play.game_for(model, None, "jungle"))
     assert len(seen) == 2  # opened at the start, and again on E
     assert not np.array_equal(seen[0], seen[1])  # the stroke made the first time was kept
+
+
+def test_a_dungeon_model_starts_on_dungeon_frames_and_plays(monkeypatch):
+    """A 20-key model trained on the dungeon alone starts there by itself (from the
+    games saved in its checkpoint): real classic frames of the bot, keys changing once
+    per tubelet; --game picks any controller game; the window runs it headless."""
+    import os
+
+    os.environ["SDL_VIDEODRIVER"] = "dummy"
+    pygame = pytest.importorskip("pygame")
+    import tiny_world_model.play as play
+    from games import controller as C
+    from games.dungeon import Dungeon
+
+    config = DiTConfig(frames=8, height=64, width=96, channels=4, dim=32, depth=1, heads=2,
+                       actions=C.NUM_KEYS, buttons="controller", causal=True, predict="data")
+    model = DiT(config).eval()
+    model.trained_games, model.trained_look = ["dungeon"], "classic"
+    spec = play.game_for(model, None, "classic")
+    assert spec.name.startswith("dungeon") and spec.keys == C.KEY_NAMES
+    frames, keys = spec.prompts(np.random.default_rng(0)).next()
+    assert frames.shape == (play.PROMPT_FRAMES, 64, 96) and frames.dtype == np.uint8
+    assert len(keys) == play.PROMPT_FRAMES - 1 and keys.max() < C.NUM_KEYS
+    assert np.array_equal(keys[1::2], keys[2::2])  # once per tubelet
+    wall = Dungeon(seed=1, look="classic").render()[-8:, :8]  # the classic stone wall
+    assert np.array_equal(frames[-1][-8:, :8], wall)
+    assert play.game_for(model, "skyraid", "classic").name.startswith("skyraid")
+    model.trained_games = ["explore", "gunner"]
+    assert play.game_for(model, None, "classic").name.startswith("explore")
+    model.trained_games = ["dungeon"]
+
+    right = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RIGHT, mod=0)
+    script = iter([[right]] + [[]] * 12 + [[pygame.event.Event(pygame.KEYDOWN,
+                                                                 key=pygame.K_ESCAPE, mod=0)]])
+    monkeypatch.setattr(pygame.event, "get", lambda: next(script, []))
+    play.interactive(model, steps=1, scale=1, fps=1000, seed=0, spec=spec)

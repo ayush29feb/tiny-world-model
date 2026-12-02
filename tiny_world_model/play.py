@@ -100,9 +100,12 @@ def load(checkpoint: str | Path | None, device: str) -> DiT:
         raise SystemExit(f"{checkpoint} is not a block-causal model with actions")
     model = DiT(config)
     model.load_state_dict(state["ema"])
-    # The run-and-gun look it trained on, so the window starts it in that world.
+    # The look it trained on, so the window starts it in that world; and, for a model
+    # of controller games, which games (one game alone is where it starts).
     saved = state["config"]
     model.trained_look = saved.get("data", {}).get("look", saved.get("look"))
+    dataset = saved.get("data", {}).get("dataset")
+    model.trained_games = list(dataset.get("games") or []) if isinstance(dataset, dict) else []
     return model.to(device).eval()
 
 
@@ -398,11 +401,55 @@ def _pad_colours():
     return tuple(out)
 
 
+class ArcadePrompts:
+    """Real starting points for a controller game (games/arcade.py: the dungeon, Sky
+    Raid, ...), made like its training clips (games/mixed.py): a new world in `theme`,
+    entered as the registry's warmup does, then 8 frames of its bot, keys changing once
+    per tubelet with the lead-in's buttons let go. Keys are controller keys already."""
+
+    def __init__(self, rng: np.random.Generator, game: str, theme: str = "classic") -> None:
+        from games.registry import GAMES
+
+        self.rng, self.entry = rng, GAMES[game]
+        self.theme = theme if theme in self.entry.looks else "classic"
+
+    def next(self, clear: int = 0) -> tuple[np.ndarray, np.ndarray]:
+        from games import controller as C
+
+        e = self.entry
+        while True:
+            game = e.make(int(self.rng.integers(2**31)), self.theme)
+            bot = e.bot(np.random.default_rng(int(self.rng.integers(2**31))))
+            e.warmup(game, bot, self.rng)
+            if getattr(game, "done", False) or getattr(game, "dying", 0):
+                continue
+            game.release_buttons()
+            frames, keys, key = [game.render()], [], C.key()
+            for t in range(PROMPT_FRAMES - 1):
+                if C.decides(t, 2):
+                    key = int(e.bot_key(bot, game))
+                frames.append(game.step(e.to_game(key)))
+                keys.append(key)
+            if not (game.done or game.dying):
+                return np.stack(frames), np.array(keys, np.int64)
+
+
+def _arcade_crashed(frame):
+    from games.arcade import shows_game_over
+
+    return shows_game_over(frame)
+
+
 def controller_spec(game: str, theme: str = "classic") -> GameSpec:
     """A model of several games (games.mixed) reads the shared controller: the same
     keyboard keys in every game. `game` picks the real frames it starts from."""
     from games import controller as C
 
+    if game not in ("explore", "gunner"):  # a controller game: its own keys already
+        return GameSpec(
+            name=f"{game} (controller model)", keys=C.KEY_NAMES, colours=_pad_colours(),
+            prompts=lambda rng: ArcadePrompts(rng, game, theme), to_rgb=_explore_rgb,
+            crashed=_arcade_crashed, held=_pad_held, tapped=_pad_tapped, combine=_pad_combine)
     source = {"explore": EXPLORE, "gunner": GUNNER}[game]
     translate = {"explore": C.from_explore, "gunner": C.from_gunner}[game]
 
@@ -429,6 +476,9 @@ def game_for(model: DiT, choice: str | None = None, theme: str = "classic") -> G
 
     c = model.config
     if c.channels > 1 and c.actions == NUM_KEYS:
+        trained = getattr(model, "trained_games", None) or []
+        if choice is None and len(trained) == 1:  # a model of one game starts on it
+            choice = trained[0]
         return controller_spec(choice or "explore", theme)
     if choice is not None:
         raise SystemExit("--game is for a model trained on several games")
@@ -1047,8 +1097,11 @@ def main() -> None:
     parser.add_argument("--scale", type=int, default=4, help="screen pixels per game pixel")
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--game", choices=("explore", "gunner"),
-                        help="which game to play, for a model trained on both")
+    from games.registry import MIX
+
+    parser.add_argument("--game", choices=MIX,
+                        help="which game to play, for a 20-key controller model (default: "
+                             "the one it trained on, if one, else the explorer)")
     parser.add_argument("--theme", default=None,
                         help="classic, random, or one run-and-gun biome (jungle); default: "
                              "the look the model trained on, else classic")
