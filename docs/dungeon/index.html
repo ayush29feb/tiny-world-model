@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>A Dungeon the Model Dreams</title>
+<meta name="description" content="A top-down dungeon of rooms that slide in, generated frame by frame by a diffusion model running in your browser.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Silkscreen&display=swap">
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
+<style>
+/* Layout: the game screen first and as wide as the column allows; the key bar and
+   status sit under it like the Python window; explanation below the fold. */
+:root {
+  --bg: #f4f4f1; --surface: #ffffff; --ink: #262624; --ink-2: #57564f; --muted: #84827a;
+  --rule: #dcdbd3; --accent: #237447; --accent-mark: #2e9455; --accent-soft: rgba(46, 148, 85, 0.12);
+  --warn: #a8501f;
+  --screen: #11111b; --screen-ink: #e8e8e0; --key-noop: #8a8a84; --key-up: #3caa5a; --key-down: #4678dc; --key-left: #d08a2c; --key-right: #b04fb0; --key-a: #9a9a94; --key-b: #f2d14a;
+  --font-pixel: "Silkscreen", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+    --rule: #32322e; --accent: #5cc98d; --accent-mark: #4cbb7e; --accent-soft: rgba(76, 187, 126, 0.14);
+    --warn: #e58a55; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #151514; --surface: #1d1d1b; --ink: #ecebe5; --ink-2: #bdbcb3; --muted: #8d8b83;
+  --rule: #32322e; --accent: #5cc98d; --accent-mark: #4cbb7e; --accent-soft: rgba(76, 187, 126, 0.14);
+  --warn: #e58a55; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-body); line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: calc(env(safe-area-inset-top, 0px) + 1.5rem) calc(env(safe-area-inset-bottom, 0px) + 3rem);
+}
+a { color: var(--accent); text-underline-offset: 3px; }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wrap { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 1.6rem; }
+.top { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; flex-wrap: wrap; }
+.top a { font-family: var(--font-pixel); font-size: 0.8rem; text-decoration: none; }
+h1 { font-family: var(--font-pixel); font-weight: 400; font-size: clamp(1.5rem, 4.5vw, 2.2rem); margin: 0; line-height: 1.1; }
+
+.screen { background: var(--screen); border: 1px solid var(--rule); border-radius: 6px; padding: 12px; position: relative; display: flex; flex-direction: column; gap: 10px; }
+#game { display: block; width: min(100%, 576px); margin: 0 auto; aspect-ratio: 96 / 64; image-rendering: pixelated; image-rendering: crisp-edges; }
+.keybar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; width: min(100%, 576px); margin: 0 auto; }
+.chip { font-family: var(--font-pixel); font-size: 0.72rem; color: var(--screen-ink); border: 2px solid; border-radius: 4px; padding: 2px 8px; letter-spacing: 0.04em; }
+.chip.up { border-color: var(--key-up); } .chip.down { border-color: var(--key-down); }
+.chip.left { border-color: var(--key-left); } .chip.right { border-color: var(--key-right); }
+.chip.a { border-color: var(--key-a); } .chip.b { border-color: var(--key-b); }
+.chip.on { color: #fff; } .chip.on.up { background: var(--key-up); } .chip.on.down { background: var(--key-down); }
+.chip.on.left { background: var(--key-left); } .chip.on.right { background: var(--key-right); }
+.chip.on.a { background: var(--key-a); } .chip.on.b { background: var(--key-b); color: #262624; }
+#tape { flex: 1; min-width: 0; height: 16px; image-rendering: pixelated; }
+.overlay {
+  position: absolute; inset: 12px 12px auto 12px; width: min(calc(100% - 24px), 576px); margin: 0 auto; aspect-ratio: 96 / 64; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 0.6rem; background: rgba(17, 17, 27, 0.9);
+  color: var(--screen-ink); text-align: center; border-radius: 3px; padding: 1rem;
+}
+.overlay b { font-family: var(--font-pixel); font-weight: 400; font-size: clamp(0.9rem, 2.6vw, 1.25rem); letter-spacing: 0.04em; }
+.overlay span { font-size: 0.9rem; max-width: 46ch; }
+.overlay button {
+  font: inherit; font-family: var(--font-pixel); font-size: 0.85rem; letter-spacing: 0.04em; cursor: pointer;
+  background: var(--screen-ink); color: var(--screen); border: 0; border-radius: 4px; padding: 0.5rem 1rem;
+}
+.overlay button:disabled { opacity: 0.45; cursor: default; }
+.bar { height: 6px; width: min(260px, 70%); background: #3a3a44; border-radius: 3px; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: var(--screen-ink); }
+
+.status { display: flex; flex-wrap: wrap; gap: 0.4rem 1.4rem; font-family: var(--font-mono); font-size: 0.82rem; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.status .warn { color: var(--warn); }
+.touch { display: none; grid-template-columns: repeat(3, 3.4rem) 1rem repeat(2, 4.2rem); grid-template-rows: repeat(3, 3rem); gap: 0.4rem; justify-content: center; }
+.touch button {
+  font: inherit; font-family: var(--font-pixel); font-size: 1.2rem; border-radius: 6px;
+  border: 2px solid var(--rule); background: var(--surface); color: var(--ink); touch-action: none; user-select: none;
+}
+.touch .up { grid-column: 2; grid-row: 1; border-color: var(--key-up); } .touch .down { grid-column: 2; grid-row: 3; border-color: var(--key-down); }
+.touch .left { grid-column: 1; grid-row: 2; border-color: var(--key-left); } .touch .right { grid-column: 3; grid-row: 2; border-color: var(--key-right); }
+.touch .b { grid-column: 5; grid-row: 2; border-color: var(--key-b); } .touch .a { grid-column: 6; grid-row: 2; border-color: var(--key-a); }
+.touch .new { grid-column: 5 / span 2; grid-row: 1; font-size: 0.75rem; }
+.help section.wide { grid-column: 1 / -1; }
+.chart { width: 100%; height: auto; border: 1px solid var(--rule); border-radius: 6px; background: #fff; }
+.touch .a, .touch .b { font-size: 0.75rem; }
+@media (pointer: coarse) { .touch { display: grid; } }
+
+.help { display: grid; grid-template-columns: 1fr; gap: 1.2rem; }
+@media (min-width: 720px) { .help { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.help section { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.help h2 { font-size: 1.05rem; margin: 0; }
+.help p { margin: 0; color: var(--ink-2); font-size: 0.95rem; }
+kbd { font-family: var(--font-mono); font-size: 0.85em; border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 4px; padding: 0 0.35em; background: var(--surface); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <h1>DUNGEON</h1>
+    <a href="../">&larr; tiny-world-model</a>
+  </div>
+
+  <div>
+    <div class="screen">
+      <canvas id="game" width="96" height="64" aria-label="The dungeon, as the model generates it"></canvas>
+      <div class="keybar" aria-hidden="true">
+        <span class="chip up" id="k-up">↑</span><span class="chip down" id="k-down">↓</span><span class="chip left" id="k-left">←</span><span class="chip right" id="k-right">→</span><span class="chip a" id="k-a">Z hold</span><span class="chip b" id="k-b">X fire</span>
+        <canvas id="tape" width="96" height="4"></canvas>
+      </div>
+      <div class="overlay" id="overlay">
+        <b id="ov-title">LOADING THE MODEL</b>
+        <div class="bar" id="ov-bar"><i id="ov-fill"></i></div>
+        <span id="ov-text">Downloading 116 MB of weights. They stay in your browser; nothing is sent anywhere.</span>
+        <button type="button" id="start" disabled>Start</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="status" aria-live="polite">
+    <span id="s-backend">checking WebGPU…</span>
+    <span id="s-speed"></span>
+    <span id="s-fps"></span>
+    <span id="s-over" class="warn"></span>
+  </div>
+
+  <div class="touch" aria-label="Touch controls">
+    <button type="button" class="new" id="t-new">NEW</button>
+    <button type="button" class="up" data-key="up">↑</button>
+    <button type="button" class="left" data-key="left">←</button>
+    <button type="button" class="right" data-key="right">→</button>
+    <button type="button" class="down" data-key="down">↓</button>
+    <button type="button" class="b" data-key="b">FIRE</button>
+    <button type="button" class="a" data-key="a">HOLD</button>
+  </div>
+
+  <div class="help">
+    <section>
+      <h2>What you're seeing</h2>
+      <p>A top-down dungeon: rooms of stone walls and blocks, doorways to the next room, monsters that wake up and come for you, and gems. Every frame is made by a diffusion transformer running on your own GPU. Each run starts from 8 real frames of a fresh dungeon. From then on the model imagines the game two frames at a time, following your keys. No game engine is running. Walk through a doorway and the model slides in a room it has never seen: it makes one up.</p>
+    </section>
+    <section>
+      <h2>Controls</h2>
+      <p><kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd> or <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk. <kbd>X</kbd> or <kbd>J</kbd> fires the way you face, when the key goes down. Hold <kbd>Z</kbd> or <kbd>Space</kbd> to keep your facing while you walk (in the real game; the model mostly turns anyway). <kbd>N</kbd> or <kbd>R</kbd> starts a new dungeon. On a phone, use the buttons.</p>
+    </section>
+    <section>
+      <h2>What it has learned, and what it hasn't</h2>
+      <p>This model trained on the dungeon's classic look only, from scratch: 17,000 steps at 512 wide, about 30 minutes on one GPU. Scored against the real game on 208 scenarios, it passes 80. It walks the way you steer (55 of 64), stops at walls and slides the next room in when you walk through a doorway. It never draws a shot, so it never kills anything, and it never counts a gem. Deaths were rare in its training clips, and it doesn't draw them either. The hearts and the tally in the top corners are drawn by the model too.</p>
+    </section>
+    <section class="wide">
+      <h2>Loss against compute</h2>
+      <p>Validation loss fell in a straight line on log-log axes, with no sign of a floor: more compute would keep paying. Beside it, the jungle run-and-gun with the same network.</p>
+      <img class="chart" src="img/loss_vs_compute.png" width="1560" height="624" alt="Loss against training compute on log-log axes for the dungeon model and the jungle run-and-gun model: both fall in straight lines; the dungeon's validation slope is 0.74, the jungle's 0.89.">
+    </section>
+    <section>
+      <h2>How it was built</h2>
+      <p>The same recipe as the jungle run-and-gun, at half its learning rate after the first try blew up. It is all in the <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">findings log</a> (Findings 60 and 61), with the engine, the bots and the training code in <a href="https://github.com/ayush29feb/tiny-world-model">the repo</a>. You can also play <a href="../play/">the dino model</a>, <a href="../explore/">the explorer</a> and <a href="../gunner/">the run-and-gun</a>, or try <a href="../games/#dungeon">the real dungeon and its benchmark</a>.</p>
+    </section>
+  </div>
+</div>
+
+<script>
+(() => {
+  const H = 64, W = 96, NOOP = 0;
+  const STEPS = Math.max(1, Number(new URLSearchParams(location.search).get("steps")) || 4);
+  const MAX_FPS = 30;
+  const $ = (id) => document.getElementById(id);
+  const stats = (window.playStats = { blocks: 0, cycleMs: 0, fps: 0, backend: "", error: null, shown: 0 });
+
+  let meta, prompts, promptBits, model, roll, backend;
+
+  // ---------- small helpers ----------
+  async function download(url, onProgress) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+    const total = Number(res.headers.get("content-length")) || 0;
+    if (!res.body || !total) return new Uint8Array(await res.arrayBuffer());
+    const reader = res.body.getReader(), parts = [];
+    let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value); got += value.length; onProgress(got, total);
+    }
+    const out = new Uint8Array(got);
+    let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  }
+  // SD3's resolution shift on an evenly spaced grid: the sampler's time steps.
+  const shiftT = (t, s) => 1 - (s * (1 - t)) / (1 + (s - 1) * (1 - t));
+  const TIMES = Array.from({ length: STEPS + 1 }, (_, i) => Math.fround(shiftT(i / STEPS, 3)));
+
+  function ropeTables(position) {
+    const gh = meta.grid[1], gw = meta.grid[2], half = meta.head_dim / 2;
+    const cos = new Float32Array(gh * gw * half), sin = new Float32Array(gh * gw * half);
+    for (let r = 0; r < gh; r++) for (let c = 0; c < gw; c++) {
+      const coords = [position, r, c];
+      let j = 0;
+      for (let a = 0; a < 3; a++) {
+        const d = meta.rope_axis_dims[a];
+        for (let i = 0; i < d; i += 2, j++) {
+          const angle = coords[a] * Math.pow(meta.rope_theta, -i / d);
+          cos[(r * gw + c) * half + j] = Math.cos(angle);
+          sin[(r * gw + c) * half + j] = Math.sin(angle);
+        }
+      }
+    }
+    return [new ort.Tensor("float32", cos, [gh * gw, half]), new ort.Tensor("float32", sin, [gh * gw, half])];
+  }
+  function gaussian(n) {
+    const out = new Float32Array(n);
+    for (let i = 0; i < n; i += 2) {
+      const u = 1 - Math.random(), v = Math.random(), r = Math.sqrt(-2 * Math.log(u));
+      out[i] = r * Math.cos(2 * Math.PI * v);
+      if (i + 1 < n) out[i + 1] = r * Math.sin(2 * Math.PI * v);
+    }
+    return out;
+  }
+  // Two frames <-> one tubelet-frame of tokens, as tokenizer.encode does it: each pixel's
+  // palette index becomes `channels` binary planes (bit c of the index), and a token
+  // holds its 2 x 8 x 8 tubelet's planes one after another, each in frame, row, column order.
+  function patchify(a, b) {
+    const [pt, ph, pw] = meta.patch, gw = meta.grid[2], pd = pt * ph * pw;
+    const out = new Float32Array(meta.tokens * meta.patch_dim), frames = [a, b];
+    for (let tok = 0; tok < meta.tokens; tok++) {
+      const r = Math.floor(tok / gw), c = tok % gw;
+      for (let f = 0; f < pt; f++) for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) {
+        const v = frames[f][(r * ph + y) * W + c * pw + x], i = (f * ph + y) * pw + x;
+        for (let ch = 0; ch < meta.channels; ch++) out[tok * meta.patch_dim + ch * pd + i] = (v >> ch) & 1 ? 1 : -1;
+      }
+    }
+    return out;
+  }
+  function unpatchify(tokens) {
+    const [pt, ph, pw] = meta.patch, gw = meta.grid[2], pd = pt * ph * pw;
+    const frames = [new Uint8Array(H * W), new Uint8Array(H * W)];
+    for (let tok = 0; tok < meta.tokens; tok++) {
+      const r = Math.floor(tok / gw), c = tok % gw;
+      for (let f = 0; f < pt; f++) for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) {
+        const i = (f * ph + y) * pw + x;
+        let v = 0;
+        for (let ch = 0; ch < meta.channels; ch++) if (tokens[tok * meta.patch_dim + ch * pd + i] > 0) v |= 1 << ch;
+        frames[f][(r * ph + y) * W + c * pw + x] = v;
+      }
+    }
+    return frames;
+  }
+  // Prompt frames are packed two pixels to a byte, the left pixel's index in the high 4 bits.
+  function promptFrame(p, f) {
+    const row = prompts.bytes_per_row, base = (p * prompts.frames + f) * H * row, out = new Uint8Array(H * W);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const byte = promptBits[base + y * row + (x >> 1)];
+      out[y * W + x] = x & 1 ? byte & 15 : byte >> 4;
+    }
+    return out;
+  }
+  const free = (...ts) => ts.forEach((t) => t && t.location === "gpu-buffer" && t.dispose());
+
+  // ---------- the stream: flow.Stream, as tiny_world_model.web.OnnxStream spells it out ----------
+  const Dream = {
+    pastK: null, pastV: null, position: 0, filled: 0,
+    reset() {
+      free(this.pastK, this.pastV);
+      const shape = [meta.layers, 1, meta.heads, meta.cache_tokens, meta.head_dim], n = shape.reduce((a, b) => a * b);
+      this.pastK = new ort.Tensor("float32", new Float32Array(n), shape);
+      this.pastV = new ort.Tensor("float32", new Float32Array(n), shape);
+      this.position = 0; this.filled = 0;
+    },
+    run(x, t, dt, keys) {
+      const [cos, sin] = ropeTables(this.position);
+      const bias = new Float32Array(meta.cache_tokens).fill(-1e9);
+      if (this.filled) bias.fill(0, meta.cache_tokens - this.filled);
+      return model.run({
+        x, t: new ort.Tensor("float32", new Float32Array([t]), [1]), dt: new ort.Tensor("float32", new Float32Array([dt]), [1]),
+        frame_actions: new ort.Tensor("int64", BigInt64Array.from(keys.map(BigInt)), [1, 2]),
+        cos, sin, past_k: this.pastK, past_v: this.pastV, bias: new ort.Tensor("float32", bias, [meta.cache_tokens]),
+      });
+    },
+    async commit(x, keys) {   // put a finished tubelet-frame in the cache: a pass at t = 1, then the roll
+      const r = await this.run(x, 1, 0, keys);
+      free(r.x_next, r.x_sign);
+      const next = await roll.run({ past_k: this.pastK, past_v: this.pastV, new_k: r.new_k, new_v: r.new_v });
+      free(r.new_k, r.new_v, this.pastK, this.pastV);
+      this.pastK = next.next_k; this.pastV = next.next_v;
+      this.position += 1;
+      this.filled = Math.min(this.filled + meta.tokens, meta.cache_tokens);
+    },
+    async prompt(p) {
+      this.reset();
+      const actions = [meta.null_action, ...prompts.actions[p]];
+      for (let j = 0; j < prompts.frames / 2; j++) {
+        const x = new ort.Tensor("float32", patchify(promptFrame(p, 2 * j), promptFrame(p, 2 * j + 1)), [1, meta.tokens, meta.patch_dim]);
+        await this.commit(x, [actions[2 * j], actions[2 * j + 1]]);
+      }
+    },
+    // The next two frames for `key`. Resolves with the frames as soon as they are final,
+    // and `done` once they are cached -- showing them first takes the cache pass off
+    // the critical path, as Stream.work does.
+    async step(key) {
+      const keys = [key, key];
+      let x = new ort.Tensor("float32", gaussian(meta.tokens * meta.patch_dim), [1, meta.tokens, meta.patch_dim]);
+      let sign = null;
+      for (let i = 0; i < STEPS; i++) {
+        const r = await this.run(x, TIMES[i], Math.fround(TIMES[i + 1] - TIMES[i]), keys);
+        free(i > 0 ? x : null, sign, r.new_k, r.new_v);
+        x = r.x_next; sign = r.x_sign;
+      }
+      const frames = unpatchify(await sign.getData());
+      const done = this.commit(sign, keys).then(() => free(x, sign));
+      return { frames, done };
+    },
+  };
+
+  // ---------- drawing ----------
+  const game = $("game").getContext("2d"), img = game.createImageData(W, H);
+  const tapeCtx = $("tape").getContext("2d"), tape = [];
+  // A key is the controller's: dpad * 4 + A * 2 + B (games/controller.py), d-pad 0 none,
+  // 1 up, 2 down, 3 left, 4 right. Its colour on the tape mixes them.
+  const parts = (a) => [a >> 2, (a >> 1) & 1, a & 1];
+  const KEY_COLORS = Array.from({ length: 20 }, (_, a) => {
+    const [pad, hold, shoot] = parts(a);
+    let c = [[130, 130, 125], [60, 170, 90], [70, 120, 220], [208, 138, 44], [176, 79, 176]][pad];
+    if (hold) c = c.map((v) => 0.75 * v + 0.25 * 240);
+    if (shoot) c = c.map((v, i) => 0.6 * v + 0.4 * [242, 209, 74][i]);
+    return `rgb(${c.map(Math.round).join(",")})`;
+  });
+  // The GAME OVER banner, read off the pixels: games/gunner/game.py shows_game_over.
+  function showsGameOver(frame) {
+    let ink = 0, white = 0;
+    for (let y = 22; y < 38; y++) for (let x = 12; x < 84; x++) {
+      const v = frame[y * W + x];
+      if (v === 0) ink += 1; else if (v === 15) white += 1;
+    }
+    return ink / (16 * 72) > 0.6 && white > 60;
+  }
+  function draw(frame, key, restart) {
+    for (let i = 0; i < H * W; i++) {
+      const rgb = meta.palette[frame[i]];
+      img.data[4 * i] = rgb[0]; img.data[4 * i + 1] = rgb[1]; img.data[4 * i + 2] = rgb[2]; img.data[4 * i + 3] = 255;
+    }
+    game.putImageData(img, 0, 0);
+    tape.push([key, restart]); if (tape.length > W) tape.shift();
+    tapeCtx.clearRect(0, 0, W, 4);
+    tape.forEach(([k, r], i) => { tapeCtx.fillStyle = r ? "#dc3c3c" : KEY_COLORS[k]; tapeCtx.fillRect(W - tape.length + i, 0, 1, 4); });
+    const [pad, hold, shoot] = parts(key);
+    ["up", "down", "left", "right"].forEach((d, i) => $("k-" + d).classList.toggle("on", pad === i + 1));
+    $("k-a").classList.toggle("on", !!hold); $("k-b").classList.toggle("on", !!shoot);
+    stats.shown += 1;
+  }
+
+  // ---------- keys ----------
+  // The newest direction still held walks; one let go between two blocks still counts
+  // once (`tapped`). B counts on the press only, once, as the game reads it (a shot
+  // leaves when the key goes down): tap again to fire again. A acts while held (it
+  // keeps your facing), so it counts while down, or once if tapped between blocks.
+  const KEYS = { ArrowUp: "up", KeyW: "up", ArrowDown: "down", KeyS: "down",
+                 ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "right",
+                 KeyZ: "a", Space: "a", KeyX: "b", KeyJ: "b" };
+  const PAD = { up: 1, down: 2, left: 3, right: 4 };
+  const held = [];
+  let tapped = 0, aDown = false, aTapped = false, pressB = false, started = false, over = false;
+  function press(k) {
+    if (over) { restart(); return; }
+    if (k === "a") { aDown = true; aTapped = true; }
+    else if (k === "b") pressB = true;
+    else { const i = held.indexOf(k); if (i >= 0) held.splice(i, 1); held.push(k); tapped = PAD[k]; }
+  }
+  function lift(k) {
+    if (k === "a") { aDown = false; return; }
+    const i = held.indexOf(k); if (i >= 0) held.splice(i, 1);
+  }
+  function readKey() {
+    const pad = held.length ? PAD[held[held.length - 1]] : tapped;
+    const key = pad * 4 + (aDown || aTapped ? 2 : 0) + (pressB ? 1 : 0);
+    tapped = 0; aTapped = false; pressB = false;
+    return key;
+  }
+  addEventListener("keydown", (e) => {
+    const k = KEYS[e.code];
+    if (k) e.preventDefault();
+    if (!started) { if ((k || e.code === "Enter") && !$("start").disabled) begin(); return; }
+    if (k) { if (!e.repeat) press(k); }
+    else if (e.code === "KeyN" || e.code === "KeyR") restart();
+  });
+  addEventListener("keyup", (e) => { const k = KEYS[e.code]; if (k) lift(k); });
+  addEventListener("blur", () => { held.length = 0; aDown = false; });
+  document.querySelectorAll(".touch button[data-key]").forEach((b) => {
+    const k = b.dataset.key;
+    b.addEventListener("pointerdown", (e) => { e.preventDefault(); press(k); });
+    for (const ev of ["pointerup", "pointerleave", "pointercancel"]) b.addEventListener(ev, () => lift(k));
+  });
+  $("t-new").addEventListener("click", () => { if (started) restart(); });
+
+  // ---------- the loop: start each block just after the previous block's first frame is shown ----------
+  const queue = [];
+  let busy = false, running = false, nextShow = 0, frameInterval = 1000 / MAX_FPS, cycleEma = 0;
+  function startBlock() {
+    if (busy || !running || queue.length > 1) return;
+    busy = true;
+    const key = readKey(), t0 = performance.now();
+    Dream.step(key).then(({ frames, done }) => {
+      frames.forEach((f) => queue.push({ f, key, restart: false }));
+      return done;
+    }).then(() => {
+      const cycle = performance.now() - t0;
+      cycleEma = cycleEma ? 0.85 * cycleEma + 0.15 * cycle : cycle;
+      // Two frames per block: run at the rate this machine keeps up with, up to 30 fps.
+      frameInterval = Math.max(1000 / MAX_FPS, cycleEma / 2 * 1.04);
+      stats.blocks += 1; stats.cycleMs = cycleEma; stats.fps = 1000 / frameInterval;
+      busy = false;
+    }).catch(fail);
+  }
+  function tick(now) {
+    if (queue.length && now >= nextShow) {
+      const { f, key, restart } = queue.shift();
+      draw(f, key, restart);
+      if (!restart && running && showsGameOver(f)) {   // the frame freezes; any key starts over
+        running = false; over = true; queue.length = 0;
+        $("s-over").textContent = "GAME OVER: press any key";
+      }
+      nextShow = Math.max(nextShow + frameInterval, now - frameInterval);
+    }
+    startBlock();
+    requestAnimationFrame(tick);
+  }
+  setInterval(() => {
+    if (!stats.blocks) return;
+    $("s-speed").textContent = `${stats.cycleMs.toFixed(0)} ms per 2 frames`;
+    $("s-fps").textContent = `${stats.fps.toFixed(0)} fps`;
+  }, 500);
+
+  async function restart() {
+    running = false;
+    while (busy) await new Promise((r) => setTimeout(r, 5));
+    queue.length = 0; tapped = 0; aDown = aTapped = pressB = false; over = false;
+    $("s-over").textContent = "";
+    const p = Math.floor(Math.random() * prompts.count);
+    await Dream.prompt(p);
+    for (let f = 0; f < prompts.frames; f++) queue.push({ f: promptFrame(p, f), key: NOOP, restart: f === 0 });
+    nextShow = performance.now(); running = true;
+  }
+  async function begin() {
+    started = true;
+    $("overlay").hidden = true;
+    await restart();
+    requestAnimationFrame(tick);
+  }
+  function fail(e) {
+    stats.error = String(e && e.message || e);
+    console.error(e);
+    $("overlay").hidden = false;
+    $("ov-title").textContent = "SOMETHING WENT WRONG";
+    $("ov-text").textContent = stats.error;
+    $("ov-bar").hidden = true;
+  }
+
+  // ---------- loading ----------
+  (async () => {
+    const forced = new URLSearchParams(location.search).get("backend");  // ?backend=wasm for testing
+    backend = forced || (navigator.gpu && (await navigator.gpu.requestAdapter().catch(() => null)) ? "webgpu" : "wasm");
+    stats.backend = backend;
+    $("s-backend").textContent = backend === "webgpu" ? "WebGPU: on your GPU" : "no WebGPU: on your CPU";
+    if (backend !== "webgpu") {
+      $("s-backend").classList.add("warn");
+      $("ov-text").textContent = "This browser has no WebGPU, so the model runs on your CPU: expect a few frames a second. Recent Chrome or Edge runs it at full speed.";
+    }
+    meta = await fetch("model/meta.json").then((r) => r.json());
+    // The weights are in files of at most 90 MB beside the graph (web.split_weights:
+    // GitHub refuses files over 100 MB), handed to ONNX Runtime as external data.
+    const files = ["model.onnx", ...(meta.weights || [])], got = files.map(() => 0), total = files.map(() => 0);
+    const sum = (a) => a.reduce((x, y) => x + y, 0);
+    const progress = () => { $("ov-fill").style.width = `${Math.round(100 * sum(got) / Math.max(1, sum(total)))}%`; };
+    const [p, bits, rollBytes, ...parts] = await Promise.all([
+      fetch("model/prompts.json").then((r) => r.json()),
+      fetch("model/prompts.bin").then((r) => r.arrayBuffer()),
+      download("model/roll.onnx", () => {}),
+      ...files.map((f, i) => download("model/" + f, (g, n) => { got[i] = g; total[i] = n; progress(); })),
+    ]);
+    prompts = p; promptBits = new Uint8Array(bits);
+    $("ov-title").textContent = "STARTING THE MODEL";
+    const opts = { executionProviders: [backend], preferredOutputLocation: backend === "webgpu" ? "gpu-buffer" : "cpu" };
+    const externalData = files.slice(1).map((path, i) => ({ path, data: parts[i + 1] }));
+    model = await ort.InferenceSession.create(parts[0], { ...opts, externalData });
+    roll = await ort.InferenceSession.create(rollBytes, opts);
+    // A first block off screen, so the shader compile isn't the first thing you play.
+    await Dream.prompt(0);
+    await (await Dream.step(NOOP)).done;
+    $("ov-title").textContent = "READY";
+    $("ov-bar").hidden = true;
+    if (backend === "webgpu") $("ov-text").textContent = "Arrows walk, X fires, hold Z to keep your facing, N for a new dungeon. Every frame is generated on your GPU.";
+    $("start").disabled = false;
+    $("start").textContent = "Press a key or tap to start";
+    $("start").addEventListener("click", () => { if (!started) begin(); });
+    $("start").focus();
+  })().catch(fail);
+})();
+</script>
+</body>
+</html>

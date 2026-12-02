@@ -213,11 +213,18 @@ def export_prompts(out: Path, game: str, count: int = 48, seed: int = 0,
     byte (most significant bit first); colour frames 2 pixels to a byte, the left
     pixel's palette index in the high 4 bits. `look`: the run-and-gun's world (the one
     the model trained on)."""
-    from tiny_world_model.play import CLEAR_RUNWAY, ExplorePrompts, GunnerPrompts, Prompts
+    from tiny_world_model.play import (
+        CLEAR_RUNWAY,
+        ArcadePrompts,
+        ExplorePrompts,
+        GunnerPrompts,
+        Prompts,
+    )
 
     rng = np.random.default_rng(seed)
-    if game in ("explore", "gunner"):
-        prompts = ExplorePrompts(rng) if game == "explore" else GunnerPrompts(rng, look)
+    if game != "dino":
+        prompts = (ExplorePrompts(rng) if game == "explore" else GunnerPrompts(rng, look)
+                   if game == "gunner" else ArcadePrompts(rng, game, look))
         frames, actions = zip(*(prompts.next() for _ in range(count)), strict=True)
         f = np.stack(frames)
         packed, bits = (f[..., 0::2] << 4) | f[..., 1::2], 4
@@ -284,17 +291,22 @@ def export(model: DiT, out_dir: str | Path) -> Path:
     game = game_of(model)
     s["game"] = game
     look = getattr(model, "trained_look", None) or "classic"
-    if game in ("explore", "gunner"):
+    if game != "dino":
         from games.palette import PALETTE
 
         s["palette"] = PALETTE.tolist()
         s["game_over_pixels"] = []
         if game == "explore":
             s["keys"] = ["NOOP", "UP", "DOWN", "LEFT", "RIGHT"]
-        else:
+        elif game == "gunner":
             from games.gunner.game import ACTION_NAMES
 
             s["keys"] = list(ACTION_NAMES)
+            s["look"] = look
+        else:  # a controller game: 20 keys, d-pad * 4 + A * 2 + B
+            from games.controller import KEY_NAMES
+
+            s["keys"] = list(KEY_NAMES)
             s["look"] = look
     else:
         s["keys"] = ["NOOP", "JUMP", "DUCK"]
@@ -306,16 +318,21 @@ def export(model: DiT, out_dir: str | Path) -> Path:
 
 def game_of(model: DiT) -> str:
     """'dino' for a black-and-white model; for a 16-colour one, 'gunner' with the
-    run-and-gun's 12 actions, 'explore' with the explorer's 5."""
+    run-and-gun's 12 actions, 'explore' with the explorer's 5, and a 20-key controller
+    model trained on one game (`trained_games`, from its checkpoint) that game."""
     c = model.config
     if c.channels == 1:
         return "dino"
+    from games.controller import NUM_KEYS
     from games.gunner.game import NUM_ACTIONS
 
     if c.actions == NUM_ACTIONS:
         return "gunner"
     if c.actions == 5:
         return "explore"
+    trained = getattr(model, "trained_games", None) or []
+    if c.actions == NUM_KEYS and len(trained) == 1:
+        return trained[0]
     raise ValueError(f"no browser page for a colour model with {c.actions} actions")
 
 
@@ -398,12 +415,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Export the model for the browser.")
     parser.add_argument("weights", nargs="?", default=None, help="default: the released weights")
     parser.add_argument("out", nargs="?", default=None,
-                        help="default: docs/play/model (dino), docs/explore/model or "
-                             "docs/gunner/model")
+                        help="default: docs/play/model (dino), else docs/<game>/model "
+                             "(explore, gunner, dungeon, ...)")
     args = parser.parse_args()
     model = load(args.weights, "cpu")
-    default = {"dino": "docs/play/model", "explore": "docs/explore/model",
-               "gunner": "docs/gunner/model"}[game_of(model)]
+    game = game_of(model)
+    default = "docs/play/model" if game == "dino" else f"docs/{game}/model"
     out = export(model, args.out or default)
     for f in sorted(out.iterdir()):
         print(f"{f}: {f.stat().st_size / 1e6:.1f} MB")

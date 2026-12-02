@@ -2010,3 +2010,27 @@ the controls read 12/16, the passes unchanged (the model never shoots).
 of 13 mechanics at zero. The fixes are the data's, not the model's: hold A in random
 keys, and more deaths (as `random_hud` gave the run-and-gun more of its HUD). Commit:
 this one.
+
+### 62. The dungeon model in a window and in the browser (2026-12-01)
+
+**What we did.** Made the dungeon model (F60) playable. The window
+(`tiny_world_model.play`) only knew explorer and run-and-gun starts, so a 20-key model
+opened on the explorer; `play.ArcadePrompts` now makes real starts for any controller
+game (a new world in the trained look, the registry's warmup, buttons let go, 8 frames
+of its bot with keys once per tubelet), and a model trained on one game starts there by
+itself (`trained_games`, read from the checkpoint). `web.py` exports a one-game
+controller model to `docs/<game>/model` with the 20 key names; `docs/dungeon/` is the
+run-and-gun's page with a four-way d-pad, A held (it keeps the facing in the game) and B
+on the press, plus its loss-against-compute chart.
+
+**What we measured.** Window, headless on MPS: holding right walked the hero through the
+east doorway and slid the next room in; down walked down; B drew nothing (F61); 67-93 ms
+a 2-frame block. Browser: `OnnxStream` against `Stream`, 2 prompts x 10 blocks, keys R /
+D / B / LA: 18/20 tubelet-frames identical, the other two 1 pixel off each, not growing
+(the explorer's float16 note: data prediction's 1/(1-t) amplifies rounding). In the app's
+Chromium on WebGPU: ~130 ms a block, 15 fps; walking, doorways and new rooms (a gem, a
+slime) all drawn. Now and then the hero isn't drawn for a frame or two.
+
+**Lesson.** The player, the export and the page were each written for two named games;
+the registry already knew how to start any game, so the fix was to ask it. Commit:
+this one.

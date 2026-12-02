@@ -107,6 +107,7 @@ docs/              the GitHub Pages site: https://ayush29feb.github.io/tiny-worl
   play/            the dino model in the browser (index.html) and its ONNX files (model/)
   explore/         the explorer model in the browser, the same way
   gunner/          the jungle run-and-gun model in the browser; weights split in two files
+  dungeon/         the dungeon model in the browser (the gunner page's player, 20 keys)
   games/           every game and its benchmarks; images made by make.py
 configs/           Hydra: train.yaml, and groups game/ (dino explore gunner mix), task/
                    (video world), model/ (dit64x2 ... dit768x12), colors/ (bits rgb),
@@ -464,6 +465,11 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
   tiny_world_model.play CKPT` -- a 20-key model trained on one controller game starts
   on it (`trained_games` from the checkpoint; `--game` takes any `MIX` game), from real
   frames of its bot (`play.ArcadePrompts`, made like the clips); ~76 ms a block on MPS.
+  In the browser at `docs/dungeon/` (`python -m tiny_world_model.web CKPT` exports any
+  one-game controller model to `docs/<game>/model`): ~130 ms a block on WebGPU (~15
+  fps); `OnnxStream` 18/20 tubelet-frames identical to `Stream`, the other two 1 px off
+  (data prediction's 1/(1-t), as the explorer's float16). The page holds A as held (it
+  keeps the facing), B on the press; its loss-against-compute chart is on the page.
   **Benchmark** (`games/dungeon_bench.py`, `benchmarks/dungeon-classic`; F61): 13
   mechanics x 16 -- walk x4, wall stops you, strafe (A held keeps the facing; control:
   the d-pad alone turns), doorway (the room slides the same way within 2 frames), shoot,

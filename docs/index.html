@@ -145,11 +145,12 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       </span>
       <h1>tiny-world-model</h1>
     </div>
-    <p class="tagline">Tiny pixel games, and diffusion models that learn to play them. There are nine games so far. Three have models you can play in your browser, a black-and-white dino runner, a 16-colour world to explore and a run-and-gun in the jungle, with every frame generated on your own GPU as you press the keys.</p>
+    <p class="tagline">Tiny pixel games, and diffusion models that learn to play them. There are nine games so far. Four have models you can play in your browser, a black-and-white dino runner, a 16-colour world to explore, a run-and-gun in the jungle and a dungeon of rooms, with every frame generated on your own GPU as you press the keys.</p>
     <div class="links">
       <a class="primary" href="play/">Play dino</a>
       <a class="primary" href="explore/">Play the explorer</a>
       <a class="primary" href="gunner/">Play the run-and-gun</a>
+      <a class="primary" href="dungeon/">Play the dungeon</a>
       <a href="games/">All games and benchmarks</a>
       <a href="#notes">Notes</a>
       <a href="code/">How the code works</a>
@@ -158,9 +159,9 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
   </header>
 
   <section id="now">
-    <span class="eyebrow">Where it stands · 30 Nov 2026</span>
-    <h2>Three games you can play inside a model</h2>
-    <p>Each model is a diffusion transformer with block-causal attention and a KV cache: about 15M parameters for dino and the explorer, 58M for the run-and-gun. Given 8 real frames and the keys you press, it makes the next two frames, then the next two, as fast as you play. No game engine runs while you play: the model is the game. All three share one recipe and one browser player.</p>
+    <span class="eyebrow">Where it stands · 1 Dec 2026</span>
+    <h2>Four games you can play inside a model</h2>
+    <p>Each model is a diffusion transformer with block-causal attention and a KV cache: about 15M parameters for dino and the explorer, 58M for the run-and-gun and the dungeon. Given 8 real frames and the keys you press, it makes the next two frames, then the next two, as fast as you play. No game engine runs while you play: the model is the game. All four share one recipe and one browser player.</p>
     <div class="games">
       <article class="game">
         <h3>Dino</h3>
@@ -191,6 +192,16 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
           <div class="stat"><b>16/16 · 14/16</b><span>jumps and shots on cue</span></div>
         </div>
         <div class="links"><a class="primary" href="gunner/">Play</a><a href="games/">The game and its benchmark</a></div>
+      </article>
+      <article class="game wide">
+        <h3>Dungeon</h3>
+        <div class="screen dark"><img src="dungeon/img/hero.gif" width="288" height="192" alt="A generated dungeon: the hero walks right through a doorway, the next room slides in, then the hero walks down, left and up."></div>
+        <p>A 64 × 96 top-down dungeon in 16 colours: rooms of stone walls and blocks, doorways that slide the next room in, monsters and gems. This model trained on the classic look only, from scratch in one run. It walks where you steer, stops at walls and makes up each new room as you walk into it. It never learned to shoot: no shot, no kills, no gems counted.</p>
+        <div class="stats">
+          <div class="stat"><b>80/208</b><span>mechanics benchmark scenarios passed (key-blind: 0)</span></div>
+          <div class="stat"><b>55/64 · 10/16</b><span>walks and doorways the way the real game does</span></div>
+        </div>
+        <div class="links"><a class="primary" href="dungeon/">Play</a><a href="games/#dungeon">The game and its benchmark</a></div>
       </article>
     </div>
   </section>
@@ -225,7 +236,7 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
         <time datetime="2026-12-01">1 Dec 2026</time>
         <div>
           <h3><span class="tag">DUNGEON</span>A dungeon model, in one look<span class="latest">LATEST</span></h3>
-          <p>The first world model of the dungeon: rooms that slide in, monsters, shots and gems, all in the dungeon's classic look, as the run-and-gun first learned one jungle. Same network and recipe as the best jungle model, 17,000 steps from scratch on one GPU, about $7.50 with a false start: at the jungle's learning rate it blew up at step 5,550, so it went on from step 2,000 at half the rate and never spiked again. Its frames stay clean, the hero walks where you steer, and rooms it hasn't seen are invented. Loss against compute is still a straight line on log-log axes. A new dungeon benchmark scores it 80 of 208: walking and doorways mostly right, but it never draws a shot, never counts a kill or a gem, and turns even with A held. <a href="games/#dungeon">The game and its benchmark</a> · <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Findings 60–61</a></p>
+          <p>The first world model of the dungeon: rooms that slide in, monsters, shots and gems, all in the dungeon's classic look, as the run-and-gun first learned one jungle. Same network and recipe as the best jungle model, 17,000 steps from scratch on one GPU, about $7.50 with a false start: at the jungle's learning rate it blew up at step 5,550, so it went on from step 2,000 at half the rate and never spiked again. Its frames stay clean, the hero walks where you steer, and rooms it hasn't seen are invented. Loss against compute is still a straight line on log-log axes. A new dungeon benchmark scores it 80 of 208: walking and doorways mostly right, but it never draws a shot, never counts a kill or a gem, and turns even with A held. It plays in the browser too, with its loss-against-compute chart on its page. <a href="dungeon/">Play it</a> · <a href="games/#dungeon">The game and its benchmark</a> · <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Findings 60–62</a></p>
         </div>
       </li>
       <li>
