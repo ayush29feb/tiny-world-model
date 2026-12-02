@@ -514,14 +514,12 @@ of a row to ~1% at the 99th percentile. One page, `attention.html`, does both.
 An original side-scroller in the run-and-gun genre (its own name, sprites and levels;
 not a copy of any existing game). You run, jump and shoot; soldiers run at you,
 bunkers fire along the ground, pits hold water (or a chasm, icy water, fire). Three
-lives, then GAME OVER and the frame freezes. The best jungle model,
-`jungle-shape-2x8x8-d512` (from scratch, 17k steps, QK-norm, flex; val 0.0202,
-**90/160**, rapid fire 14/16, deaths 6/16; F58), plays in the browser at `docs/gunner/`
-(F59). It replaced `gunner-jungle-buttons-dit512x12-causal` step 10k (81/160, F42).
-A quarter the size at the same compute, `jungle-size-256x12` (step 45,000 of 50,770; 1e-3
-to NaN at 26k, then 5e-4 from 15k, NaN again in the cooldown) has 3x the validation loss
-(0.075 vs 0.020) but scores **104/160** on the benchmark (three seeds; 512: 90), almost all
-walls (15 vs 2-6) -- F63. Not in the browser.
+lives, then GAME OVER and the frame freezes. The browser plays (`docs/gunner/`, F64)
+`jungle-size-256x12` step 45,000: 256 x 12, 15M parameters, the 512 model's compute
+(1e-3 to NaN at 26k, then 5e-4 from 15k, NaN again in the cooldown). It has 3x the
+validation loss of `jungle-shape-2x8x8-d512` (0.075 vs 0.020; F58: from scratch, 17k
+steps, 90/160) but scores **104/160** on the benchmark (three seeds; 512: 90), almost all
+walls (15 vs 2-6) -- F63. Before them: `gunner-jungle-buttons-dit512x12-causal` (81/160).
 
 - **Frame 64 x 96 `uint8`, the explorer's palette and shape**, so 96 tokens a
   2-frame block and the same model fits. Lives top left (yellow medals), one yellow
@@ -1199,9 +1197,9 @@ ONNX Runtime Web on WebGPU, falling back to the CPU (`?backend=wasm` forces it,
 - **A model over 90 MB is split** (`split_weights`; GitHub refuses files over 100 MB):
   the initializers go to ONNX external-data files `weights-<i>.bin`, listed in
   `meta.json` `weights`, which the page passes to ONNX Runtime as `externalData`
-  (`docs/gunner/` does; the others have none). The jungle run-and-gun (512 x 12, 58M
-  parameters, QK-norm): 89.6 + 26.7 MB, ~145-190 ms per 2-frame block on WebGPU
-  (~10-13 fps), `OnnxStream` 20/20 identical to `Stream`. Its page sends A and B on the press only, once a block,
+  (`docs/dungeon/` does: 512 x 12, 89.6 + 26.7 MB). The run-and-gun is 256 x 12 now
+  (F64): one 30.5 MB file, `OnnxStream` 30/30 identical to `Stream`, ~92 ms a block on
+  WebGPU (~21 fps; the 512 one it replaced took ~145-190 ms). Its page sends A and B on the press only, once a block,
   and both frames of a block get the same key, as in its training clips.
 - **`OnnxStream` is the spec for the JavaScript** and gives exactly `Stream`'s frames
   (72/72 tubelet-frames on the real model, and in `test_web.py`).

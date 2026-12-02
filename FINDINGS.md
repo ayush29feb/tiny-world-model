@@ -2239,3 +2239,26 @@ dungeon and 256 jungle went NaN. Start at 5e-4. (3) A NaN at a low rate with sma
 gradients points at fp16, not the optimizer: bf16 is the next thing to try. (4)
 Smaller is cheaper to play: 4x fewer parameters, ~3x faster per block in the browser.
 Commit: this one.
+
+### 64. The quarter-size jungle model goes in the browser (2026-12-02)
+
+**What we did.** Replaced the run-and-gun in `docs/gunner/` with `jungle-size-256x12`
+step 45,000 (F63): `python -m tiny_world_model.web CKPT docs/gunner/model`. At 15M
+parameters it is one 30.5 MB file (the 512 model needed two, 89.6 + 26.7 MB);
+`prompts.bin` is unchanged (the same seeded jungle starts). New preview on the home
+page, rolled out by it from the same prompt (5) and keys as before.
+
+**What we measured.**
+- `OnnxStream` (the page's loop, float16 weights) against `Stream` on the same rounded
+  model, 3 prompts x 10 blocks, keys RJ / R / RS / R / L: **30/30 tubelet-frames
+  identical**.
+- The float16 weights on the jungle benchmark: **108/160** at seed 0, the same as
+  float32 at that seed (three seeds: 108 / 101 / 103).
+- In the app's Chromium on WebGPU (pane hidden, so if anything slower): **~92 ms a
+  2-frame block, ~21 fps**, against ~145-190 ms for the 512 model. A first reading of
+  184 ms was taken while a benchmark ran on the same GPU -- time pages with the GPU idle.
+- Run, jump and fire answer their keys in the page.
+
+**Lesson.** The smaller model is better on the benchmark *and* 4x smaller to download
+and ~2x faster to play: the size it should have been for this game all along, found
+only by scoring play rather than loss. Commit: this one.

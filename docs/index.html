@@ -161,7 +161,7 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
   <section id="now">
     <span class="eyebrow">Where it stands · 1 Dec 2026</span>
     <h2>Four games you can play inside a model</h2>
-    <p>Each model is a diffusion transformer with block-causal attention and a KV cache: about 15M parameters for dino and the explorer, 58M for the run-and-gun and the dungeon. Given 8 real frames and the keys you press, it makes the next two frames, then the next two, as fast as you play. No game engine runs while you play: the model is the game. All four share one recipe and one browser player.</p>
+    <p>Each model is a diffusion transformer with block-causal attention and a KV cache: about 15M parameters for dino, the explorer and the run-and-gun, 58M for the dungeon. Given 8 real frames and the keys you press, it makes the next two frames, then the next two, as fast as you play. No game engine runs while you play: the model is the game. All four share one recipe and one browser player.</p>
     <div class="games">
       <article class="game">
         <h3>Dino</h3>
@@ -186,10 +186,10 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
       <article class="game wide">
         <h3>Run-and-gun, in the jungle</h3>
         <div class="screen dark"><img src="gunner/img/hero.gif" width="288" height="192" alt="A generated run-and-gun: the hero runs right, shoots a soldier, jumps a pit of water, then turns and fires left."></div>
-        <p>A 64 × 96 side-scroller in 16 colours. Run, jump and fire through a night jungle of hills, water pits, soldiers and bunkers. This model trained on the jungle only, from scratch in one run. It runs both ways and jumps and fires on cue, rapid fire included. What follows from your actions is starting to show: it sometimes draws a death and GAME OVER. But walls rarely stop you and shots rarely kill.</p>
+        <p>A 64 × 96 side-scroller in 16 colours. Run, jump and fire through a night jungle of hills, water pits, soldiers and bunkers. This model trained on the jungle only, from scratch, at a quarter the size of the one before it. It runs both ways, jumps and fires on cue, rapid fire included, and walls stop you. What follows from your actions is starting to show: it sometimes draws a death and GAME OVER. Shots still rarely kill.</p>
         <div class="stats">
-          <div class="stat"><b>90/160</b><span>mechanics benchmark scenarios passed (key-blind: 32)</span></div>
-          <div class="stat"><b>16/16 · 14/16</b><span>jumps and shots on cue</span></div>
+          <div class="stat"><b>104/160</b><span>mechanics benchmark scenarios passed, mean of three tries (key-blind: 32)</span></div>
+          <div class="stat"><b>15/16</b><span>walls that stop you (the bigger model: 2 to 6)</span></div>
         </div>
         <div class="links"><a class="primary" href="gunner/">Play</a><a href="games/">The game and its benchmark</a></div>
       </article>
@@ -236,7 +236,7 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
         <time datetime="2026-12-02">2 Dec 2026</time>
         <div>
           <h3><span class="tag">RUN-AND-GUN</span>A quarter the size, a third the loss, better play<span class="latest">LATEST</span></h3>
-          <p>Is the 58M-parameter jungle model too big for the compute we spend? A 15M one trained on exactly the same compute, three times the steps. On validation loss it lost badly: level at first, then flat while the big model kept falling, ending three times higher. On the benchmark it won, 104 of 160 against 90 over three tries, almost all of it walls: it stops at a wall 15 times in 16 where the big one manages 2 to 6. The loss and the game disagreed, and the game is what we care about. It also showed that our learning rate is on the edge at every size: the small model blew up too, and finished at half the rate. <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Finding 63</a></p>
+          <p>Is the 58M-parameter jungle model too big for the compute we spend? A 15M one trained on exactly the same compute, three times the steps. On validation loss it lost badly: level at first, then flat while the big model kept falling, ending three times higher. On the benchmark it won, 104 of 160 against 90 over three tries, almost all of it walls: it stops at a wall 15 times in 16 where the big one manages 2 to 6. The loss and the game disagreed, and the game is what we care about, so the small model is the run-and-gun in the browser now: a 31 MB download instead of 116. It also showed that our learning rate is on the edge at every size: the small model blew up too, and finished at half the rate. <a href="gunner/">Play it</a> · <a href="https://github.com/ayush29feb/tiny-world-model/blob/main/FINDINGS.md">Findings 63–64</a></p>
         </div>
       </li>
       <li>
@@ -408,7 +408,7 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--ru
   <section id="try">
     <span class="eyebrow">Try it</span>
     <h2>Run it yourself</h2>
-    <p>The quickest way is the browser: <a href="play/">dino</a>, <a href="explore/">the explorer</a> or <a href="gunner/">the run-and-gun</a>. There's nothing to install and 30 MB to download (116 MB for the run-and-gun). It needs WebGPU (recent Chrome or Edge); without it, the model runs on the CPU at a few frames a second. To run it in Python:</p>
+    <p>The quickest way is the browser: <a href="play/">dino</a>, <a href="explore/">the explorer</a> or <a href="gunner/">the run-and-gun</a>. There's nothing to install and about 30 MB to download (116 MB for the dungeon). It needs WebGPU (recent Chrome or Edge); without it, the model runs on the CPU at a few frames a second. To run it in Python:</p>
     <pre><span class="c"># set up</span>
 git clone https://github.com/ayush29feb/tiny-world-model
 cd tiny-world-model

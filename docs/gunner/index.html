@@ -110,7 +110,7 @@ kbd { font-family: var(--font-mono); font-size: 0.85em; border: 1px solid var(--
       <div class="overlay" id="overlay">
         <b id="ov-title">LOADING THE MODEL</b>
         <div class="bar" id="ov-bar"><i id="ov-fill"></i></div>
-        <span id="ov-text">Downloading 116 MB of weights. They stay in your browser; nothing is sent anywhere.</span>
+        <span id="ov-text">Downloading 31 MB of weights. They stay in your browser; nothing is sent anywhere.</span>
         <button type="button" id="start" disabled>Start</button>
       </div>
     </div>
@@ -142,7 +142,7 @@ kbd { font-family: var(--font-mono); font-size: 0.85em; border: 1px solid var(--
     </section>
     <section>
       <h2>What it has learned, and what it hasn't</h2>
-      <p>This model trained on the jungle only, from scratch: 17,000 steps at 512 wide, about 30 minutes on one GPU. Scored against the real game on 160 scenarios, it passes 90. It runs both ways, jumps and fires on cue nearly every time, and keeps up with rapid fire. It is starting to learn what happens next: it sometimes draws your death and GAME OVER when the real game would. Walls rarely stop you, and shots rarely kill. The lives in the top left and the kill tally in the top right are drawn by the model too.</p>
+      <p>This model trained on the jungle only, from scratch: 15M parameters, 256 wide, about 45,000 steps on one GPU. It is a quarter the size of the model it replaced and plays better: scored against the real game on 160 scenarios, it passes about 104 (101 to 108 over three tries) where the bigger one passed 90. It runs both ways, jumps and fires on cue nearly every time, keeps up with rapid fire, and walls stop you, 15 times in 16. It is starting to learn what happens next: it sometimes draws your death and GAME OVER when the real game would. Shots still rarely kill. The lives in the top left and the kill tally in the top right are drawn by the model too.</p>
     </section>
     <section>
       <h2>How it was built</h2>
